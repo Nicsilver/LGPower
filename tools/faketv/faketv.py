@@ -217,6 +217,14 @@ def generate_icons():
 
 class IconHTTPHandler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path.split("?", 1)[0] == "/desc.xml":
+            data = device_description().encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/xml")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if not self.path.startswith("/icon/"):
             self.send_response(404)
             self.end_headers()
@@ -237,6 +245,57 @@ class IconHTTPHandler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         log(f"[http] {self.address_string()} {fmt % args}")
+
+
+# ── SSDP: what the app's TvDiscovery asks a TV for ────────────────────────────
+# TvDiscovery.kt `ssdpSearch` sends an M-SEARCH for the webOS second-screen service, reads the
+# LOCATION header of the reply and takes the <UDN> from the document behind it (`udnFrom`).
+# The app also asks one address directly (`fingerprint`), which is how a TV the multicast
+# cannot reach, such as this one from the emulator, is recognised.
+
+SSDP_ST = "urn:lge-com:service:webos-second-screen:1"
+UDN = "faketv-0000-0000-0000-000000000001"
+
+
+def device_description() -> str:
+    return (
+        '<?xml version="1.0"?><root xmlns="urn:schemas-upnp-org:device-1-0"><device>'
+        "<deviceType>urn:schemas-upnp-org:device:Basic:1</deviceType>"
+        "<friendlyName>[LG] webOS TV (fake)</friendlyName><manufacturer>LG Electronics</manufacturer>"
+        f"<UDN>uuid:{UDN}</UDN></device></root>"
+    )
+
+
+def start_ssdp_responder(bind: str, port: int):
+    import threading
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind((bind, port))
+    except OSError as e:
+        log(f"[ssdp] cannot bind {bind}:{port} ({e}); the app will not get a UDN from this fake")
+        return
+    if bind == "0.0.0.0":
+        mreq = struct.pack("4sl", socket.inet_aton("239.255.255.250"), socket.INADDR_ANY)
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+
+    def loop():
+        while True:
+            data, addr = sock.recvfrom(2048)
+            text = data.decode(errors="replace")
+            if not text.startswith("M-SEARCH") or not any(st in text for st in (SSDP_ST, "ssdp:all", "upnp:rootdevice")):
+                continue
+            reply = (
+                "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nEXT:\r\n"
+                f"LOCATION: http://{CONFIG.host}:{CONFIG.icon_port}/desc.xml\r\n"
+                f"ST: {SSDP_ST}\r\nUSN: uuid:{UDN}::{SSDP_ST}\r\nSERVER: faketv\r\n\r\n"
+            )
+            sock.sendto(reply.encode(), addr)
+            log(f"[ssdp] answered M-SEARCH from {addr[0]}")
+
+    threading.Thread(target=loop, daemon=True).start()
+    log(f"[ssdp] answering on udp {bind}:{port} as uuid:{UDN}")
 
 
 def start_icon_server(port: int, bind: str = "0.0.0.0"):
@@ -967,6 +1026,7 @@ async def router(ws):
 # ── main ──────────────────────────────────────────────────────────────────────
 
 def main():
+    global UDN
     parser = argparse.ArgumentParser(description="Fake LG webOS TV for LGPower app testing")
     parser.add_argument("--host", default="10.0.2.2",
                          help="host baked into icon URLs (emulator reaches the host machine at 10.0.2.2)")
@@ -975,6 +1035,12 @@ def main():
                              "because the apps always dial port 3001")
     parser.add_argument("--port", type=int, default=TV_PORT, help="WSS port for SSAP (default 3001)")
     parser.add_argument("--icon-port", type=int, default=3002, help="HTTP port for app icons (default 3002)")
+    parser.add_argument("--udn", default=UDN, help="UDN this TV reports over SSDP and in its description")
+    parser.add_argument("--ssdp-bind", default="127.0.0.1",
+                        help="address for the SSDP responder. The emulator's 10.0.2.2 lands on the host's 127.0.0.1; "
+                             "0.0.0.0 also joins the multicast group, for a TV on the real LAN")
+    parser.add_argument("--ssdp-port", type=int, default=1900, help="UDP port for the SSDP responder (default 1900)")
+    parser.add_argument("--no-ssdp", action="store_true", help="do not answer SSDP at all, like a TV that was saved without a UDN")
     parser.add_argument("--wake-delays", default="",
                          help="comma-separated seconds; after turnOff the TV refuses sockets until a WoL "
                               "packet arrives, then comes back after the next delay in the list (cycles)")
@@ -1039,9 +1105,12 @@ def main():
     global LAUNCH_POINTS
     LAUNCH_POINTS = build_launch_points()
 
+    UDN = args.udn
     ensure_cert()
     generate_icons()
     start_icon_server(CONFIG.icon_port, args.bind)
+    if not args.no_ssdp:
+        start_ssdp_responder(args.ssdp_bind, args.ssdp_port)
 
     ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ssl_ctx.load_cert_chain(CERT_FILE, KEY_FILE)

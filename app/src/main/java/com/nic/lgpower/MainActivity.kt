@@ -558,6 +558,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         client.resumeConnection()
+        TvIpHeal.begin()
         configureRightPill()
         applyPadMode()
         // A phone parked as a dedicated remote shouldn't dim to black between presses
@@ -587,6 +588,7 @@ class MainActivity : AppCompatActivity() {
         LowLatencyWifi.release()
         demoReceiver?.let { runCatching { unregisterReceiver(it) }; demoReceiver = null }
         super.onPause()
+        TvIpHeal.end()
         stopWatching?.invoke()
         stopWatching = null
         statusHandler.removeCallbacks(levelsRefresh)
@@ -824,7 +826,13 @@ class MainActivity : AppCompatActivity() {
         // Starts the pointer's TLS handshake alongside the command session's instead of after the
         // "TV is on" report; it registers once the command session has
         client.warmPointerSession()
-        stopWatching = client.watchPower { p -> runOnUiThread { applyPresence(p) } }
+        stopWatching = client.watchPower { p ->
+            runOnUiThread { applyPresence(p) }
+            TvIpHeal.onPresence(this, p, client.unreachableNeverOpened) {
+                // The watcher is asleep on its retry pause with the old address; a new one connects at once
+                runOnUiThread { if (stopWatching != null) startWatching() }
+            }
+        }
     }
 
     private fun applyPresence(p: WebOsClient.Presence) {
@@ -873,6 +881,7 @@ class MainActivity : AppCompatActivity() {
     // dark, so the screen is forced on afterwards.
     private fun wakeTv(gen: Int, action: () -> WebOsClient.Result) {
         client.sendWakeOnLan()
+        TvIpHeal.onWake()
         val hintAfter = appPrefs.getInt("wake_hint_after_s", WAKE_HINT_FIRST_S)
         val inFlight = java.util.concurrent.atomic.AtomicBoolean(false)
         repeat(maxOf(WAKE_RETRIES, hintAfter + 1)) { i ->

@@ -41,7 +41,7 @@ object TvStore {
     }
 
     /** Writes the live connection prefs into the active entry. */
-    fun syncFromLive(prefs: SharedPreferences) {
+    @Synchronized fun syncFromLive(prefs: SharedPreferences) {
         val id = prefs.getString(ACTIVE, null) ?: return
         val ip = prefs.getString("tv_ip", "") ?: ""
         if (ip.isBlank()) return
@@ -52,7 +52,7 @@ object TvStore {
     }
 
     /** Adds the live connection prefs as a new TV and makes it the active one. */
-    fun addFromLive(prefs: SharedPreferences, name: String, udn: String = ""): Tv {
+    @Synchronized fun addFromLive(prefs: SharedPreferences, name: String, udn: String = ""): Tv {
         val tv = Tv(UUID.randomUUID().toString(), name.ifBlank { nextDefaultName(prefs) },
             prefs.getString("tv_ip", "") ?: "", prefs.getString("tv_mac", "") ?: "", prefs.getString("client_key", "") ?: "", udn)
         write(prefs, read(prefs) + tv)
@@ -60,7 +60,7 @@ object TvStore {
         return tv
     }
 
-    fun switchTo(prefs: SharedPreferences, id: String) {
+    @Synchronized fun switchTo(prefs: SharedPreferences, id: String) {
         syncFromLive(prefs)
         val tv = read(prefs).firstOrNull { it.id == id } ?: return
         prefs.edit()
@@ -73,20 +73,20 @@ object TvStore {
     }
 
     /** Clears the live prefs so a new pairing starts clean; the active entry keeps its copy. */
-    fun beginAdd(prefs: SharedPreferences) {
+    @Synchronized fun beginAdd(prefs: SharedPreferences) {
         syncFromLive(prefs)
         prefs.edit().remove("tv_ip").remove("tv_mac").remove("client_key").apply()
     }
 
     /** Undo of [beginAdd] when the user backs out before pairing. */
-    fun cancelAdd(prefs: SharedPreferences) {
+    @Synchronized fun cancelAdd(prefs: SharedPreferences) {
         val id = prefs.getString(ACTIVE, null) ?: return
         val tv = read(prefs).firstOrNull { it.id == id } ?: return
         prefs.edit().putString("tv_ip", tv.ip).putString("tv_mac", tv.mac).putString("client_key", tv.clientKey).apply()
     }
 
     /** Edits from the TV detail screen; the live prefs follow when it is the active TV. */
-    fun update(prefs: SharedPreferences, id: String, name: String, ip: String, mac: String) {
+    @Synchronized fun update(prefs: SharedPreferences, id: String, name: String, ip: String, mac: String) {
         write(prefs, read(prefs).map {
             if (it.id == id) it.copy(name = name.trim().ifBlank { it.name }, ip = ip.ifBlank { it.ip }, mac = mac) else it
         })
@@ -102,13 +102,40 @@ object TvStore {
         if (!udn.isNullOrBlank() && tv.udn.isNotBlank()) tv.udn == udn else tv.ip == ip
     }
 
-    fun rename(prefs: SharedPreferences, id: String, name: String) {
+    /**
+     * Gives a TV its new address after a search found it there. Does nothing unless the TV still has
+     * the address the search started from, so a switch or an edit made while it ran wins.
+     * The live prefs follow only when this is the active TV.
+     */
+    @Synchronized fun healIp(prefs: SharedPreferences, id: String, fromIp: String, toIp: String): Boolean {
+        if (toIp.isBlank() || toIp == fromIp) return false
+        val tv = list(prefs).firstOrNull { it.id == id } ?: return false
+        val active = prefs.getString(ACTIVE, null) == id
+        val current = if (active) prefs.getString("tv_ip", "") ?: "" else tv.ip
+        if (current != fromIp) return false
+        write(prefs, read(prefs).map { if (it.id == id) it.copy(ip = toIp) else it })
+        if (active) prefs.edit().putString("tv_ip", toIp).apply()
+        return true
+    }
+
+    /** Stores the fingerprint of a TV that was saved without one; never replaces an existing one. */
+    @Synchronized fun fillUdn(prefs: SharedPreferences, id: String, ip: String, udn: String): Boolean {
+        if (udn.isBlank()) return false
+        val tv = list(prefs).firstOrNull { it.id == id } ?: return false
+        val active = prefs.getString(ACTIVE, null) == id
+        val current = if (active) prefs.getString("tv_ip", "") ?: "" else tv.ip
+        if (tv.udn.isNotBlank() || current != ip || list(prefs).any { sameUdn(it.udn, udn) }) return false
+        write(prefs, read(prefs).map { if (it.id == id) it.copy(udn = udn) else it })
+        return true
+    }
+
+    @Synchronized fun rename(prefs: SharedPreferences, id: String, name: String) {
         if (name.isBlank()) return
         write(prefs, read(prefs).map { if (it.id == id) it.copy(name = name.trim()) else it })
     }
 
     /** Removes a TV; if it was active, the first remaining one takes over, or the live prefs are cleared. */
-    fun remove(prefs: SharedPreferences, id: String) {
+    @Synchronized fun remove(prefs: SharedPreferences, id: String) {
         syncFromLive(prefs)
         val rest = read(prefs).filter { it.id != id }
         write(prefs, rest)

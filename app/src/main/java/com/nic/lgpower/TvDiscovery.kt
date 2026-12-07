@@ -50,15 +50,15 @@ object TvDiscovery {
      * Returns the UDN, or null if nothing answered within a second.
      */
     fun fingerprint(context: Context, ip: String): String? = try {
-        val socket = DatagramSocket().apply { soTimeout = 1000 }
-        if (!LanNetwork.isTethered(context, ip)) LanNetwork.get(context)?.bindSocket(socket)
-        val data = ssdpSearch("urn:lge-com:service:webos-second-screen:1").toByteArray()
-        socket.send(DatagramPacket(data, data.size, InetAddress.getByName(ip), SSDP_PORT))
-        val buf = ByteArray(2048)
-        val pkt = DatagramPacket(buf, buf.size)
-        socket.receive(pkt)
-        socket.close()
-        locationOf(String(pkt.data, 0, pkt.length))?.let { udnFrom(it) }
+        DatagramSocket().apply { soTimeout = 1000 }.use { socket ->
+            if (!LanNetwork.isTethered(context, ip)) LanNetwork.get(context)?.bindSocket(socket)
+            val data = ssdpSearch("urn:lge-com:service:webos-second-screen:1").toByteArray()
+            socket.send(DatagramPacket(data, data.size, InetAddress.getByName(ip), SSDP_PORT))
+            val buf = ByteArray(2048)
+            val pkt = DatagramPacket(buf, buf.size)
+            socket.receive(pkt)
+            locationOf(String(pkt.data, 0, pkt.length))?.let { udnFrom(it) }
+        }
     } catch (_: Exception) { null }
 
     private fun locationOf(response: String): String? =

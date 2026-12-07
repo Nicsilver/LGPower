@@ -1028,6 +1028,9 @@ class WebOsClient(appContext: Context) {
 
     @Volatile var presence: Presence = Presence.Unknown
         private set
+    /** The last Unreachable came from a socket that never opened, which a TV in standby does not do. */
+    @Volatile var unreachableNeverOpened = false
+        private set
     private val presenceLock = ReentrantLock()
     private val presenceChanged = presenceLock.newCondition()
 
@@ -1107,6 +1110,7 @@ class WebOsClient(appContext: Context) {
                             }
                         }
                         else -> {
+                            unreachableNeverOpened = !session.opened
                             publish(Presence.Unreachable, listener)
                             delayMs = WATCH_RETRY_MS
                         }
