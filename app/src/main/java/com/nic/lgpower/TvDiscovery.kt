@@ -37,13 +37,12 @@ object TvDiscovery {
 
     /** Same, with the SSDP fingerprint for TVs that answered the multicast search. */
     fun discoverDetailed(context: Context): List<Found> {
-        locations.clear()
-        val ips = discoverIps(context)
-        return ips.map { ip -> Found(ip, locations[ip]?.let { udnFrom(it) }) }
+        // LOCATION header per responding IP, kept so the description can be fetched afterwards.
+        // Per call: the background search and the Add TV scan can run at the same time.
+        val locations = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val ips = discoverIps(context, locations)
+        return ips.map { ip -> Found(ip, locations[ip]?.let { udnFrom(context, it) }) }
     }
-
-    // LOCATION header per responding IP, kept so the description can be fetched afterwards
-    private val locations = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /**
      * Unicast SSDP search straight at one address, for TVs that were typed in by hand.
@@ -57,7 +56,7 @@ object TvDiscovery {
             val buf = ByteArray(2048)
             val pkt = DatagramPacket(buf, buf.size)
             socket.receive(pkt)
-            locationOf(String(pkt.data, 0, pkt.length))?.let { udnFrom(it) }
+            locationOf(String(pkt.data, 0, pkt.length))?.let { udnFrom(context, it) }
         }
     } catch (_: Exception) { null }
 
@@ -65,13 +64,17 @@ object TvDiscovery {
         response.lines().firstOrNull { it.startsWith("LOCATION", ignoreCase = true) }
             ?.substringAfter(":")?.trim()?.takeIf { it.isNotEmpty() }
 
-    private fun udnFrom(location: String): String? = try {
-        val conn = URL(location).openConnection().apply { connectTimeout = 800; readTimeout = 800 }
+    private fun udnFrom(context: Context, location: String): String? = try {
+        val url = URL(location)
+        // Unbound, this goes over mobile data whenever Android prefers it to a Wi-Fi without internet;
+        // a hotspot subnet is not a Network and is routed fine unbound
+        val lan = if (LanNetwork.isTethered(context, url.host)) null else LanNetwork.get(context)
+        val conn = (lan?.openConnection(url) ?: url.openConnection()).apply { connectTimeout = 800; readTimeout = 800 }
         val xml = conn.getInputStream().bufferedReader().use { it.readText() }
         Regex("<UDN>\\s*(?:uuid:)?([^<]+?)\\s*</UDN>", RegexOption.IGNORE_CASE).find(xml)?.groupValues?.get(1)?.trim()
     } catch (_: Exception) { null }
 
-    private fun discoverIps(context: Context): List<String> {
+    private fun discoverIps(context: Context, locations: MutableMap<String, String>): List<String> {
         val results  = Collections.synchronizedSet(LinkedHashSet<String>())
         val network  = LanNetwork.get(context)
         val local    = getLocalIp(context, network)
@@ -81,11 +84,11 @@ object TvDiscovery {
             .filter { local == null || !it.address.copyOf(3).contentEquals(local.address.copyOf(3)) }
         val latch    = CountDownLatch(2 + 2 * tethered.size)
 
-        Thread { ssdpScan(context, network, results); latch.countDown() }.start()
+        Thread { ssdpScan(context, network, results, locations); latch.countDown() }.start()
         Thread { local?.let { portScan(it, network, results) }; latch.countDown() }.start()
         // A TV joined to the phone's own hotspot lives on a subnet no Network object covers
         for (local in tethered) {
-            Thread { ssdpScanFrom(context, local, results); latch.countDown() }.start()
+            Thread { ssdpScanFrom(context, local, results, locations); latch.countDown() }.start()
             Thread { portScan(local, null, results); latch.countDown() }.start()
         }
 
@@ -95,7 +98,7 @@ object TvDiscovery {
 
     // ── SSDP ──────────────────────────────────────────────────────────────────
 
-    private fun ssdpScan(context: Context, network: Network?, out: MutableSet<String>) {
+    private fun ssdpScan(context: Context, network: Network?, out: MutableSet<String>, locations: MutableMap<String, String>) {
         val wm   = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         val lock = wm.createMulticastLock("lg_power_ssdp").also { it.acquire() }
         try {
@@ -115,7 +118,7 @@ object TvDiscovery {
                 try {
                     val pkt = DatagramPacket(buf, buf.size)
                     socket.receive(pkt)
-                    extractIp(String(pkt.data, 0, pkt.length))
+                    extractIp(String(pkt.data, 0, pkt.length), locations)
                         ?.takeIf { checked.add(it) && isWebOsTv(it, network) }
                         ?.let { out.add(it) }
                 } catch (_: SocketTimeoutException) { }
@@ -128,7 +131,7 @@ object TvDiscovery {
     }
 
     // Same search, sent out of a hotspot interface instead of the LAN network
-    private fun ssdpScanFrom(context: Context, local: Inet4Address, out: MutableSet<String>) {
+    private fun ssdpScanFrom(context: Context, local: Inet4Address, out: MutableSet<String>, locations: MutableMap<String, String>) {
         val wm   = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         val lock = wm.createMulticastLock("lg_power_ssdp_ap").also { it.acquire() }
         try {
@@ -148,7 +151,7 @@ object TvDiscovery {
                 try {
                     val pkt = DatagramPacket(buf, buf.size)
                     socket.receive(pkt)
-                    extractIp(String(pkt.data, 0, pkt.length))
+                    extractIp(String(pkt.data, 0, pkt.length), locations)
                         ?.takeIf { checked.add(it) && isWebOsTv(it, null) }
                         ?.let { out.add(it) }
                 } catch (_: SocketTimeoutException) { }
@@ -169,7 +172,7 @@ object TvDiscovery {
         false
     }
 
-    private fun extractIp(response: String): String? {
+    private fun extractIp(response: String, locations: MutableMap<String, String>): String? {
         val location = locationOf(response) ?: return null
         return runCatching { URL(location).host }
             .getOrNull()?.takeIf { it.isNotEmpty() }

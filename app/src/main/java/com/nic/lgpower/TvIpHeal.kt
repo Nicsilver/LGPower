@@ -1,6 +1,7 @@
 package com.nic.lgpower
 
 import android.content.Context
+import android.content.SharedPreferences
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -29,17 +30,159 @@ internal fun healTarget(savedUdn: String, savedIp: String, found: List<TvDiscove
  * Paces the searches so an unreachable TV costs a few sweeps, not a permanent one: one at once
  * the TV is found unreachable, then after each gap in [gapsMs], then no more until [reset].
  */
-internal class HealBudget(private val gapsMs: List<Long> = listOf(15_000L, 30_000L, 60_000L)) {
+internal class HealBudget(
+    private val gapsMs: List<Long> = listOf(15_000L, 30_000L, 60_000L),
+    private val refillGapMs: Long = 600_000L,
+) {
     private var started = 0
     private var notBefore = 0L
+    private var lastReset = 0L
 
-    @Synchronized fun reset(now: Long, firstDelayMs: Long = 0) { started = 0; notBefore = now + firstDelayMs }
+    @Synchronized fun reset(now: Long, firstDelayMs: Long = 0) {
+        started = 0
+        notBefore = now + firstDelayMs
+        lastReset = now
+    }
+
+    /**
+     * A good connection proves the TV is where it is saved, so a later move deserves fresh sweeps.
+     * Rate-limited: a TV that keeps connecting and dropping at its own address gets at most one
+     * budget per [refillGapMs], not one per reconnect.
+     */
+    @Synchronized fun refill(now: Long) {
+        if (now - lastReset >= refillGapMs) reset(now)
+    }
 
     @Synchronized fun tryStart(now: Long): Boolean {
         if (started > gapsMs.size || now < notBefore) return false
         notBefore = now + (gapsMs.getOrNull(started) ?: 0L)
         started++
         return true
+    }
+}
+
+/** What the search needs from the phone; tests replace it so no network or thread is involved. */
+internal interface HealEnv {
+    val prefs: SharedPreferences
+    fun fingerprint(ip: String): String?
+    fun discover(): List<TvDiscovery.Found>
+    /** False when the phone has nothing but mobile data to search on. */
+    fun hasLan(): Boolean
+    fun now(): Long = System.currentTimeMillis()
+    fun async(name: String, block: () -> Unit) { Thread(block, name).start() }
+    fun log(msg: String) { android.util.Log.i("TvIpHeal", msg) }
+}
+
+private class AndroidHealEnv(private val app: Context) : HealEnv {
+    override val prefs: SharedPreferences get() = app.getSharedPreferences("webos", Context.MODE_PRIVATE)
+    override fun fingerprint(ip: String) = TvDiscovery.fingerprint(app, ip)
+    override fun discover() = TvDiscovery.discoverDetailed(app)
+    override fun hasLan() = LanNetwork.get(app) != null || LanNetwork.tetheredAddresses(app).isNotEmpty()
+}
+
+/** The state and decisions behind [TvIpHeal]. */
+internal class TvIpHealer {
+    private val budget = HealBudget()
+    private val generation = AtomicInteger()
+    private val searching = AtomicBoolean(false)
+    private val filling = AtomicBoolean(false)
+    private val fillTried = HashSet<String>()
+    @Volatile private var active = false
+
+    fun begin(now: Long) {
+        generation.incrementAndGet()
+        active = true
+        budget.reset(now)
+        synchronized(fillTried) { fillTried.clear() }
+    }
+
+    /** A result that arrives after this is dropped, and so is a report the watcher still delivers. */
+    fun end() {
+        generation.incrementAndGet()
+        active = false
+    }
+
+    fun onWake(now: Long) { budget.reset(now, WAKE_FIRST_DELAY_MS) }
+
+    fun onPresence(env: HealEnv, p: WebOsClient.Presence, neverOpened: Boolean, onMoved: () -> Unit) {
+        if (!active) return
+        when (p) {
+            // A different LG TV at the old address would ask for pairing, which also needs a search
+            WebOsClient.Presence.Unreachable -> if (neverOpened) search(env, requireKey = false, onMoved)
+            WebOsClient.Presence.NeedsPairing -> search(env, requireKey = true, onMoved)
+            is WebOsClient.Presence.Reported -> { budget.refill(env.now()); fillUdn(env) }
+            else -> {}
+        }
+    }
+
+    private fun search(env: HealEnv, requireKey: Boolean, onMoved: () -> Unit) {
+        val prefs = env.prefs
+        val tv = TvStore.active(prefs) ?: return
+        val ip = prefs.getString("tv_ip", "") ?: ""
+        if (ip.isBlank() || tv.udn.isBlank()) return
+        if (requireKey && prefs.getString("client_key", "").isNullOrEmpty()) return
+        // Checked before the budget is spent: sweeps used up on mobile data would be missing once Wi-Fi is back
+        if (!env.hasLan()) return
+        if (!searching.compareAndSet(false, true)) return
+        if (!budget.tryStart(env.now())) { searching.set(false); return }
+        val gen = generation.get()
+        env.async("tv-ip-heal") {
+            try {
+                // A TV that answers at its saved address is where it was; the trouble is something else
+                if (sameUdn(env.fingerprint(ip), tv.udn)) return@async
+                // The fingerprint takes up to a second, in which the app can have left the foreground
+                if (gen != generation.get()) return@async
+                val found = withUdns(env, env.discover())
+                val target = healTarget(tv.udn, ip, found) ?: return@async
+                if (gen != generation.get()) return@async
+                if (TvStore.healIp(prefs, tv.id, ip, target)) {
+                    env.log("moved saved TV to its new address")
+                    onMoved()
+                }
+            } catch (e: Exception) {
+                env.log("search failed: ${e.javaClass.simpleName}")
+            } finally {
+                searching.set(false)
+            }
+        }
+    }
+
+    // The multicast reply carries the UDN; TVs only the port scan saw get a unicast ask
+    private fun withUdns(env: HealEnv, found: List<TvDiscovery.Found>): List<TvDiscovery.Found> {
+        val missing = found.filter { it.udn == null }.take(MAX_ASKED)
+        if (missing.isEmpty()) return found
+        val pool = Executors.newFixedThreadPool(missing.size)
+        try {
+            val asked = missing.associate { f -> f.ip to pool.submit<String?> { env.fingerprint(f.ip) } }
+            return found.map { f -> asked[f.ip]?.let { TvDiscovery.Found(f.ip, it.get()) } ?: f }
+        } finally {
+            pool.shutdown()
+        }
+    }
+
+    /** A TV saved without a fingerprint gets one once a registered connection proves which device is at its address. */
+    private fun fillUdn(env: HealEnv) {
+        val prefs = env.prefs
+        val tv = TvStore.active(prefs) ?: return
+        val ip = prefs.getString("tv_ip", "") ?: ""
+        if (ip.isBlank() || tv.udn.isNotBlank()) return
+        if (!filling.compareAndSet(false, true)) return
+        if (!synchronized(fillTried) { fillTried.add("${tv.id}|$ip") }) { filling.set(false); return }
+        val gen = generation.get()
+        env.async("tv-udn-fill") {
+            try {
+                val udn = env.fingerprint(ip) ?: return@async
+                if (gen == generation.get()) TvStore.fillUdn(prefs, tv.id, ip, udn)
+            } finally {
+                filling.set(false)
+            }
+        }
+    }
+
+    private companion object {
+        // A TV woken over the network needs a few seconds before it answers at all
+        const val WAKE_FIRST_DELAY_MS = 8_000L
+        const val MAX_ASKED = 8
     }
 }
 
@@ -50,102 +193,20 @@ internal class HealBudget(private val gapsMs: List<Long> = listOf(15_000L, 30_00
  * connects with the stored client key as it always does.
  */
 object TvIpHeal {
-    private const val TAG = "TvIpHeal"
-    // A TV woken over the network needs a few seconds before it answers at all
-    private const val WAKE_FIRST_DELAY_MS = 8_000L
-    private const val MAX_ASKED = 8
+    private val core = TvIpHealer()
 
-    private val budget = HealBudget()
-    private val generation = AtomicInteger()
-    private val searching = AtomicBoolean(false)
-    private val filling = AtomicBoolean(false)
-    private val fillTried = HashSet<String>()
+    fun begin() = core.begin(System.currentTimeMillis())
 
-    fun begin() {
-        generation.incrementAndGet()
-        budget.reset(System.currentTimeMillis())
-        synchronized(fillTried) { fillTried.clear() }
-    }
-
-    /** A result that arrives after this is dropped. */
-    fun end() { generation.incrementAndGet() }
+    fun end() = core.end()
 
     /** A TV that wakes up may well have a new address, so the sweeps start over once it has had time to boot. */
-    fun onWake() { budget.reset(System.currentTimeMillis(), WAKE_FIRST_DELAY_MS) }
+    fun onWake() = core.onWake(System.currentTimeMillis())
 
     /**
      * Called for every report of the power watcher. [neverOpened] is true when the connection never
      * got past connect/TLS; a TV in standby opens the socket and closes it again, so it is not a
      * moved TV. [onMoved] runs on a background thread after the saved address was changed.
      */
-    fun onPresence(context: Context, p: WebOsClient.Presence, neverOpened: Boolean, onMoved: () -> Unit) {
-        val app = context.applicationContext
-        when (p) {
-            // A different LG TV at the old address would ask for pairing, which also needs a search
-            WebOsClient.Presence.Unreachable -> if (neverOpened) search(app, requireKey = false, onMoved)
-            WebOsClient.Presence.NeedsPairing -> search(app, requireKey = true, onMoved)
-            is WebOsClient.Presence.Reported -> fillUdn(app)
-            else -> {}
-        }
-    }
-
-    private fun search(app: Context, requireKey: Boolean, onMoved: () -> Unit) {
-        val prefs = app.getSharedPreferences("webos", Context.MODE_PRIVATE)
-        val tv = TvStore.active(prefs) ?: return
-        val ip = prefs.getString("tv_ip", "") ?: ""
-        if (ip.isBlank() || tv.udn.isBlank()) return
-        if (requireKey && prefs.getString("client_key", "").isNullOrEmpty()) return
-        if (!searching.compareAndSet(false, true)) return
-        if (!budget.tryStart(System.currentTimeMillis())) { searching.set(false); return }
-        val gen = generation.get()
-        Thread({
-            try {
-                // A TV that answers at its saved address is where it was; the trouble is something else
-                if (sameUdn(TvDiscovery.fingerprint(app, ip), tv.udn)) return@Thread
-                val found = withUdns(app, TvDiscovery.discoverDetailed(app))
-                val target = healTarget(tv.udn, ip, found) ?: return@Thread
-                if (gen != generation.get()) return@Thread
-                if (TvStore.healIp(prefs, tv.id, ip, target)) {
-                    android.util.Log.i(TAG, "moved saved TV to its new address")
-                    onMoved()
-                }
-            } catch (e: Exception) {
-                android.util.Log.w(TAG, "search failed: ${e.javaClass.simpleName}")
-            } finally {
-                searching.set(false)
-            }
-        }, "tv-ip-heal").start()
-    }
-
-    // The multicast reply carries the UDN; TVs only the port scan saw get a unicast ask
-    private fun withUdns(app: Context, found: List<TvDiscovery.Found>): List<TvDiscovery.Found> {
-        val missing = found.filter { it.udn == null }.take(MAX_ASKED)
-        if (missing.isEmpty()) return found
-        val pool = Executors.newFixedThreadPool(missing.size)
-        try {
-            val asked = missing.associate { f -> f.ip to pool.submit<String?> { TvDiscovery.fingerprint(app, f.ip) } }
-            return found.map { f -> asked[f.ip]?.let { TvDiscovery.Found(f.ip, it.get()) } ?: f }
-        } finally {
-            pool.shutdown()
-        }
-    }
-
-    /** A TV saved without a fingerprint gets one once a registered connection proves which device is at its address. */
-    private fun fillUdn(app: Context) {
-        val prefs = app.getSharedPreferences("webos", Context.MODE_PRIVATE)
-        val tv = TvStore.active(prefs) ?: return
-        val ip = prefs.getString("tv_ip", "") ?: ""
-        if (ip.isBlank() || tv.udn.isNotBlank()) return
-        if (!filling.compareAndSet(false, true)) return
-        if (!synchronized(fillTried) { fillTried.add("${tv.id}|$ip") }) { filling.set(false); return }
-        val gen = generation.get()
-        Thread({
-            try {
-                val udn = TvDiscovery.fingerprint(app, ip) ?: return@Thread
-                if (gen == generation.get()) TvStore.fillUdn(prefs, tv.id, ip, udn)
-            } finally {
-                filling.set(false)
-            }
-        }, "tv-udn-fill").start()
-    }
+    fun onPresence(context: Context, p: WebOsClient.Presence, neverOpened: Boolean, onMoved: () -> Unit) =
+        core.onPresence(AndroidHealEnv(context.applicationContext), p, neverOpened, onMoved)
 }

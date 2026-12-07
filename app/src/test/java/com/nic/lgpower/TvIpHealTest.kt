@@ -38,6 +38,22 @@ private class MemPrefs : SharedPreferences {
     }
 }
 
+/** The phone replaced by values: no network, and the "background thread" runs in the test's own. */
+private class FakeEnv(override val prefs: MemPrefs, var lan: Boolean = true) : HealEnv {
+    var clock = 0L
+    var sweeps = 0
+    val asked = ArrayList<String>()
+    var found: List<TvDiscovery.Found> = emptyList()
+    var onFingerprint: () -> Unit = {}
+    var fingerprints = HashMap<String, String?>()
+    override fun fingerprint(ip: String): String? { asked.add(ip); onFingerprint(); return fingerprints[ip] }
+    override fun discover(): List<TvDiscovery.Found> { sweeps++; return found }
+    override fun hasLan() = lan
+    override fun now() = clock
+    override fun async(name: String, block: () -> Unit) = block()
+    override fun log(msg: String) {}
+}
+
 class TvIpHealTest {
     private fun found(ip: String, udn: String?) = TvDiscovery.Found(ip, udn)
 
@@ -160,5 +176,164 @@ class TvIpHealTest {
         b.reset(10_000, firstDelayMs = 8)
         assertFalse(b.tryStart(10_007))
         assertTrue(b.tryStart(10_008))
+    }
+
+    private val dead = "10.0.0.99"
+    private fun oneTv(udn: String = "udn-a", ip: String = dead, key: String = "k"): Pair<FakeEnv, TvIpHealer> {
+        val p = MemPrefs()
+        p.edit().putString("tv_ip", ip).putString("client_key", key).apply()
+        if (udn.isNotEmpty()) TvStore.fillUdn(p, TvStore.list(p).single().id, ip, udn)
+        val env = FakeEnv(p).apply { found = listOf(found("10.0.0.2", "udn-a")) }
+        return env to TvIpHealer().also { it.begin(0) }
+    }
+
+    private fun report(h: TvIpHealer, env: FakeEnv, p: WebOsClient.Presence, neverOpened: Boolean = true): Boolean {
+        var moved = false
+        h.onPresence(env, p, neverOpened) { moved = true }
+        return moved
+    }
+
+    @Test fun anUnreachableTvFoundElsewhereIsMoved() {
+        val (env, h) = oneTv()
+        assertTrue(report(h, env, WebOsClient.Presence.Unreachable))
+        assertEquals("10.0.0.2", env.prefs.getString("tv_ip", ""))
+        assertEquals("10.0.0.2", TvStore.active(env.prefs)!!.ip)
+        assertEquals("k", env.prefs.getString("client_key", ""))
+    }
+
+    @Test fun aSocketThatOpenedIsATvInStandbyNotAMovedOne() {
+        val (env, h) = oneTv()
+        assertFalse(report(h, env, WebOsClient.Presence.Unreachable, neverOpened = false))
+        assertTrue(env.asked.isEmpty())
+        assertEquals(dead, env.prefs.getString("tv_ip", ""))
+    }
+
+    @Test fun aPairingPromptSearchesOnlyWithAStoredKey() {
+        val (env, h) = oneTv()
+        assertTrue(report(h, env, WebOsClient.Presence.NeedsPairing))
+        val (env2, h2) = oneTv(key = "")
+        assertFalse(report(h2, env2, WebOsClient.Presence.NeedsPairing))
+        assertEquals(0, env2.sweeps)
+    }
+
+    @Test fun aTvSavedWithoutAUdnIsNotSearchedFor() {
+        val (env, h) = oneTv(udn = "")
+        assertFalse(report(h, env, WebOsClient.Presence.Unreachable))
+        assertTrue(env.asked.isEmpty())
+        assertEquals(0, env.sweeps)
+    }
+
+    @Test fun aTvThatStillAnswersAtItsAddressStartsNoSweep() {
+        val (env, h) = oneTv()
+        env.fingerprints[dead] = "udn-a"
+        assertFalse(report(h, env, WebOsClient.Presence.Unreachable))
+        assertEquals(0, env.sweeps)
+    }
+
+    @Test fun noSweepStartsWhenTheAppLeavesDuringTheFingerprint() {
+        val (env, h) = oneTv()
+        env.onFingerprint = { h.end() }
+        assertFalse(report(h, env, WebOsClient.Presence.Unreachable))
+        assertEquals(0, env.sweeps)
+        assertEquals(dead, env.prefs.getString("tv_ip", ""))
+    }
+
+    @Test fun aResultThatArrivesAfterTheAppLeftIsDropped() {
+        val (env, h) = oneTv()
+        env.found = listOf(found("10.0.0.2", "udn-a"))
+        val discoverEnd = object : HealEnv by env {
+            override fun discover(): List<TvDiscovery.Found> { h.end(); return env.discover() }
+        }
+        var moved = false
+        h.onPresence(discoverEnd, WebOsClient.Presence.Unreachable, true) { moved = true }
+        assertFalse(moved)
+        assertEquals(dead, env.prefs.getString("tv_ip", ""))
+    }
+
+    @Test fun reportsAreIgnoredWhileTheHealIsEnded() {
+        val (env, h) = oneTv()
+        h.end()
+        assertFalse(report(h, env, WebOsClient.Presence.Unreachable))
+        assertTrue(env.asked.isEmpty())
+        h.begin(0)
+        assertTrue(report(h, env, WebOsClient.Presence.Unreachable))
+    }
+
+    @Test fun noSearchOnMobileDataAndTheBudgetIsKept() {
+        val (env, h) = oneTv()
+        env.lan = false
+        repeat(6) { assertFalse(report(h, env, WebOsClient.Presence.Unreachable)) }
+        assertEquals(0, env.sweeps)
+        assertTrue(env.asked.isEmpty())
+        env.lan = true
+        assertTrue(report(h, env, WebOsClient.Presence.Unreachable))
+    }
+
+    @Test fun aRegisteredConnectionFillsAMissingUdnOncePerForegroundSession() {
+        val (env, h) = oneTv(udn = "", ip = "10.0.0.5")
+        val reported = WebOsClient.Presence.Reported("Active", null)
+        report(h, env, reported)
+        assertEquals("", TvStore.active(env.prefs)!!.udn)
+        report(h, env, reported)
+        assertEquals(1, env.asked.size)
+        env.fingerprints["10.0.0.5"] = "udn-x"
+        h.begin(0)
+        report(h, env, reported)
+        assertEquals("udn-x", TvStore.active(env.prefs)!!.udn)
+    }
+
+    @Test fun aUdnFetchedAfterTheAppLeftIsNotStored() {
+        val (env, h) = oneTv(udn = "", ip = "10.0.0.5")
+        env.fingerprints["10.0.0.5"] = "udn-x"
+        env.onFingerprint = { h.end() }
+        report(h, env, WebOsClient.Presence.Reported("Active", null))
+        assertEquals("", TvStore.active(env.prefs)!!.udn)
+    }
+
+    @Test fun aGoodConnectionGivesASpentBudgetANewStartAtMostOncePerGap() {
+        val (env, h) = oneTv()
+        env.found = emptyList()
+        for (at in listOf(0L, 15_000L, 45_000L, 105_000L, 200_000L)) {
+            env.clock = at
+            report(h, env, WebOsClient.Presence.Unreachable)
+        }
+        assertEquals(4, env.sweeps)
+        env.clock = 300_000L
+        report(h, env, WebOsClient.Presence.Reported("Active", null))
+        report(h, env, WebOsClient.Presence.Unreachable)
+        assertEquals(4, env.sweeps)
+        env.clock = 700_000L
+        report(h, env, WebOsClient.Presence.Reported("Active", null))
+        report(h, env, WebOsClient.Presence.Unreachable)
+        assertEquals(5, env.sweeps)
+    }
+
+    @Test fun refillsOfTheBudgetAreRateLimited() {
+        val b = HealBudget(listOf(10L), refillGapMs = 1_000L)
+        b.reset(0)
+        assertTrue(b.tryStart(0))
+        assertTrue(b.tryStart(10))
+        assertFalse(b.tryStart(20))
+        b.refill(500)
+        assertFalse(b.tryStart(500))
+        b.refill(1_000)
+        assertTrue(b.tryStart(1_000))
+        var started = 0
+        var t = 1_030L
+        while (t < 10_000) { b.refill(t); if (b.tryStart(t)) started++; t += 30 }
+        assertTrue("started $started", started <= 18)
+    }
+
+    @Test fun aTypedAddressDropsTheFingerprintButOtherEditsKeepIt() {
+        val (p, a, b) = twoTvs()
+        TvStore.update(p, a.id, "Den", "10.0.0.5", "CC")
+        assertEquals("udn-a", TvStore.list(p).first { it.id == a.id }.udn)
+        TvStore.update(p, a.id, "Den", "", "CC")
+        assertEquals("udn-a", TvStore.list(p).first { it.id == a.id }.udn)
+        TvStore.update(p, a.id, "Den", "10.0.0.77", "CC")
+        val after = TvStore.list(p).first { it.id == a.id }
+        assertEquals("10.0.0.77", after.ip)
+        assertEquals("", after.udn)
+        assertEquals("udn-b", TvStore.list(p).first { it.id == b.id }.udn)
     }
 }

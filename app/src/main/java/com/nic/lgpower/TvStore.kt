@@ -88,7 +88,10 @@ object TvStore {
     /** Edits from the TV detail screen; the live prefs follow when it is the active TV. */
     @Synchronized fun update(prefs: SharedPreferences, id: String, name: String, ip: String, mac: String) {
         write(prefs, read(prefs).map {
-            if (it.id == id) it.copy(name = name.trim().ifBlank { it.name }, ip = ip.ifBlank { it.ip }, mac = mac) else it
+            // A typed address may point at another TV; the old fingerprint would let the search walk it
+            // back. It refills after the next registered connection.
+            if (it.id == id) it.copy(name = name.trim().ifBlank { it.name }, ip = ip.ifBlank { it.ip }, mac = mac,
+                udn = if (ip.isBlank() || ip == it.ip) it.udn else "") else it
         })
         if (prefs.getString(ACTIVE, null) == id) {
             val e = prefs.edit().putString("tv_mac", mac)
