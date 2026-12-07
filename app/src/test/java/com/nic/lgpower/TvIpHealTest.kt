@@ -314,14 +314,46 @@ class TvIpHealTest {
         assertTrue(b.tryStart(0))
         assertTrue(b.tryStart(10))
         assertFalse(b.tryStart(20))
-        b.refill(500)
+        b.refill()
         assertFalse(b.tryStart(500))
-        b.refill(1_000)
         assertTrue(b.tryStart(1_000))
         var started = 0
         var t = 1_030L
-        while (t < 10_000) { b.refill(t); if (b.tryStart(t)) started++; t += 30 }
+        while (t < 10_000) { b.refill(); if (b.tryStart(t)) started++; t += 30 }
         assertTrue("started $started", started <= 18)
+    }
+
+    @Test fun aRefillAskedForTooEarlyIsGivenOnceTheGapIsOver() {
+        val b = HealBudget(listOf(10L), refillGapMs = 1_000L)
+        b.reset(0)
+        assertTrue(b.tryStart(0))
+        assertTrue(b.tryStart(10))
+        b.refill()
+        assertFalse(b.tryStart(999))
+        assertTrue(b.tryStart(5_000))
+        assertTrue(b.tryStart(5_010))
+        assertFalse(b.tryStart(5_020))
+        assertFalse(b.tryStart(50_000))
+    }
+
+    @Test fun leavingWhileAReportIsBeingHandledStartsNoSweep() {
+        val (env, h) = oneTv()
+        val leaving = object : HealEnv by env {
+            override fun hasLan(): Boolean { h.end(); return true }
+        }
+        h.onPresence(leaving, WebOsClient.Presence.Unreachable, true) {}
+        assertEquals(0, env.sweeps)
+        assertEquals(dead, env.prefs.getString("tv_ip", ""))
+    }
+
+    @Test fun leavingWhileAReportIsBeingHandledStoresNoUdn() {
+        val (env, h) = oneTv(udn = "", ip = "10.0.0.5")
+        env.fingerprints["10.0.0.5"] = "udn-x"
+        val leaving = object : HealEnv by env {
+            override val prefs: SharedPreferences get() { h.end(); return env.prefs }
+        }
+        h.onPresence(leaving, WebOsClient.Presence.Reported("Active", null), true) {}
+        assertEquals("", TvStore.active(env.prefs)!!.udn)
     }
 
     @Test fun aTypedAddressDropsTheFingerprintButOtherEditsKeepIt() {

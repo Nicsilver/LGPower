@@ -37,23 +37,25 @@ internal class HealBudget(
     private var started = 0
     private var notBefore = 0L
     private var lastReset = 0L
+    private var refillDue = false
 
     @Synchronized fun reset(now: Long, firstDelayMs: Long = 0) {
         started = 0
         notBefore = now + firstDelayMs
         lastReset = now
+        refillDue = false
     }
 
     /**
      * A good connection proves the TV is where it is saved, so a later move deserves fresh sweeps.
      * Rate-limited: a TV that keeps connecting and dropping at its own address gets at most one
-     * budget per [refillGapMs], not one per reconnect.
+     * budget per [refillGapMs], not one per reconnect. Only noted here and given by [tryStart]: a
+     * steady connection reports once, possibly long before the gap is over.
      */
-    @Synchronized fun refill(now: Long) {
-        if (now - lastReset >= refillGapMs) reset(now)
-    }
+    @Synchronized fun refill() { refillDue = true }
 
     @Synchronized fun tryStart(now: Long): Boolean {
+        if (refillDue && now - lastReset >= refillGapMs) reset(now)
         if (started > gapsMs.size || now < notBefore) return false
         notBefore = now + (gapsMs.getOrNull(started) ?: 0L)
         started++
@@ -76,7 +78,7 @@ internal interface HealEnv {
 private class AndroidHealEnv(private val app: Context) : HealEnv {
     override val prefs: SharedPreferences get() = app.getSharedPreferences("webos", Context.MODE_PRIVATE)
     override fun fingerprint(ip: String) = TvDiscovery.fingerprint(app, ip)
-    override fun discover() = TvDiscovery.discoverDetailed(app)
+    override fun discover() = TvDiscovery.discoverDetailed(app, lanOnly = true)
     override fun hasLan() = LanNetwork.get(app) != null || LanNetwork.tetheredAddresses(app).isNotEmpty()
 }
 
@@ -98,24 +100,27 @@ internal class TvIpHealer {
 
     /** A result that arrives after this is dropped, and so is a report the watcher still delivers. */
     fun end() {
-        generation.incrementAndGet()
         active = false
+        generation.incrementAndGet()
     }
 
     fun onWake(now: Long) { budget.reset(now, WAKE_FIRST_DELAY_MS) }
 
     fun onPresence(env: HealEnv, p: WebOsClient.Presence, neverOpened: Boolean, onMoved: () -> Unit) {
+        // Read before [active], which [end] clears before it counts up: an end() at any point from
+        // here on, on the main thread, then makes this generation stale
+        val gen = generation.get()
         if (!active) return
         when (p) {
             // A different LG TV at the old address would ask for pairing, which also needs a search
-            WebOsClient.Presence.Unreachable -> if (neverOpened) search(env, requireKey = false, onMoved)
-            WebOsClient.Presence.NeedsPairing -> search(env, requireKey = true, onMoved)
-            is WebOsClient.Presence.Reported -> { budget.refill(env.now()); fillUdn(env) }
+            WebOsClient.Presence.Unreachable -> if (neverOpened) search(env, gen, requireKey = false, onMoved)
+            WebOsClient.Presence.NeedsPairing -> search(env, gen, requireKey = true, onMoved)
+            is WebOsClient.Presence.Reported -> { budget.refill(); fillUdn(env, gen) }
             else -> {}
         }
     }
 
-    private fun search(env: HealEnv, requireKey: Boolean, onMoved: () -> Unit) {
+    private fun search(env: HealEnv, gen: Int, requireKey: Boolean, onMoved: () -> Unit) {
         val prefs = env.prefs
         val tv = TvStore.active(prefs) ?: return
         val ip = prefs.getString("tv_ip", "") ?: ""
@@ -125,7 +130,6 @@ internal class TvIpHealer {
         if (!env.hasLan()) return
         if (!searching.compareAndSet(false, true)) return
         if (!budget.tryStart(env.now())) { searching.set(false); return }
-        val gen = generation.get()
         env.async("tv-ip-heal") {
             try {
                 // A TV that answers at its saved address is where it was; the trouble is something else
@@ -161,14 +165,13 @@ internal class TvIpHealer {
     }
 
     /** A TV saved without a fingerprint gets one once a registered connection proves which device is at its address. */
-    private fun fillUdn(env: HealEnv) {
+    private fun fillUdn(env: HealEnv, gen: Int) {
         val prefs = env.prefs
         val tv = TvStore.active(prefs) ?: return
         val ip = prefs.getString("tv_ip", "") ?: ""
         if (ip.isBlank() || tv.udn.isNotBlank()) return
         if (!filling.compareAndSet(false, true)) return
         if (!synchronized(fillTried) { fillTried.add("${tv.id}|$ip") }) { filling.set(false); return }
-        val gen = generation.get()
         env.async("tv-udn-fill") {
             try {
                 val udn = env.fingerprint(ip) ?: return@async
