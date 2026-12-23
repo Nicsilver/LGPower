@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#101216"
+    android:padding="16dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/tvIrStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingBottom="8dp"
+            android:text="Checking IR blaster..."
+            android:textColor="#E6EDF3"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/btnOpenLgTv"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="LG TV (WebOS + IR Fallback)" />
+
+        <Button
+            android:id="@+id/btnOpenAirtel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Airtel STB Remote" />
+
+        <Button
+            android:id="@+id/btnOpenHitachiAc"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Hitachi A/C Remote" />
+
+        <Button
+            android:id="@+id/btnOpenLgAc"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="LG A/C Remote" />
+
+        <LinearLayout
+            android:id="@+id/panelQuickControls"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingTop="16dp">
+
+            <TextView
+                android:id="@+id/tvSelectedAppliance"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingBottom="8dp"
+                android:text="Select an appliance above"
+                android:textColor="#9FB3C8"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnPowerOn"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Power ON" />
+
+                <Button
+                    android:id="@+id/btnPowerOff"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Power OFF" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:paddingTop="8dp">
+
+                <Button
+                    android:id="@+id/btnTempOrChUp"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Temp+ / CH+" />
+
+                <Button
+                    android:id="@+id/btnTempOrChDown"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Temp- / CH-" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:paddingTop="8dp">
+
+                <Button
+                    android:id="@+id/btnModeOrOk"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Mode / OK" />
+
+                <Button
+                    android:id="@+id/btnFanOrMute"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Fan / Mute" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>
