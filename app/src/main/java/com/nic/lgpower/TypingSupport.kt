@@ -13,10 +13,13 @@ object TypingSupport {
     // A firmware update can fix the refusal, and a TV that never reports its version still gets a retry
     const val MAX_AGE_MS = 3L * 24 * 60 * 60 * 1000
 
-    private fun mark(prefs: SharedPreferences) =
-        TvStore.activeId(prefs)?.let { "kbd_refused_$it" } ?: "kbd_refused"
-    private fun version(prefs: SharedPreferences) =
-        TvStore.activeId(prefs)?.let { "tv_sw_$it" } ?: "tv_sw"
+    private fun markKey(tv: String?) = tv?.let { "kbd_refused_$it" } ?: "kbd_refused"
+    private fun versionKey(tv: String?) = tv?.let { "tv_sw_$it" } ?: "tv_sw"
+    private fun mark(prefs: SharedPreferences) = markKey(TvStore.activeId(prefs))
+    private fun version(prefs: SharedPreferences) = versionKey(TvStore.activeId(prefs))
+
+    /** Every key holding something learned here about the TV saved as [tv]. */
+    fun keys(tv: String?) = listOf(markKey(tv), versionKey(tv))
 
     fun softwareVersion(prefs: SharedPreferences): String? = prefs.getString(version(prefs), null)
 

@@ -160,8 +160,8 @@ class WebOsClient(appContext: Context) {
     }.toString()
 
     // A hand-edited address that is not a valid host would make the builder throw
-    private fun buildWsRequest(): Request? =
-        if (tvIp.isBlank()) null else runCatching { Request.Builder().url("wss://$tvIp:$TV_PORT").build() }.getOrNull()
+    private fun buildWsRequest(ip: String = tvIp): Request? =
+        if (ip.isBlank()) null else runCatching { Request.Builder().url("wss://$ip:$TV_PORT").build() }.getOrNull()
 
     // ── Persistent command session ────────────────────────────────────────────
     // One shared WebSocket connection for all SSAP commands. Requests are multiplexed
@@ -1338,10 +1338,7 @@ class WebOsClient(appContext: Context) {
         // No mode means the TV is not answering, so there is nothing to wait for either
         if (current != null) {
             if (ask != null && PictureModes.model(prefs, tv) == null) answered.await(MODEL_WAIT_MS, TimeUnit.MILLISECONDS)
-            if (PictureModes.needsOsRelease(prefs, tv)) {
-                val release = readOsRelease()
-                if (release != null && session.ip == tvIp) PictureModes.noteOsRelease(prefs, tv, release)
-            }
+            PictureModes.askOsRelease(prefs, tv) { readOsRelease(session.ip) }
         }
         // A TV switch while this ran would file one set's mode under the other
         val sameTv = session.ip == tvIp && TvStore.activeId(prefs) == tv
@@ -1352,8 +1349,9 @@ class WebOsClient(appContext: Context) {
      * The webOS version from the TV's greeting, which needs neither pairing nor a permission. It goes
      * over a socket of its own because the greeting belongs before registration. Blocks.
      */
-    private fun readOsRelease(): String? {
-        val req = buildWsRequest() ?: return null
+    private fun readOsRelease(ip: String): String? {
+        // The session's address, so the answer belongs to the entry it is filed under even after a TV switch
+        val req = buildWsRequest(ip) ?: return null
         val client = buildClient()
         val release = AtomicReference<String?>()
         val done = CountDownLatch(1)
@@ -1362,14 +1360,15 @@ class WebOsClient(appContext: Context) {
                 webSocket.send(JSONObject().put("id", "hello").put("type", "hello").put("payload", JSONObject()).toString())
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
-                val payload = runCatching { JSONObject(text) }.getOrNull()?.optJSONObject("payload")
-                release.set(payload?.optString("deviceOSReleaseVersion")?.takeIf { it.isNotEmpty() })
+                release.set(PictureModes.osReleaseOf(text))
                 done.countDown()
             }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = done.countDown()
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = done.countDown()
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = done.countDown()
         })
-        done.await(HELLO_WAIT_MS, TimeUnit.MILLISECONDS)
-        if (!socket.close(1000, null)) socket.cancel()
+        // close() before the connection is up leaves the attempt running, so a timeout needs cancel()
+        if (!done.await(HELLO_WAIT_MS, TimeUnit.MILLISECONDS) || !socket.close(1000, null)) socket.cancel()
         client.dispatcher.executorService.shutdown()
         return release.get()
     }

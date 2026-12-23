@@ -1,6 +1,9 @@
 package com.nic.lgpower
 
 import android.content.SharedPreferences
+import org.json.JSONObject
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The picture modes a TV's own menu offers. The TV refuses to list them and accepts an id it does
@@ -13,6 +16,9 @@ object PictureModes {
     private const val OS_RELEASE = "tv_os"
     private const val LEARNED = "tv_modes"
     val PER_TV_KEYS = listOf(MODEL, OS_RELEASE, LEARNED)
+
+    // A TV that gave no version would otherwise cost the wait on every opening
+    private val askedOsRelease: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
     // SDR ids only; HDR and Dolby Vision signals have their own id groups (hdr*, dolbyHdr*, technicolorHdr*)
     private val VIVID = "vivid" to "Vivid"
@@ -83,13 +89,26 @@ object PictureModes {
         if (old == model) return
         val edit = prefs.edit().putString(key(MODEL, tv), model)
         // The saved entry now points at another set
-        if (old != null) edit.remove(key(OS_RELEASE, tv)).remove(key(LEARNED, tv))
+        if (old != null) {
+            (listOf(key(OS_RELEASE, tv), key(LEARNED, tv)) + TypingSupport.keys(tv)).forEach { edit.remove(it) }
+            askedOsRelease.remove(tv.orEmpty())
+        }
         edit.apply()
     }
 
     fun noteOsRelease(prefs: SharedPreferences, tv: String?, release: String) {
         prefs.edit().putString(key(OS_RELEASE, tv), release).apply()
     }
+
+    /** Runs [read] where only the webOS version can place [tv]'s model, at most once per app run. */
+    fun askOsRelease(prefs: SharedPreferences, tv: String?, read: () -> String?) {
+        if (!needsOsRelease(prefs, tv) || !askedOsRelease.add(tv.orEmpty())) return
+        read()?.let { noteOsRelease(prefs, tv, it) }
+    }
+
+    /** The webOS version in the TV's `hello` greeting, null when it names none. */
+    fun osReleaseOf(greeting: String): String? = runCatching { JSONObject(greeting) }.getOrNull()
+        ?.optJSONObject("payload")?.optString("deviceOSReleaseVersion")?.takeIf { it.isNotEmpty() }
 
     /** The list for the active TV [tv], after remembering a [current] mode it lacks. */
     fun forSavedTv(prefs: SharedPreferences, tv: String?, current: String?): List<Pair<String, String>> {

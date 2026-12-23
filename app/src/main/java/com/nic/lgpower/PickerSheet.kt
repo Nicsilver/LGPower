@@ -2,11 +2,13 @@ package com.nic.lgpower
 
 import android.app.Activity
 import android.app.Dialog
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.doOnPreDraw
 
 fun Activity.showPickerSheet(
     title: String,
@@ -90,6 +92,8 @@ fun Activity.showPickerSheet(
             dialog.dismiss(); onLongPress(id); true
         }
         card.addView(row)
+        // Moves nothing unless the sheet is too tall for the screen and the row starts out below it
+        if (isActive) row.doOnPreDraw { row.requestRectangleOnScreen(Rect(0, 0, row.width, row.height), true) }
     }
 
     dialog.findViewById<LinearLayout>(R.id.inputs_container).addView(card)

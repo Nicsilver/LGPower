@@ -159,6 +159,67 @@ class PictureModesTest {
         assertEquals(modern, shown(prefs, "cinema"))
     }
 
+    /** Opens the picker on a TV only its webOS version can place, and counts how often it is asked. */
+    private fun timesAsked(greeting: String?): Int {
+        val (prefs, first, _) = twoTvs()
+        PictureModes.noteModel(prefs, first, "OLED65C6PUA")
+        var asked = 0
+        repeat(3) {
+            PictureModes.askOsRelease(prefs, first) { asked++; greeting?.let { g -> PictureModes.osReleaseOf(g) } }
+        }
+        return asked
+    }
+
+    @Test fun `a failed hello is asked only once per run`() {
+        assertEquals(1, timesAsked(null))
+        assertEquals(1, timesAsked("not json"))
+    }
+
+    @Test fun `a hello without a version is asked only once per run`() {
+        assertEquals(1, timesAsked("""{"type":"hello","id":"hello","payload":{"deviceOS":"webOS"}}"""))
+    }
+
+    @Test fun `an answered hello is stored and another TV is still asked`() {
+        val (prefs, first, second) = twoTvs()
+        for (tv in listOf(first, second)) PictureModes.noteModel(prefs, tv, "OLED65C6PUA")
+        PictureModes.askOsRelease(prefs, first) { null }
+        PictureModes.askOsRelease(prefs, second) {
+            PictureModes.osReleaseOf("""{"type":"hello","payload":{"deviceOSReleaseVersion":"11.1.0"}}""")
+        }
+        assertEquals("11.1.0", prefs.getString("tv_os_$second", null))
+        assertEquals(null, prefs.getString("tv_os_$first", null))
+    }
+
+    @Test fun `another model on the same entry is asked again`() {
+        val (prefs, first, _) = twoTvs()
+        PictureModes.noteModel(prefs, first, "OLED65C6PUA")
+        PictureModes.askOsRelease(prefs, first) { null }
+        PictureModes.noteModel(prefs, first, "OLED55C6V")
+        var asked = 0
+        PictureModes.askOsRelease(prefs, first) { asked++; null }
+        assertEquals(1, asked)
+    }
+
+    @Test fun `another model drops the software version and refused mark`() {
+        val (prefs, first, _) = twoTvs()
+        TypingSupport.noteVersion(prefs, "webOSTV 3.0 05 70.30")
+        TypingSupport.markRefused(prefs)
+        PictureModes.noteModel(prefs, first, "OLED65C6PUA")
+        assertEquals(null, TypingSupport.softwareVersion(prefs))
+        assertFalse(TypingSupport.isRefused(prefs))
+        assertTrue(PictureModes.needsOsRelease(prefs, first))
+    }
+
+    @Test fun `the first recorded model keeps the software version and refused mark`() {
+        val prefs = MemPrefs()
+        prefs.edit().putString("tv_ip", "10.0.0.1").apply()
+        TypingSupport.noteVersion(prefs, "webOSTV 3.0 05 70.30")
+        TypingSupport.markRefused(prefs)
+        PictureModes.noteModel(prefs, TvStore.activeId(prefs), "OLED55C6P")
+        assertEquals("webOSTV 3.0 05 70.30", TypingSupport.softwareVersion(prefs))
+        assertTrue(TypingSupport.isRefused(prefs))
+    }
+
     @Test fun `HDR ids are not remembered`() {
         val (prefs, _, _) = twoTvs()
         for (c in listOf(null, "", "expert1", "hdrCinema", "hdrTechnicolor", "dolbyHdrGame", "technicolorHdrVivid")) {

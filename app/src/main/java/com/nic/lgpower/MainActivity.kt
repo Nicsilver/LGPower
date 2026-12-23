@@ -1524,10 +1524,20 @@ class MainActivity : AppCompatActivity() {
         }, 2000)
     }
 
+    private var picturePickerPending = false
+
     private fun showPicturePicker() {
+        // The first opening can wait on the TV, and a second tap meanwhile must not stack another sheet
+        if (picturePickerPending) return
+        picturePickerPending = true
+        val tv = TvStore.activeId(appPrefs)
         Thread {
             val (current, modes) = client.getPicturePickerState()
-            runOnUiThread { displayPicturePicker(modes, current) }
+            runOnUiThread {
+                picturePickerPending = false
+                if (isFinishing || isDestroyed || TvStore.activeId(appPrefs) != tv) return@runOnUiThread
+                displayPicturePicker(modes, current)
+            }
         }.start()
     }
 
@@ -1550,7 +1560,10 @@ class MainActivity : AppCompatActivity() {
         )
         Thread {
             val current = client.getSoundMode()
-            runOnUiThread { displaySoundPicker(modes, current) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                displaySoundPicker(modes, current)
+            }
         }.start()
     }
 
