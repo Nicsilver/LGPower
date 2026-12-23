@@ -1316,6 +1316,37 @@ class WebOsClient(appContext: Context) {
             ?.optJSONObject("settings")?.optString("pictureMode")
     }
 
+    /**
+     * The current picture mode and the modes this TV's menu has. The model name is asked alongside
+     * the mode and remembered per TV; only a TV never asked before gets a short wait for it. Blocks.
+     */
+    fun getPicturePickerState(): Pair<String?, List<Pair<String, String>>> {
+        if (buildWsRequest() == null) return null to PictureModes.list(null, null)
+        val key = TvStore.activeId(prefs)?.let { "tv_model_$it" } ?: "tv_model"
+        val session = commandSession()
+        session.awaitSettled()
+        val fresh = AtomicReference<String?>()
+        val answered = CountDownLatch(1)
+        var ask: String? = null
+        // exchange() rather than send(): it has to leave before the mode read without waiting for its reply
+        ask = session.exchange("request", "ssap://system/getSystemInfo", JSONObject()) { frame, _ ->
+            val name = frame.optJSONObject("payload")?.optString("modelName")
+            if (!name.isNullOrEmpty() && session.ip == tvIp) {
+                fresh.set(name)
+                prefs.edit().putString(key, name).apply()
+            }
+            answered.countDown()
+            ask?.let { session.endExchange(it, false) }
+        }
+        val current = getCurrentPictureMode()
+        // No mode means the TV is not answering, so there is nothing to wait for either
+        if (ask != null && current != null && prefs.getString(key, null) == null) {
+            answered.await(MODEL_WAIT_MS, TimeUnit.MILLISECONDS)
+        }
+        val model = fresh.get() ?: prefs.getString(key, null)
+        return current to PictureModes.list(model, TypingSupport.softwareVersion(prefs), current)
+    }
+
     fun setSoundMode(mode: String) = lunaRequest(
         "com.webos.settingsservice/setSystemSettings",
         JSONObject()
@@ -1829,6 +1860,7 @@ class WebOsClient(appContext: Context) {
         private const val RESUME_PROBE_MS = 1_000L
         private const val RESUME_GATE_SLACK_MS = 500L
         private const val RESUME_GATE_MAX_MS = RESUME_PROBE_MS + RESUME_GATE_SLACK_MS
+        private const val MODEL_WAIT_MS = 300L
         private const val RESUME_POINTER_IDLE_MS = 30_000L
         private const val PAIRING_BLOCK_MS = 30_000L
         private const val PAIRING_RETRY_MS = 30_000L

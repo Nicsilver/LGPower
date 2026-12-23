@@ -1525,20 +1525,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showPicturePicker() {
-        // LG C4 SDR picture modes — the API doesn't expose a modes list
-        val modes = listOf(
-            "vivid"      to "Vivid",
-            "normal"     to "Standard",
-            "eco"        to "Eco",
-            "cinema"     to "Cinema",
-            "expert1"    to "Expert (Bright Room)",
-            "expert2"    to "Expert (Dark Room)",
-            "game"       to "Game Optimizer",
-            "filmMaker"  to "Filmmaker Mode",
-            "sports"     to "Sports",
-        )
         Thread {
-            val current = client.getCurrentPictureMode()
+            val (current, modes) = client.getPicturePickerState()
             runOnUiThread { displayPicturePicker(modes, current) }
         }.start()
     }

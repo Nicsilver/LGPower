@@ -56,6 +56,8 @@ the pointer socket and an icon fetch, then stops that child by PID. Run it after
 `faketv.py`. If a stray server is already on 3001 the selftest talks to that one instead
 and the icon fetch fails, which is the hint.
 
+`--model OLED55B9SLA` changes the `modelName` in `getSystemInfo` (default a C4), which decides the app's picture mode list.
+
 ### Keyboard flags
 
 `--kbd-focus field|none|cycle` sets what `registerRemoteKeyboard` reports: a focused text

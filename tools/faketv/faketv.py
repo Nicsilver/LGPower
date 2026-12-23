@@ -85,6 +85,7 @@ class TvState:
         # WebOsClient.kt:1191 shows "expert1" ("Expert (Bright Room)") is a
         # real picture-mode id the app's picker offers, used as the initial value.
         self.picture_mode = "expert1"
+        self.model = "OLED65C4PUA"
         self.sound_mode = "standard"
         self.current_input = "HDMI_1"
         # "Screen Off" is a value of the *same* state field webOS reports for
@@ -666,7 +667,7 @@ def h_send_enter_key(payload, ws):
 
 
 def h_get_system_info(payload, ws):
-    return {"features": {"3d": True}, "receiverType": "dvb", "modelName": "OLED65C4PUA"}
+    return {"features": {"3d": True}, "receiverType": "dvb", "modelName": STATE.model}
 
 
 def h_get_sw_information(payload, ws):
@@ -1044,6 +1045,7 @@ def main():
     parser.add_argument("--wake-delays", default="",
                          help="comma-separated seconds; after turnOff the TV refuses sockets until a WoL "
                               "packet arrives, then comes back after the next delay in the list (cycles)")
+    parser.add_argument("--model", default="OLED65C4PUA", help="modelName in getSystemInfo, which picks the app's picture mode list")
     parser.add_argument("--sound-output", default="tv_speaker",
                          help="soundOutput reported by getVolume; anything but tv_speaker (e.g. external_arc) "
                               "makes setVolume a no-op while the volume keys still work, like a receiver on ARC")
@@ -1095,6 +1097,7 @@ def main():
     STATE.factory = args.factory
     STATE.kbd_focus = args.kbd_focus != "none"
     STATE.sound_output = args.sound_output
+    STATE.model = args.model
     STATE.wired = args.wired
 
     CONFIG.host = args.host
