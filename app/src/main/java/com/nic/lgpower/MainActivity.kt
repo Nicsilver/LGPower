@@ -284,6 +284,7 @@ class MainActivity : AppCompatActivity() {
             Thread {
                 val (inputs, error) = client.getExternalInputList()
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     if (error != null || inputs.isEmpty()) {
                         Toast.makeText(this, error ?: "No inputs found", Toast.LENGTH_SHORT).show()
                         return@runOnUiThread

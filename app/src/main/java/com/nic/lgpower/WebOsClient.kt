@@ -1324,6 +1324,8 @@ class WebOsClient(appContext: Context) {
         if (buildWsRequest() == null) return null to PictureModes.list(null, null)
         val tv = TvStore.activeId(prefs)
         val session = commandSession()
+        // A TV switch between the two reads above would pair one set's id with the other's address
+        if (session.ip != tvIp || TvStore.activeId(prefs) != tv) return null to PictureModes.list(null, null)
         session.awaitSettled()
         val answered = CountDownLatch(1)
         var ask: String? = null
