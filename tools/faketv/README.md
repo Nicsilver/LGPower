@@ -56,7 +56,7 @@ the pointer socket and an icon fetch, then stops that child by PID. Run it after
 `faketv.py`. If a stray server is already on 3001 the selftest talks to that one instead
 and the icon fetch fails, which is the hint.
 
-`--model OLED55B9SLA` changes the `modelName` in `getSystemInfo` (default a C4), which decides the app's picture mode list.
+`--model OLED55B9SLA` changes the `modelName` in `getSystemInfo` (default a C4), which decides the app's picture mode list. `--os-release 11.1.0` is the webOS version in the `hello` reply, which tells a 2026 6-series OLED from a 2016 one, and `--picture-mode personalized` is the mode the TV starts in.
 
 ### Keyboard flags
 

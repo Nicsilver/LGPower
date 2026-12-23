@@ -17,10 +17,18 @@
         android:paddingHorizontal="4dp"
         android:layout_marginBottom="8dp" />
 
-    <LinearLayout
-        android:id="@+id/inputs_container"
+    <!-- The weight only takes effect when the rows outgrow the screen: it shrinks this to what is left -->
+    <ScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="vertical" />
+        android:layout_weight="1">
+
+        <LinearLayout
+            android:id="@+id/inputs_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
+    </ScrollView>
 
 </LinearLayout>

@@ -1322,29 +1322,56 @@ class WebOsClient(appContext: Context) {
      */
     fun getPicturePickerState(): Pair<String?, List<Pair<String, String>>> {
         if (buildWsRequest() == null) return null to PictureModes.list(null, null)
-        val key = TvStore.activeId(prefs)?.let { "tv_model_$it" } ?: "tv_model"
+        val tv = TvStore.activeId(prefs)
         val session = commandSession()
         session.awaitSettled()
-        val fresh = AtomicReference<String?>()
         val answered = CountDownLatch(1)
         var ask: String? = null
         // exchange() rather than send(): it has to leave before the mode read without waiting for its reply
         ask = session.exchange("request", "ssap://system/getSystemInfo", JSONObject()) { frame, _ ->
             val name = frame.optJSONObject("payload")?.optString("modelName")
-            if (!name.isNullOrEmpty() && session.ip == tvIp) {
-                fresh.set(name)
-                prefs.edit().putString(key, name).apply()
-            }
+            if (!name.isNullOrEmpty() && session.ip == tvIp) PictureModes.noteModel(prefs, tv, name)
             answered.countDown()
             ask?.let { session.endExchange(it, false) }
         }
         val current = getCurrentPictureMode()
         // No mode means the TV is not answering, so there is nothing to wait for either
-        if (ask != null && current != null && prefs.getString(key, null) == null) {
-            answered.await(MODEL_WAIT_MS, TimeUnit.MILLISECONDS)
+        if (current != null) {
+            if (ask != null && PictureModes.model(prefs, tv) == null) answered.await(MODEL_WAIT_MS, TimeUnit.MILLISECONDS)
+            if (PictureModes.needsOsRelease(prefs, tv)) {
+                val release = readOsRelease()
+                if (release != null && session.ip == tvIp) PictureModes.noteOsRelease(prefs, tv, release)
+            }
         }
-        val model = fresh.get() ?: prefs.getString(key, null)
-        return current to PictureModes.list(model, TypingSupport.softwareVersion(prefs), current)
+        // A TV switch while this ran would file one set's mode under the other
+        val sameTv = session.ip == tvIp && TvStore.activeId(prefs) == tv
+        return current to PictureModes.forSavedTv(prefs, tv, current.takeIf { sameTv })
+    }
+
+    /**
+     * The webOS version from the TV's greeting, which needs neither pairing nor a permission. It goes
+     * over a socket of its own because the greeting belongs before registration. Blocks.
+     */
+    private fun readOsRelease(): String? {
+        val req = buildWsRequest() ?: return null
+        val client = buildClient()
+        val release = AtomicReference<String?>()
+        val done = CountDownLatch(1)
+        val socket = client.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send(JSONObject().put("id", "hello").put("type", "hello").put("payload", JSONObject()).toString())
+            }
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val payload = runCatching { JSONObject(text) }.getOrNull()?.optJSONObject("payload")
+                release.set(payload?.optString("deviceOSReleaseVersion")?.takeIf { it.isNotEmpty() })
+                done.countDown()
+            }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = done.countDown()
+        })
+        done.await(HELLO_WAIT_MS, TimeUnit.MILLISECONDS)
+        if (!socket.close(1000, null)) socket.cancel()
+        client.dispatcher.executorService.shutdown()
+        return release.get()
     }
 
     fun setSoundMode(mode: String) = lunaRequest(
@@ -1861,6 +1888,7 @@ class WebOsClient(appContext: Context) {
         private const val RESUME_GATE_SLACK_MS = 500L
         private const val RESUME_GATE_MAX_MS = RESUME_PROBE_MS + RESUME_GATE_SLACK_MS
         private const val MODEL_WAIT_MS = 300L
+        private const val HELLO_WAIT_MS = 2_000L
         private const val RESUME_POINTER_IDLE_MS = 30_000L
         private const val PAIRING_BLOCK_MS = 30_000L
         private const val PAIRING_RETRY_MS = 30_000L

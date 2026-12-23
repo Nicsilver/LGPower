@@ -86,6 +86,7 @@ class TvState:
         # real picture-mode id the app's picker offers, used as the initial value.
         self.picture_mode = "expert1"
         self.model = "OLED65C4PUA"
+        self.os_release = "9.2.2"
         self.sound_mode = "standard"
         self.current_input = "HDMI_1"
         # "Screen Off" is a value of the *same* state field webOS reports for
@@ -819,6 +820,13 @@ async def handle_command_message(ws, raw: str):
     log(f"<- type={mtype} id={mid} uri={uri} payload={_compact(payload)}")
     timeline("cmd", f"{mtype} {uri}")
 
+    if mtype == "hello":
+        await ws.send(json.dumps({"type": "hello", "id": mid, "payload": {
+            "protocolVersion": 1, "deviceType": "tv", "deviceOS": "webOS",
+            "deviceOSVersion": "4.1.0", "deviceOSReleaseVersion": STATE.os_release,
+        }}))
+        return
+
     if mtype == "register":
         # Always reply "registered" immediately, whether or not the incoming
         # payload carries a saved "client-key" — never challenge/prompt, so a
@@ -1046,6 +1054,8 @@ def main():
                          help="comma-separated seconds; after turnOff the TV refuses sockets until a WoL "
                               "packet arrives, then comes back after the next delay in the list (cycles)")
     parser.add_argument("--model", default="OLED65C4PUA", help="modelName in getSystemInfo, which picks the app's picture mode list")
+    parser.add_argument("--os-release", default="9.2.2", help="deviceOSReleaseVersion in the hello reply (3.x for a 2016 set, 11.x for a 2026 one)")
+    parser.add_argument("--picture-mode", default="expert1", help="picture mode the TV starts in")
     parser.add_argument("--sound-output", default="tv_speaker",
                          help="soundOutput reported by getVolume; anything but tv_speaker (e.g. external_arc) "
                               "makes setVolume a no-op while the volume keys still work, like a receiver on ARC")
@@ -1098,6 +1108,8 @@ def main():
     STATE.kbd_focus = args.kbd_focus != "none"
     STATE.sound_output = args.sound_output
     STATE.model = args.model
+    STATE.os_release = args.os_release
+    STATE.picture_mode = args.picture_mode
     STATE.wired = args.wired
 
     CONFIG.host = args.host

@@ -7,7 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-private class MemPrefs : SharedPreferences {
+internal class MemPrefs : SharedPreferences {
     val map = HashMap<String, Any?>()
     override fun getAll(): MutableMap<String, *> = map
     override fun getString(key: String, defValue: String?) = map[key] as? String ?: defValue
