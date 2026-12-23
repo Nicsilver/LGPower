@@ -1,3 +1,4 @@
+cat <<'EOF' > app/src/main/java/com/nic/lgpower/IrAppliancesActivity.kt
 package com.nic.lgpower
 
 import android.os.Bundle
@@ -126,3 +127,4 @@ class IrAppliancesActivity : AppCompatActivity() {
         )
     }
 }
+EOF
