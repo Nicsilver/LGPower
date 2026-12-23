@@ -286,6 +286,7 @@ class SettingsActivity : AppCompatActivity() {
             val inputs = live.ifEmpty { client.cachedInputs() }
             val apps = client.loadShortcuts()
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 if (inputs.isEmpty()) Toast.makeText(this, "Turn the TV on once to list its inputs here", Toast.LENGTH_LONG).show()
                 showWakeActionPicker(inputs, apps)
             }
