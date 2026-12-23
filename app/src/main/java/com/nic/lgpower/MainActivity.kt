@@ -1528,7 +1528,7 @@ class MainActivity : AppCompatActivity() {
         // LG C4 SDR picture modes — the API doesn't expose a modes list
         val modes = listOf(
             "vivid"      to "Vivid",
-            "standard"   to "Standard",
+            "normal"     to "Standard",
             "eco"        to "Eco",
             "cinema"     to "Cinema",
             "expert1"    to "Expert (Bright Room)",
