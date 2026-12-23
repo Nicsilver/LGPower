@@ -13,6 +13,9 @@ object ReleaseNotes {
     fun since(lastSeenCode: Int) = all.filter { it.code > lastSeenCode }
 
     val all = listOf(
+        Release(51, "1.42.1", "2026-12-23", listOf(
+            "Choosing Standard under Picture now switches the TV to Standard. Before, nothing happened",
+        )),
         Release(50, "1.42.0", "2026-12-09", listOf(
             "If your router gives the TV a new address, the app now finds it again by itself and keeps your pairing",
         )),
