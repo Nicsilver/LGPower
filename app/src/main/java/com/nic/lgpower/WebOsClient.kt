@@ -1586,6 +1586,32 @@ class WebOsClient(appContext: Context) {
         return { thread.interrupt() }
     }
 
+    /**
+     * Passes every getForegroundAppInfo answer to [listener], null when the TV rejects the call or
+     * the session ends. Returns a stop function that unsubscribes.
+     */
+    fun watchForegroundMedia(listener: (JSONObject?) -> Unit): () -> Unit {
+        val thread = Thread {
+            try {
+                while (true) {
+                    // Rides the power watcher's session, as watchKeyboardFocus does, so this never
+                    // connects on its own
+                    val session = sharedCommandSession?.takeIf { it.state == CmdState.READY && it.ip == tvIp }
+                    val sub = session?.subscribe(FOREGROUND_MEDIA_URI, listener)
+                    if (session == null || sub == null) {
+                        // Short: a press right after opening the app should already have the state
+                        Thread.sleep(250)
+                        continue
+                    }
+                    try { session.awaitDeath() } finally { session.unsubscribe(sub) }
+                    listener(null)
+                }
+            } catch (_: InterruptedException) { }
+        }
+        thread.start()
+        return { thread.interrupt() }
+    }
+
     /** One request's answer as the TV sent it, or why none arrived. */
     class RawCall(val frame: String?, val failure: String?)
 
@@ -1880,6 +1906,7 @@ class WebOsClient(appContext: Context) {
         private const val PROBE_CLOSE = "connection report"
         private const val KEYBOARD_URI = "ssap://com.webos.service.ime/registerRemoteKeyboard"
         private const val POWER_STATE_URI = "ssap://com.webos.service.tvpower/power/getPowerState"
+        private const val FOREGROUND_MEDIA_URI = "ssap://com.webos.media/getForegroundAppInfo"
         private const val WATCH_RETRY_MS = 5_000L
         private const val CONNECT_GRACE_MS = 10_000L
         private const val RESET_KEEP_MS = 5_000L

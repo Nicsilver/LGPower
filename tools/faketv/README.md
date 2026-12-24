@@ -58,6 +58,13 @@ and the icon fetch fails, which is the hint.
 
 `--model OLED55B9SLA` changes the `modelName` in `getSystemInfo` (default a C4), which decides the app's picture mode list. `--os-release 11.1.0` is the webOS version in the `hello` reply, which tells a 2026 6-series OLED from a 2016 one, and `--picture-mode personalized` is the mode the TV starts in.
 
+### Play state flags
+
+The `com.webos.media/getForegroundAppInfo` subscription, which the Play/Pause button goes by, answers
+an empty list unless `--play-state playing|paused|unloaded|starting|loaded` is given. `--media-deny`
+rejects it with a 401 error. `--media-file <path>` changes it while running: write `<state|none> [appId]`
+to that file and the new report is pushed. PLAY and PAUSE pointer keys are logged but do not change it.
+
 ### Keyboard flags
 
 `--kbd-focus field|none|cycle` sets what `registerRemoteKeyboard` reports: a focused text

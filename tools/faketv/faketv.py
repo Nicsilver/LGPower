@@ -43,6 +43,7 @@ TV_PORT = 3001  # WebOsClient.kt:896 `const val TV_PORT = 3001`
 
 GET_VOLUME_URI = "ssap://audio/getVolume"
 GET_POWER_STATE_URI = "ssap://com.webos.service.tvpower/power/getPowerState"
+MEDIA_URI = "ssap://com.webos.media/getForegroundAppInfo"
 
 
 # ── logging ──────────────────────────────────────────────────────────────────
@@ -118,6 +119,10 @@ class TvState:
         self.sw_deny = False
         self.sw_minor = "40.43"
         self.foreground = "com.webos.app.browser"
+        # playing / paused / unloaded / starting / loaded, or None for nothing loaded
+        self.play_state = None
+        self.media_app = "youtube.leanback.v4"
+        self.media_deny = False
         # ok / deny / ignore: what a launch of the factory menu app does
         self.factory = "ok"
 
@@ -684,6 +689,39 @@ def h_get_foreground_app_info(payload, ws):
     return {"appId": STATE.foreground, "windowId": "", "processId": ""}
 
 
+def h_get_media_foreground_app_info(payload, ws):
+    if STATE.media_deny:
+        raise SsapDenied("401 insufficient permissions")
+    if STATE.play_state is None:
+        return {"foregroundAppInfo": []}
+    return {"foregroundAppInfo": [{"appId": STATE.media_app, "playState": STATE.play_state,
+                                   "type": "media", "mediaId": "_fake", "windowId": ""}]}
+
+
+def set_play_state(spec: str):
+    """'<state|none> [appId]', pushed to subscribers."""
+    state, _, app = spec.partition(" ")
+    STATE.play_state = None if state == "none" else state
+    if app.strip():
+        STATE.media_app = app.strip()
+    log(f"[media] playState={STATE.play_state} app={STATE.media_app}")
+    asyncio.create_task(push_subscribers(MEDIA_URI))
+
+
+async def _media_file_loop(path: str):
+    while True:
+        await asyncio.sleep(0.1)
+        if not os.path.exists(path):
+            continue
+        try:
+            spec = open(path).read().strip()
+            os.remove(path)
+        except OSError:
+            continue
+        if spec:
+            set_play_state(spec)
+
+
 async def _kbd_focus_cycle():
     while True:
         await asyncio.sleep(5)
@@ -766,6 +804,7 @@ HANDLERS = {
     "ssap://com.webos.service.ime/deleteCharacters": h_delete_characters,
     "ssap://com.webos.service.ime/sendEnterKey": h_send_enter_key,
     KBD_URI: h_register_remote_keyboard,
+    MEDIA_URI: h_get_media_foreground_app_info,
     "ssap://system/getSystemInfo": h_get_system_info,
     "ssap://com.webos.service.update/getCurrentSWInformation": h_get_sw_information,
     "ssap://com.webos.applicationManager/getForegroundAppInfo": h_get_foreground_app_info,
@@ -1092,6 +1131,12 @@ def main():
                              "content) stops reading it, no replies or pongs, 'abort' resets it, 'silent-ptr' silences only "
                              "pointer sockets, 'silent-rst' then 'rst-arm' resets silenced sockets on their first read; "
                              "the file is then removed")
+    parser.add_argument("--play-state", default="none",
+                        help="playState getForegroundAppInfo reports: playing, paused, unloaded, ... or none (empty list)")
+    parser.add_argument("--media-deny", action="store_true", help="answer the media getForegroundAppInfo with a 401 error")
+    parser.add_argument("--media-file", default="", metavar="PATH",
+                        help="when this file appears, its '<state|none> [appId]' replaces the play state and is pushed; "
+                             "the file is then removed")
     args = parser.parse_args()
     global REG_DELAY, HANG_NEW_EVERY
     REG_DELAY = args.reg_delay / 1000.0
@@ -1111,6 +1156,8 @@ def main():
     STATE.os_release = args.os_release
     STATE.picture_mode = args.picture_mode
     STATE.wired = args.wired
+    STATE.play_state = None if args.play_state == "none" else args.play_state
+    STATE.media_deny = args.media_deny
 
     CONFIG.host = args.host
     CONFIG.port = args.port
@@ -1137,6 +1184,8 @@ def main():
                 await start_wol_listener()
             if args.stale_file:
                 asyncio.create_task(_stale_file_loop(args.stale_file))
+            if args.media_file:
+                asyncio.create_task(_media_file_loop(args.media_file))
             if args.drop_cmd_every > 0:
                 asyncio.create_task(_drop_cmd_loop(args.drop_cmd_every))
             if args.kbd_focus == "cycle":

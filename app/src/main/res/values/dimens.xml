@@ -15,4 +15,6 @@
     <dimen name="dpad_top_gap">22dp</dimen>
     <!-- dpad_size - 2×52 -->
     <dimen name="dpad_bottom_gap">96dp</dimen>
+    <!-- 4 × 68dp buttons must fit 360dp minus main_pad_h; values-sw380dp widens it -->
+    <dimen name="power_row_gap">16dp</dimen>
 </resources>

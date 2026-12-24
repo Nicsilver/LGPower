@@ -62,6 +62,9 @@ class MainActivity : AppCompatActivity() {
     private var lastAppliedThemeId = ""
     private val statusHandler = Handler(Looper.getMainLooper())
     private var stopWatching: (() -> Unit)? = null
+    private var stopMediaWatch: (() -> Unit)? = null
+    private var playToggle = PlayToggle()
+    private var playToggleIp: String? = null
     // A recreated activity never dismisses the old keyboard sheet, so its watcher is stopped here too
     private var stopKeyboardFocus: (() -> Unit)? = null
     private val levelsInterval = 5_000L
@@ -152,6 +155,11 @@ class MainActivity : AppCompatActivity() {
             Thread {
                 if (tvIsOn()) client.turnOff() else wakeTv(gen) { client.afterWake() }
             }.start()
+        }
+
+        findViewById<View>(R.id.btn_play_pause).setOnClickListener {
+            val key = playToggle.press()
+            sendKeyCommand { client.pressKey(key) }
         }
 
         // Screen Off — WiFi
@@ -324,13 +332,17 @@ class MainActivity : AppCompatActivity() {
                 colorRowOpen = true
                 slideRow().visibility = View.VISIBLE
                 findViewById<View>(R.id.normal_bottom_row).visibility = View.GONE
+                styleMediaButton()
             }
         }
         listOf(R.id.btn_color_red to "RED", R.id.btn_color_green to "GREEN",
                R.id.btn_color_yellow to "YELLOW", R.id.btn_color_blue to "BLUE",
                R.id.btn_media_rew to "REWIND", R.id.btn_media_play to "PLAY",
                R.id.btn_media_pause to "PAUSE", R.id.btn_media_ff to "FASTFORWARD")
-            .forEach { (id, key) -> findViewById<View>(id).setOnClickListener { sendKeyCommand { client.pressKey(key) } } }
+            .forEach { (id, key) -> findViewById<View>(id).setOnClickListener {
+                if (key == "PLAY" || key == "PAUSE") playToggle.sent(key)
+                sendKeyCommand { client.pressKey(key) }
+            } }
 
         // Numpad mode — full-screen swap with the normal remote
         findViewById<View>(R.id.btn_numpad).setOnClickListener {
@@ -592,6 +604,7 @@ class MainActivity : AppCompatActivity() {
         TvIpHeal.end()
         stopWatching?.invoke()
         stopWatching = null
+        stopPlayStateWatch()
         statusHandler.removeCallbacks(levelsRefresh)
     }
 
@@ -715,7 +728,7 @@ class MainActivity : AppCompatActivity() {
     // The d-pad arrows are left out: the sector highlight is their press visual, a ripple on top doubled it
     private fun applyRipples(theme: ThemeConfig) {
         val color = rippleColor(theme)
-        listOf(R.id.btn_power, R.id.btn_dpad, R.id.btn_keyboard, R.id.btn_home, R.id.btn_mute, R.id.btn_input,
+        listOf(R.id.btn_power, R.id.btn_dpad, R.id.btn_keyboard, R.id.btn_play_pause, R.id.btn_home, R.id.btn_mute, R.id.btn_input,
                R.id.btn_back, R.id.btn_media, R.id.btn_settings, R.id.btn_screen_off, R.id.btn_picture,
                R.id.btn_numpad, R.id.btn_colors, R.id.btn_sound,
                R.id.btn_media_rew, R.id.btn_media_play, R.id.btn_media_pause, R.id.btn_media_ff,
@@ -729,20 +742,35 @@ class MainActivity : AppCompatActivity() {
             .forEach { setRipple(findViewById(it), color, 18f) }
     }
 
+    // Lit while its row is open. Inverted from the theme: on light themes the resting button is
+    // already white, so a fixed white would not show
+    private fun styleMediaButton() {
+        val theme = ThemeManager.getActiveTheme(this)
+        val open = colorRowOpen && slideRowId == R.id.media_buttons_row
+        findViewById<android.widget.ImageButton>(R.id.btn_media).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (open) theme.primaryText else theme.circleBtnBg)
+            }
+            imageTintList = ColorStateList.valueOf(if (open) theme.windowBg else theme.circleBtnIconTint)
+        }
+    }
+
     private fun applyTheme() {
         val theme = ThemeManager.getActiveTheme(this)
         applyRipples(theme)
         ThemeManager.applyToRoot(findViewById(R.id.main_root), theme)
         val iconTint = ColorStateList.valueOf(theme.circleBtnIconTint)
-        listOf(R.id.btn_keyboard, R.id.btn_home, R.id.btn_input,
+        listOf(R.id.btn_keyboard, R.id.btn_play_pause, R.id.btn_home, R.id.btn_input,
                R.id.btn_back, R.id.btn_settings, R.id.btn_picture,
                R.id.btn_sound,
                R.id.btn_up, R.id.btn_down, R.id.btn_left, R.id.btn_right,
                R.id.btn_mute, R.id.btn_screen_off,
                R.id.btn_volume_up, R.id.btn_volume_down,
                R.id.btn_brightness_up, R.id.btn_brightness_down,
-               R.id.btn_media_rew, R.id.btn_media_play, R.id.btn_media_pause, R.id.btn_media_ff, R.id.btn_media)
+               R.id.btn_media_rew, R.id.btn_media_play, R.id.btn_media_pause, R.id.btn_media_ff)
             .forEach { id -> findViewById<android.widget.ImageButton>(id)?.imageTintList = iconTint }
+        styleMediaButton()
         // Touchpad icon is an ImageView (no button wrapper has the icon directly)
         findViewById<android.widget.ImageView>(R.id.iv_touchpad_icon)?.imageTintList = iconTint
         findViewById<android.widget.ImageView>(R.id.iv_dpad_icon)?.imageTintList = iconTint
@@ -827,6 +855,7 @@ class MainActivity : AppCompatActivity() {
         // Starts the pointer's TLS handshake alongside the command session's instead of after the
         // "TV is on" report; it registers once the command session has
         client.warmPointerSession()
+        startPlayStateWatch()
         stopWatching = client.watchPower { p ->
             runOnUiThread { applyPresence(p) }
             TvIpHeal.onPresence(this, p, client.unreachableNeverOpened) {
@@ -834,6 +863,25 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread { if (stopWatching != null) startWatching() }
             }
         }
+    }
+
+    private fun startPlayStateWatch() {
+        stopPlayStateWatch()
+        // Another TV's state and last key say nothing about this one
+        if (playToggleIp != client.tvIp) {
+            playToggle = PlayToggle()
+            playToggleIp = client.tvIp
+        }
+        stopMediaWatch = client.watchForegroundMedia { payload ->
+            runOnUiThread { if (stopMediaWatch != null) playToggle.report(payload) }
+        }
+    }
+
+    private fun stopPlayStateWatch() {
+        stopMediaWatch?.invoke()
+        stopMediaWatch = null
+        // Whatever it last said can be out of date by the time the screen is back
+        playToggle.report(null)
     }
 
     private fun applyPresence(p: WebOsClient.Presence) {
@@ -1481,6 +1529,7 @@ class MainActivity : AppCompatActivity() {
                     colorRowOpen = false
                     colorRow.visibility = View.GONE
                     findViewById<View>(R.id.normal_bottom_row).visibility = View.VISIBLE
+                    styleMediaButton()
                 }
             }
         }
