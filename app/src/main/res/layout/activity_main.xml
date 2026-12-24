@@ -1253,6 +1253,13 @@
     </LinearLayout>
 </ScrollView>
 
+<!-- Stands in for the remote above while the active TV uses another layout -->
+<FrameLayout
+    android:id="@+id/layout_host"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:visibility="gone" />
+
 <!-- Status dot + settings button — top-right corner -->
 <LinearLayout
     android:layout_width="wrap_content"

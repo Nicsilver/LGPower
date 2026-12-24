@@ -14,6 +14,7 @@ fun Activity.showPickerSheet(
     title: String,
     items: List<Triple<String, String, Boolean>>,
     onLongPress: ((String) -> Unit)? = null,
+    footer: Pair<String, String>? = null,
     onSelect: (String) -> Unit
 ) {
     val dialog = Dialog(this)
@@ -42,7 +43,7 @@ fun Activity.showPickerSheet(
         setTextColor(theme.sectionLabel)
     }
 
-    val card = LinearLayout(this).apply {
+    fun newCard() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         background = GradientDrawable().apply {
             setColor(theme.surfaceBg)
@@ -52,8 +53,8 @@ fun Activity.showPickerSheet(
         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
     }
 
-    items.forEachIndexed { i, (id, label, isActive) ->
-        if (i > 0) {
+    fun addRow(card: LinearLayout, id: String, label: String, isActive: Boolean, longPress: Boolean) {
+        if (card.childCount > 0) {
             card.addView(android.view.View(this).apply {
                 setBackgroundColor(theme.divider)
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1)
@@ -87,7 +88,7 @@ fun Activity.showPickerSheet(
         }
         // Let the ripple show before the sheet goes away
         row.setOnClickListener { row.postDelayed({ dialog.dismiss(); onSelect(id) }, 110) }
-        if (onLongPress != null) row.setOnLongClickListener {
+        if (longPress && onLongPress != null) row.setOnLongClickListener {
             it.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
             dialog.dismiss(); onLongPress(id); true
         }
@@ -96,6 +97,16 @@ fun Activity.showPickerSheet(
         if (isActive) row.doOnPreDraw { row.requestRectangleOnScreen(Rect(0, 0, row.width, row.height), true) }
     }
 
-    dialog.findViewById<LinearLayout>(R.id.inputs_container).addView(card)
+    val container = dialog.findViewById<LinearLayout>(R.id.inputs_container)
+    val card = newCard()
+    items.forEach { (id, label, isActive) -> addRow(card, id, label, isActive, longPress = true) }
+    container.addView(card)
+    // A card of its own for what is not one of the choices above
+    if (footer != null) {
+        val extra = newCard()
+        addRow(extra, footer.first, footer.second, isActive = false, longPress = false)
+        (extra.layoutParams as LinearLayout.LayoutParams).topMargin = (14 * d).toInt()
+        container.addView(extra)
+    }
     dialog.show()
 }

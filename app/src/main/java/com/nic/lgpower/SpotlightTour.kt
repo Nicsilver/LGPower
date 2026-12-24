@@ -72,11 +72,16 @@ object Tour {
     )
 }
 
-fun Activity.showSpotlightTour(steps: List<Tour.Step>, lastLabel: String = "Done", onDone: (() -> Unit)? = null) {
+fun Activity.showSpotlightTour(
+    steps: List<Tour.Step>,
+    lastLabel: String = "Done",
+    onSkip: (() -> Unit)? = null,
+    onDone: (() -> Unit)? = null
+) {
     val decor = window.decorView as ViewGroup
     val view = SpotlightView(this, steps, lastLabel) { v, completed ->
         decor.removeView(v)
-        if (completed) onDone?.invoke()
+        if (completed) onDone?.invoke() else onSkip?.invoke()
     }
     decor.addView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     view.requestFocus()

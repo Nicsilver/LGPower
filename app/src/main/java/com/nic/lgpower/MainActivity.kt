@@ -21,9 +21,7 @@ import android.view.animation.LinearInterpolator
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import androidx.appcompat.content.res.AppCompatResources
-import android.content.Context
 import android.graphics.drawable.GradientDrawable
-import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.LinearLayout
@@ -56,6 +54,9 @@ class MainActivity : AppCompatActivity() {
     private val holds = HoldTracker()
     private fun runKey(queuedAt: Long, block: () -> WebOsClient.Result): WebOsClient.Result? =
         keyGate.run(queuedAt, { it !is WebOsClient.Result.Success }, block)
+    private var layoutScreen: LayoutScreen? = null
+    // The tour points at the full remote's controls, so it gets that one whatever the TV uses
+    private var tourShowsFullRemote = false
     private var dragCarryX = 0f
     private var dragCarryY = 0f
     private var discovering = false
@@ -114,6 +115,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // A fresh start, not a theme or TV switch: "Show full remote" was only for last time
+        if (savedInstanceState == null) LayoutStore.fullForNow = null
         // First launch: no TV configured — go through setup before showing the remote
         if (client.tvIp.isBlank()) {
             // Fresh install: nothing is "new" to this user, so no what's-new on first open
@@ -128,7 +131,7 @@ class MainActivity : AppCompatActivity() {
         applyTheme()
         applyPressAnimations(findViewById(android.R.id.content))
         if (!appPrefs.getBoolean("tour_pending", false)) maybeShowWhatsNew()
-        setupTitlePicker()
+        setupTitlePicker(findViewById(R.id.tv_main_title))
 
         setStatus(TvStatus.CHECKING)
 
@@ -143,20 +146,8 @@ class MainActivity : AppCompatActivity() {
         setTaskDescription(ActivityManager.TaskDescription(getString(R.string.app_name), iconBmp, Color.TRANSPARENT))
 
         // Power — tap = WiFi (turn off, or WoL + retry until webOS answers); long-press = IR blaster
-        findViewById<View>(R.id.btn_power).setOnLongClickListener {
-            it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            val irManager = getSystemService(CONSUMER_IR_SERVICE) as? ConsumerIrManager
-            if (irManager?.hasIrEmitter() == true)
-                runCatching { irManager.transmit(38000, LGPowerWidget.LG_POWER_PATTERN) }
-            true
-        }
-        findViewById<View>(R.id.btn_power).setOnClickListener {
-            it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            val gen = ++wakeHomeGen
-            Thread {
-                if (tvIsOn()) client.turnOff() else wakeTv(gen) { client.afterWake() }
-            }.start()
-        }
+        findViewById<View>(R.id.btn_power).setOnLongClickListener { sendIrPower(it); true }
+        findViewById<View>(R.id.btn_power).setOnClickListener { togglePower(it) }
 
         findViewById<View>(R.id.btn_play_pause).setOnClickListener {
             sendPlayKey(playToggle.press())
@@ -191,115 +182,23 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btn_settings).setOnLongClickListener { sendKeyCommand { client.pressKey("HOME") }; true }
 
         // Volume + Mute
-        var volumeDragLevel = 0
-        var volumeSentLevel = -1
-        val volumeSending = AtomicBoolean(false)
-        var volumeSendRunnable: Runnable? = null
-        // With a receiver on ARC the drag is replayed as volume key presses, one step per
-        // level, and the loop keeps going after release until it has caught up.
-        var volumeStepping = false
-        var volumeDragging = false
-        val volumeSendLoop: Runnable = object : Runnable {
-            override fun run() {
-                if (volumeDragLevel != volumeSentLevel && volumeSending.compareAndSet(false, true)) {
-                    if (volumeStepping) {
-                        val up = volumeDragLevel > volumeSentLevel
-                        volumeSentLevel += if (up) 1 else -1
-                        val queuedAt = keyGate.now()
-                        keyExecutor.execute {
-                            try { runKey(queuedAt) { if (up) client.volumeUp() else client.volumeDown() } }
-                            finally { volumeSending.set(false) }
-                        }
-                    } else {
-                        val level = volumeDragLevel
-                        volumeSentLevel = level
-                        Thread { try { client.setVolume(level) } finally { volumeSending.set(false) } }.start()
-                    }
-                }
-                if (volumeStepping && !volumeDragging && volumeDragLevel == volumeSentLevel) {
-                    volumeSendRunnable = null
-                    scheduleVolumeRefresh()
-                    return
-                }
-                statusHandler.postDelayed(this, if (volumeStepping) 80 else 50)
-            }
-        }
         setupPillDrag(
             pillId = R.id.volume_pill,
             barId  = R.id.volume_bar,
-            getLevel = { currentVolume },
-            onTapUp   = { currentVolume?.let { setVolumeState((it + 1).coerceIn(0, 100), currentMuted) }
-                          val queuedAt = keyGate.now()
-                          keyExecutor.execute { runKey(queuedAt) { client.volumeUp() };   scheduleVolumeRefresh() } },
-            onTapDown = { currentVolume?.let { setVolumeState((it - 1).coerceIn(0, 100), currentMuted) }
-                          val queuedAt = keyGate.now()
-                          keyExecutor.execute { runKey(queuedAt) { client.volumeDown() }; scheduleVolumeRefresh() } },
-            onDragEnd = { level ->
-                volumeDragging = false
-                setVolumeState(level, currentMuted)
-                if (volumeStepping) {
-                    volumeDragLevel = level
-                    if (volumeSendRunnable == null) {
-                        volumeSendRunnable = volumeSendLoop
-                        statusHandler.post(volumeSendLoop)
-                    }
-                    return@setupPillDrag
-                }
-                statusHandler.removeCallbacks(volumeSendLoop)
-                volumeSendRunnable = null
-                Thread {
-                    // A send from the drag loop may still be in flight; if it lands after
-                    // this one the TV ends up at the older level, so wait it out first.
-                    val until = System.currentTimeMillis() + 1_500
-                    while (volumeSending.get() && System.currentTimeMillis() < until) Thread.sleep(20)
-                    client.setVolume(level)
-                    client.settleVolume(level)
-                    scheduleVolumeRefresh()
-                }.start()
-            },
-            onDragMove = { level ->
-                if (!volumeDragging) {
-                    volumeDragging = true
-                    if (volumeSendRunnable == null) {
-                        volumeStepping = client.volumeNeedsKeys
-                        if (volumeStepping) volumeSentLevel = currentVolume ?: level
-                    }
-                }
-                volumeDragLevel = level
-                if (volumeSendRunnable == null) {
-                    volumeSendRunnable = volumeSendLoop
-                    statusHandler.post(volumeSendLoop)
-                }
-            },
-            sliderEnabled = { true },
-            swipeEnabled = { appPrefs.getBoolean(PREF_VOLUME_SWIPE, true) }
+            onTapUp   = { volumeActions.step(true) },
+            onTapDown = { volumeActions.step(false) },
+            onDragEnd = volumeActions::dragEnd,
+            onDragMove = volumeActions::dragTo,
+            swipeEnabled = volumeActions::swipeEnabled
         )
-        findViewById<View>(R.id.btn_mute).setOnClickListener {
-            currentVolume?.let { v -> runOnUiThread { setVolumeState(v, !currentMuted) } }
-            sendKeyCommand {
-                val r = client.muteToggle()
-                statusHandler.removeCallbacks(volumeRefreshRunnable)
-                statusHandler.postDelayed(volumeRefreshRunnable, 1500)
-                r
-            }
-        }
+        findViewById<View>(R.id.btn_mute).setOnClickListener { toggleMute() }
 
         // Right pill (brightness or channel) — configured in onResume via configureRightPill()
 
         // Input source
         findViewById<View>(R.id.btn_input).setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            Thread {
-                val (inputs, error) = client.getExternalInputList()
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    if (error != null || inputs.isEmpty()) {
-                        Toast.makeText(this, error ?: "No inputs found", Toast.LENGTH_SHORT).show()
-                        return@runOnUiThread
-                    }
-                    showInputPicker(inputs)
-                }
-            }.start()
+            openInputs()
         }
 
         // Picture mode
@@ -540,13 +439,20 @@ class MainActivity : AppCompatActivity() {
         TestLog.resumed(this)
         LowLatencyWifi.acquire(this)
         TvStore.syncFromLive(appPrefs)
-        findViewById<TextView>(R.id.tv_main_title).text = TvStore.activeName(appPrefs)
+        refreshTitle()
         if (appPrefs.getBoolean(PREF_TOUR_PENDING, false)) {
             appPrefs.edit().putBoolean(PREF_TOUR_PENDING, false).apply()
+            tourShowsFullRemote = true
             // Let the enter transition settle so the highlight lands on laid-out views
             findViewById<View>(R.id.main_root).postDelayed({
                 if (isFinishing) return@postDelayed
-                showSpotlightTour(Tour.mainSteps(appPrefs.getBoolean(PREF_PAD_INSTEAD_OF_DPAD, false)), lastLabel = "Open Settings") {
+                val restoreLayout = {
+                    tourShowsFullRemote = false
+                    applyRemoteLayout()
+                }
+                showSpotlightTour(Tour.mainSteps(appPrefs.getBoolean(PREF_PAD_INSTEAD_OF_DPAD, false)), lastLabel = "Open Settings", onSkip = restoreLayout) {
+                    // Settings covers this screen, so the layout comes back in onResume
+                    tourShowsFullRemote = false
                     appPrefs.edit().putBoolean(Tour.PREF_SETTINGS, true).apply()
                     startActivity(android.content.Intent(this, SettingsActivity::class.java))
                 }
@@ -574,6 +480,7 @@ class MainActivity : AppCompatActivity() {
         }
         client.resumeConnection()
         TvIpHeal.begin()
+        applyRemoteLayout()
         configureRightPill()
         applyPadMode()
         // A phone parked as a dedicated remote shouldn't dim to black between presses
@@ -611,44 +518,13 @@ class MainActivity : AppCompatActivity() {
     }
 
 
-    @Suppress("DEPRECATION")
-    private fun animPress(v: View) =
-        v.animate().scaleX(0.82f).scaleY(0.82f).setDuration(70).start()
+    private fun animPress(v: View) = v.animatePress(true)
 
-    private fun animRelease(v: View) =
-        v.animate().scaleX(1f).scaleY(1f).setDuration(150).start()
-
-    private fun highlightColor() =
-        if (ThemeManager.getActiveThemeId(this) != "light") 0x33FFFFFF.toInt() else 0x20000000.toInt()
-
-    private inner class DpadHighlightView(ctx: Context) : View(ctx) {
-        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-        private val oval = android.graphics.RectF()
-        private val sectorPath = android.graphics.Path()
-        private val clipPath = android.graphics.Path()
-        private val startAngles = floatArrayOf(225f, 315f, 45f, 135f) // up, right, down, left
-        var sector = -1
-
-        init {
-            isClickable = false; isFocusable = false
-            paint.color = highlightColor()
-        }
-
-        override fun onDraw(canvas: android.graphics.Canvas) {
-            if (sector < 0) return
-            val cx = width / 2f; val cy = height / 2f; val r = minOf(cx, cy)
-            oval.set(cx - r, cy - r, cx + r, cy + r)
-            clipPath.reset(); clipPath.addOval(oval, android.graphics.Path.Direction.CW)
-            canvas.clipPath(clipPath)
-            sectorPath.reset(); sectorPath.moveTo(cx, cy)
-            sectorPath.arcTo(oval, startAngles[sector], 90f); sectorPath.close()
-            canvas.drawPath(sectorPath, paint)
-        }
-    }
+    private fun animRelease(v: View) = v.animatePress(false)
 
     private fun setupDpadHighlight(): DpadHighlightView {
         val container = findViewById<View>(R.id.btn_up).parent as android.widget.FrameLayout
-        val hl = DpadHighlightView(this)
+        val hl = DpadHighlightView(this, highlightColor(ThemeManager.getActiveTheme(this)))
         container.addView(hl, 1, android.widget.FrameLayout.LayoutParams(
             android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
             android.widget.FrameLayout.LayoutParams.MATCH_PARENT
@@ -656,7 +532,8 @@ class MainActivity : AppCompatActivity() {
         return hl
     }
 
-    private fun setDpadRepeatListener(view: View, sector: Int, hl: DpadHighlightView, block: () -> WebOsClient.Result) {
+    /** The held-arrow behaviour: send on touch down, repeat after a pause, drop what is overtaken. */
+    private fun holdKey(block: () -> WebOsClient.Result): HoldKey {
         val repeatHandler = Handler(Looper.getMainLooper())
         val vibrator = getSystemService(Vibrator::class.java)
         var hold = 0L
@@ -679,19 +556,31 @@ class MainActivity : AppCompatActivity() {
                 repeatHandler.postDelayed(this, 120L)
             }
         }
+        return object : HoldKey {
+            override fun down() {
+                hold = holds.begin()
+                sendKeyCommand(block)
+                repeatHandler.postDelayed(repeatRunnable, 400L)
+            }
+
+            override fun up() {
+                holds.end(hold)
+                repeatHandler.removeCallbacks(repeatRunnable)
+            }
+        }
+    }
+
+    private fun setDpadRepeatListener(view: View, sector: Int, hl: DpadHighlightView, block: () -> WebOsClient.Result) {
+        val key = holdKey(block)
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     hl.sector = sector; hl.invalidate()
-                    hold = holds.begin()
-                    v.isPressed = true; sendKeyCommand(block)
-                    repeatHandler.postDelayed(repeatRunnable, 400L); true
+                    v.isPressed = true; key.down(); true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     hl.sector = -1; hl.invalidate()
-                    v.isPressed = false
-                    holds.end(hold)
-                    repeatHandler.removeCallbacks(repeatRunnable); true
+                    v.isPressed = false; key.up(); true
                 }
                 else -> false
             }
@@ -712,21 +601,6 @@ class MainActivity : AppCompatActivity() {
         if (root is android.view.ViewGroup) repeat(root.childCount) { applyPressAnimations(root.getChildAt(it)) }
     }
 
-    private fun rippleColor(theme: ThemeConfig): Int =
-        if (androidx.core.graphics.ColorUtils.calculateLuminance(theme.windowBg) < 0.5) 0x33FFFFFF else 0x1F000000
-
-    // A foreground ripple rather than a background one: backgrounds on these views are replaced
-    // by theme tags and per-state tinting, so a ripple wrapped around them would be lost
-    private fun setRipple(view: View?, color: Int, radiusDp: Float? = null) {
-        view ?: return
-        val mask = GradientDrawable().apply {
-            if (radiusDp == null) shape = GradientDrawable.OVAL
-            else cornerRadius = radiusDp * resources.displayMetrics.density
-            setColor(Color.BLACK)
-        }
-        view.foreground = android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(color), null, mask)
-    }
-
     // The d-pad arrows are left out: the sector highlight is their press visual, a ripple on top doubled it
     private fun applyRipples(theme: ThemeConfig) {
         val color = rippleColor(theme)
@@ -736,98 +610,24 @@ class MainActivity : AppCompatActivity() {
                R.id.btn_media_rew, R.id.btn_media_play, R.id.btn_media_pause, R.id.btn_media_ff,
                R.id.btn_color_red, R.id.btn_color_green, R.id.btn_color_yellow, R.id.btn_color_blue,
                R.id.btn_numpad_close, R.id.btn_app_settings, R.id.btn_ok)
-            .forEach { setRipple(findViewById(it), color) }
+            .forEach { findViewById<View>(it)?.setForegroundRipple(color) }
         listOf(R.id.btn_num_0, R.id.btn_num_1, R.id.btn_num_2, R.id.btn_num_3, R.id.btn_num_4,
                R.id.btn_num_5, R.id.btn_num_6, R.id.btn_num_7, R.id.btn_num_8, R.id.btn_num_9,
                R.id.btn_num_dash, R.id.btn_num_list, R.id.btn_np_ch_up, R.id.btn_np_ch_down, R.id.btn_np_enter,
                R.id.btn_np_guide, R.id.btn_np_info, R.id.btn_np_cc, R.id.btn_np_exit, R.id.btn_np_tv)
-            .forEach { setRipple(findViewById(it), color, 18f) }
+            .forEach { findViewById<View>(it)?.setForegroundRipple(color, 18f) }
     }
 
-    // Lit while its row is open. Inverted from the theme: on light themes the resting button is
-    // already white, so a fixed white would not show
-    private fun styleMediaButton() {
-        val theme = ThemeManager.getActiveTheme(this)
-        val open = colorRowOpen && slideRowId == R.id.media_buttons_row
-        findViewById<android.widget.ImageButton>(R.id.btn_media).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(if (open) theme.primaryText else theme.circleBtnBg)
-            }
-            imageTintList = ColorStateList.valueOf(if (open) theme.windowBg else theme.circleBtnIconTint)
-        }
-    }
+    private fun styleMediaButton() =
+        styleMediaButton(findViewById(R.id.main_root), ThemeManager.getActiveTheme(this),
+            open = colorRowOpen && slideRowId == R.id.media_buttons_row)
 
     private fun applyTheme() {
         val theme = ThemeManager.getActiveTheme(this)
         applyRipples(theme)
-        ThemeManager.applyToRoot(findViewById(R.id.main_root), theme)
-        val iconTint = ColorStateList.valueOf(theme.circleBtnIconTint)
-        listOf(R.id.btn_keyboard, R.id.btn_play_pause, R.id.btn_home, R.id.btn_input,
-               R.id.btn_back, R.id.btn_settings, R.id.btn_picture,
-               R.id.btn_sound,
-               R.id.btn_up, R.id.btn_down, R.id.btn_left, R.id.btn_right,
-               R.id.btn_mute, R.id.btn_screen_off,
-               R.id.btn_volume_up, R.id.btn_volume_down,
-               R.id.btn_brightness_up, R.id.btn_brightness_down,
-               R.id.btn_media_rew, R.id.btn_media_play, R.id.btn_media_pause, R.id.btn_media_ff)
-            .forEach { id -> findViewById<android.widget.ImageButton>(id)?.imageTintList = iconTint }
+        styleRemoteViews(findViewById(R.id.main_root), theme)
         styleMediaButton()
-        // Touchpad icon is an ImageView (no button wrapper has the icon directly)
-        findViewById<android.widget.ImageView>(R.id.iv_touchpad_icon)?.imageTintList = iconTint
-        findViewById<android.widget.ImageView>(R.id.iv_dpad_icon)?.imageTintList = iconTint
-        // App settings gear: tint with primaryText so it's visible in both modes
-        findViewById<android.widget.ImageButton>(R.id.btn_app_settings)?.imageTintList =
-            ColorStateList.valueOf(theme.primaryText)
-        // OK button: slightly lighter than the d-pad ring, same text color as theme
-        val okBtn = findViewById<Button>(R.id.btn_ok)
-        okBtn?.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(theme.dpadOkBg)
-        }
-        okBtn?.setTextColor(theme.primaryText)
-        findViewById<View>(R.id.pad_surface)?.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 28f * resources.displayMetrics.density
-            setColor(theme.dpadRingBg)
-        }
-        findViewById<android.widget.ImageView>(R.id.iv_pad_icon)?.imageTintList =
-            ColorStateList.valueOf(theme.secondaryText)
-        // Numpad dialer: type colors and ghost-key fills derived from the theme so the
-        // chrome-less look holds on light themes too
-        val density = resources.displayMetrics.density
-        fun ghostKey() = GradientDrawable().apply {
-            cornerRadius = 18f * density
-            setColor((theme.primaryText and 0x00FFFFFF) or (0x0C shl 24))
-        }
-        findViewById<Button>(R.id.btn_numpad)?.setTextColor(theme.primaryText)
-        listOf(R.id.btn_num_0, R.id.btn_num_1, R.id.btn_num_2, R.id.btn_num_3,
-               R.id.btn_num_4, R.id.btn_num_5, R.id.btn_num_6, R.id.btn_num_7,
-               R.id.btn_num_8, R.id.btn_num_9, R.id.btn_num_dash,
-               R.id.btn_np_ch_up, R.id.btn_np_ch_down, R.id.btn_np_enter)
-            .forEach { id -> findViewById<Button>(id)?.apply {
-                setTextColor(theme.primaryText)
-                background = ghostKey()
-            } }
-        findViewById<Button>(R.id.btn_num_list)?.apply {
-            setTextColor(theme.secondaryText)
-            background = ghostKey()
-        }
-
-        listOf(R.id.btn_np_guide, R.id.btn_np_info, R.id.btn_np_cc, R.id.btn_np_exit, R.id.btn_np_tv)
-            .forEach { id -> findViewById<Button>(id)?.setTextColor(theme.secondaryText) }
-        findViewById<TextView>(R.id.tv_np_readout)?.setTextColor(
-            (theme.primaryText and 0x00FFFFFF) or (0x40 shl 24))
-        findViewById<android.widget.ImageButton>(R.id.btn_numpad_close)?.imageTintList = iconTint
-        window.statusBarColor = theme.windowBg
-        window.navigationBarColor = theme.windowBg
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val flags = window.decorView.systemUiVisibility
-            window.decorView.systemUiVisibility = if (theme.statusBarLightIcons)
-                flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-            else
-                flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
-        }
+        applySystemBarColors(theme)
     }
 
     private fun setStatus(status: TvStatus) {
@@ -1010,30 +810,233 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** The title is the active TV's name and opens the saved-TV picker. */
-    private fun setupTitlePicker() {
-        val title = findViewById<TextView>(R.id.tv_main_title)
-        val theme = ThemeManager.getActiveTheme(this)
-        val d = resources.displayMetrics.density
+    /** The title is the active TV's name and opens the saved-TV picker, on every layout. */
+    private fun setupTitlePicker(title: TextView) {
+        styleRemoteTitle(title, ThemeManager.getActiveTheme(this))
         title.text = TvStore.activeName(appPrefs)
-        title.compoundDrawableTintList = ColorStateList.valueOf(theme.secondaryText)
-        // Pressed state hugs the text as a rounded pill; the borderless ripple is a circle
-        title.background = android.graphics.drawable.RippleDrawable(
-            ColorStateList.valueOf(ColorUtil.withAlpha(theme.primaryText, 0x22)),
-            null,
-            GradientDrawable().apply { cornerRadius = 12 * d; setColor(android.graphics.Color.WHITE) })
         title.setOnClickListener {
             val tvs = TvStore.list(appPrefs)
             val activeId = TvStore.activeId(appPrefs)
             val items = tvs.map { Triple(it.id, it.name, it.id == activeId) } + Triple("__add", "Add another TV…", false)
-            showPickerSheet("TVs", items, onLongPress = { id -> if (id != "__add") showTvActions(id) }) { id ->
+            val layout = LayoutStore.active(appPrefs)
+            val view = if (layout == RemoteLayout.FULL) null else
+                "__view" to if (LayoutStore.fullForNow == activeId) "Back to ${layout.label}" else "Show full remote"
+            showPickerSheet("TVs", items, onLongPress = { id -> if (id != "__add") showTvActions(id) }, footer = view) { id ->
                 when {
                     id == "__add" -> startActivity(android.content.Intent(this, SetupActivity::class.java)
                         .putExtra(SetupActivity.EXTRA_ADD_TV, true))
+                    id == "__view" -> {
+                        LayoutStore.fullForNow = if (LayoutStore.fullForNow == activeId) null else activeId
+                        applyRemoteLayout()
+                    }
                     id != activeId -> { TvStore.switchTo(appPrefs, id); recreate() }
                 }
             }
         }
+    }
+
+    private fun refreshTitle() {
+        val name = TvStore.activeName(appPrefs)
+        findViewById<TextView>(R.id.tv_main_title).text = name
+        layoutScreen?.title?.text = name
+    }
+
+    /** Puts the full remote or the active TV's layout on screen; rebuilt each time so settings apply. */
+    private fun applyRemoteLayout() {
+        val layout = if (tourShowsFullRemote) RemoteLayout.FULL else LayoutStore.shown(appPrefs)
+        val host = findViewById<android.widget.FrameLayout>(R.id.layout_host)
+        val full = findViewById<View>(R.id.main_scroll)
+        host.removeAllViews()
+        layoutScreen = null
+        if (layout == RemoteLayout.FULL) {
+            host.visibility = View.GONE
+            full.visibility = if (numpadOpen) View.GONE else View.VISIBLE
+            return
+        }
+        closeFullRemoteModes()
+        val ui = LayoutUi(this, ThemeManager.getActiveTheme(this), layoutActions)
+        val screen = LayoutScreen(ui, layout, LayoutStore.leftHanded(appPrefs, TvStore.activeId(appPrefs)))
+        setupTitlePicker(screen.title)
+        layoutScreen = screen
+        host.addView(screen)
+        host.visibility = View.VISIBLE
+        full.visibility = View.GONE
+        renderLayout()
+    }
+
+    // Numpad, colour row, swapped pad and locked touchpad all belong to the full remote
+    private fun closeFullRemoteModes() {
+        exitTouchpadFn?.invoke()
+        if (numpadOpen) setNumpadMode(false)
+        if (dpadSwapped) setDpadSwapped(false)
+        if (colorRowOpen) closeSlideRow()
+    }
+
+    private fun closeSlideRow() {
+        colorRowOpen = false
+        slideRow().visibility = View.GONE
+        findViewById<View>(R.id.normal_bottom_row).visibility = View.VISIBLE
+        styleMediaButton()
+    }
+
+    private fun renderLayout() {
+        layoutScreen?.render(RemoteState(currentVolume, currentMuted))
+    }
+
+    private val layoutActions = object : RemoteActions {
+        override val volume: LevelActions get() = volumeActions
+        override fun arrow(arrow: Arrow) = holdKey {
+            when (arrow) {
+                Arrow.UP -> client.pressUp()
+                Arrow.RIGHT -> client.pressRight()
+                Arrow.DOWN -> client.pressDown()
+                Arrow.LEFT -> client.pressLeft()
+            }
+        }
+        override fun ok() = sendKeyCommand { client.pressEnter() }
+        override fun press(key: String) = sendKeyCommand { client.pressKey(key) }
+        override fun playPause() = sendPlayKey(playToggle.press())
+        override fun power() = togglePower(window.decorView)
+        override fun powerIr() = sendIrPower(window.decorView)
+        override fun toggleMute() = this@MainActivity.toggleMute()
+        override fun channel(up: Boolean) = sendKeyCommand { if (up) client.channelUp() else client.channelDown() }
+        override fun launchApp(appId: String) = this@MainActivity.launchShortcut(appId)
+        override fun openInputs() = this@MainActivity.openInputs()
+        override fun openKeyboard() = showTextInputDialog()
+        override fun openSettings() = startActivity(android.content.Intent(this@MainActivity, SettingsActivity::class.java))
+    }
+
+    private fun togglePower(view: View) {
+        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        val gen = ++wakeHomeGen
+        Thread {
+            if (tvIsOn()) client.turnOff() else wakeTv(gen) { client.afterWake() }
+        }.start()
+    }
+
+    private fun sendIrPower(view: View) {
+        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        val irManager = getSystemService(CONSUMER_IR_SERVICE) as? ConsumerIrManager
+        if (irManager?.hasIrEmitter() == true)
+            runCatching { irManager.transmit(38000, LGPowerWidget.LG_POWER_PATTERN) }
+    }
+
+    private fun toggleMute() {
+        currentVolume?.let { v -> runOnUiThread { setVolumeState(v, !currentMuted) } }
+        sendKeyCommand {
+            val r = client.muteToggle()
+            statusHandler.removeCallbacks(volumeRefreshRunnable)
+            statusHandler.postDelayed(volumeRefreshRunnable, 1500)
+            r
+        }
+    }
+
+    private fun openInputs() {
+        Thread {
+            val (inputs, error) = client.getExternalInputList()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (error != null || inputs.isEmpty()) {
+                    Toast.makeText(this, error ?: "No inputs found", Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                showInputPicker(inputs)
+            }
+        }.start()
+    }
+
+    private fun launchShortcut(appId: String) {
+        val gen = ++wakeHomeGen
+        Thread {
+            if (tvIsOn()) client.launchApp(appId) else wakeTv(gen) { client.launchApp(appId) }
+        }.start()
+    }
+
+    /** Volume from a slider or its ends, whichever remote it is on. */
+    private val volumeActions = object : LevelActions {
+        private var dragLevel = 0
+        private var sentLevel = -1
+        private val sending = AtomicBoolean(false)
+        private var sendRunnable: Runnable? = null
+        // With a receiver on ARC the drag is replayed as volume key presses, one step per
+        // level, and the loop keeps going after release until it has caught up.
+        private var stepping = false
+        private var dragging = false
+        private val sendLoop: Runnable = object : Runnable {
+            override fun run() {
+                if (dragLevel != sentLevel && sending.compareAndSet(false, true)) {
+                    if (stepping) {
+                        val up = dragLevel > sentLevel
+                        sentLevel += if (up) 1 else -1
+                        val queuedAt = keyGate.now()
+                        keyExecutor.execute {
+                            try { runKey(queuedAt) { if (up) client.volumeUp() else client.volumeDown() } }
+                            finally { sending.set(false) }
+                        }
+                    } else {
+                        val level = dragLevel
+                        sentLevel = level
+                        Thread { try { client.setVolume(level) } finally { sending.set(false) } }.start()
+                    }
+                }
+                if (stepping && !dragging && dragLevel == sentLevel) {
+                    sendRunnable = null
+                    scheduleVolumeRefresh()
+                    return
+                }
+                statusHandler.postDelayed(this, if (stepping) 80 else 50)
+            }
+        }
+
+        override fun step(up: Boolean) {
+            currentVolume?.let { setVolumeState((it + if (up) 1 else -1).coerceIn(0, 100), currentMuted) }
+            val queuedAt = keyGate.now()
+            keyExecutor.execute {
+                runKey(queuedAt) { if (up) client.volumeUp() else client.volumeDown() }
+                scheduleVolumeRefresh()
+            }
+        }
+
+        override fun dragTo(level: Int) {
+            if (!dragging) {
+                dragging = true
+                if (sendRunnable == null) {
+                    stepping = client.volumeNeedsKeys
+                    if (stepping) sentLevel = currentVolume ?: level
+                }
+            }
+            dragLevel = level
+            if (sendRunnable == null) {
+                sendRunnable = sendLoop
+                statusHandler.post(sendLoop)
+            }
+        }
+
+        override fun dragEnd(level: Int) {
+            dragging = false
+            setVolumeState(level, currentMuted)
+            if (stepping) {
+                dragLevel = level
+                if (sendRunnable == null) {
+                    sendRunnable = sendLoop
+                    statusHandler.post(sendLoop)
+                }
+                return
+            }
+            statusHandler.removeCallbacks(sendLoop)
+            sendRunnable = null
+            Thread {
+                // A send from the drag loop may still be in flight; if it lands after
+                // this one the TV ends up at the older level, so wait it out first.
+                val until = System.currentTimeMillis() + 1_500
+                while (sending.get() && System.currentTimeMillis() < until) Thread.sleep(20)
+                client.setVolume(level)
+                client.settleVolume(level)
+                scheduleVolumeRefresh()
+            }.start()
+        }
+
+        override fun swipeEnabled() = appPrefs.getBoolean(PREF_VOLUME_SWIPE, true)
     }
 
     private fun showTvActions(id: String) {
@@ -1080,7 +1083,7 @@ class MainActivity : AppCompatActivity() {
             .setView(wrap)
             .setPositiveButton("Save") { _, _ ->
                 TvStore.rename(appPrefs, tv.id, field.text.toString())
-                findViewById<TextView>(R.id.tv_main_title).text = TvStore.activeName(appPrefs)
+                refreshTitle()
             }
             .setNegativeButton("Cancel", null)
             .create()
@@ -1096,10 +1099,7 @@ class MainActivity : AppCompatActivity() {
     private fun applyPadMode() {
         val pad = appPrefs.getBoolean(PREF_PAD_INSTEAD_OF_DPAD, false)
         if (!pad) dpadSwapped = false
-        findViewById<View>(R.id.dpad_group).visibility = if (pad && !dpadSwapped) View.GONE else View.VISIBLE
-        findViewById<View>(R.id.pad_surface).visibility = if (pad && !dpadSwapped) View.VISIBLE else View.GONE
-        findViewById<View>(R.id.touchpad_col).visibility = if (pad) View.GONE else View.VISIBLE
-        findViewById<View>(R.id.dpad_btn_col).visibility = if (pad) View.VISIBLE else View.GONE
+        showPadMode(findViewById(R.id.main_root), pad, dpadSwapped)
     }
 
     private fun configureRightPill() {
@@ -1108,13 +1108,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupBrightnessPill() {
-        findViewById<View>(R.id.brightness_bar).visibility = View.VISIBLE
-        findViewById<android.widget.ImageButton>(R.id.btn_brightness_up).setImageResource(R.drawable.ic_brightness_up)
-        findViewById<android.widget.ImageButton>(R.id.btn_brightness_down).setImageResource(R.drawable.ic_brightness_down)
+        showRightPillMode(findViewById(R.id.main_root), channel = false)
         setupPillDrag(
             pillId = R.id.brightness_pill,
             barId  = R.id.brightness_bar,
-            getLevel = { currentBrightness },
             onTapUp   = { val lvl = ((currentBrightness ?: 50) + 5).coerceIn(0, 100)
                           setBrightnessBar(lvl)
                           Thread { client.setBrightness(lvl) }.start() },
@@ -1134,22 +1131,18 @@ class MainActivity : AppCompatActivity() {
                     statusHandler.post(brightnessSendLoop)
                 }
             },
-            sliderEnabled = { true },
             swipeEnabled = { appPrefs.getBoolean(PREF_BRIGHTNESS_SWIPE, true) },
             onActionUp = { scheduleBrightnessRefresh() }
         )
     }
 
     private fun setupChannelPill() {
-        val bar   = findViewById<View>(R.id.brightness_bar)
+        showRightPillMode(findViewById(R.id.main_root), channel = true)
         val label = findViewById<TextView>(R.id.brightness_label)
         val pill  = findViewById<View>(R.id.brightness_pill)
-        bar.visibility = View.INVISIBLE
         label.text = ""
-        findViewById<android.widget.ImageButton>(R.id.btn_brightness_up).setImageResource(R.drawable.ic_channel_up)
-        findViewById<android.widget.ImageButton>(R.id.btn_brightness_down).setImageResource(R.drawable.ic_channel_down)
         val pillFrame = pill as? android.widget.FrameLayout
-        val hlColor = highlightColor()
+        val hlColor = highlightColor(ThemeManager.getActiveTheme(this))
         val halfH = pill.layoutParams?.height?.div(2) ?: (115 * resources.displayMetrics.density).toInt()
         pill.findViewWithTag<View?>("pill_hl_top")?.let { pillFrame?.removeView(it) }
         pill.findViewWithTag<View?>("pill_hl_bot")?.let { pillFrame?.removeView(it) }
@@ -1188,19 +1181,16 @@ class MainActivity : AppCompatActivity() {
     private fun setupPillDrag(
         pillId: Int,
         barId: Int,
-        getLevel: () -> Int?,
         onTapUp: () -> Unit,
         onTapDown: () -> Unit,
         onDragEnd: (Int) -> Unit,
         onDragMove: ((Int) -> Unit)? = null,
-        sliderEnabled: () -> Boolean = { true },
         swipeEnabled: () -> Boolean = { true },
         onActionUp: (() -> Unit)? = null
     ) {
         val pill = findViewById<View>(pillId)
         val bar  = findViewById<View>(barId)
         val pillHeightPx = resources.getDimensionPixelSize(R.dimen.dpad_size)
-        val dragThreshold = 10 * resources.displayMetrics.density
         if (BuildConfig.DEBUG) demoDrags[pillId] = { from, to, ms ->
             val label = (pill.parent as? android.view.ViewGroup)?.getChildAt(0) as? TextView
             ValueAnimator.ofInt(from, to).apply {
@@ -1219,25 +1209,8 @@ class MainActivity : AppCompatActivity() {
                 start()
             }
         }
-        var startY = 0f
-        var isDragging = false
-        // A swipe with swiping off is neither a drag nor a tap, so lifting the finger must not
-        // fall through to the half-pill tap.
-        var swipeIgnored = false
-        var lastHapticLevel = -1
-
-        val repeatHandler = Handler(Looper.getMainLooper())
-        var repeatIsUp = true
-        val repeatRunnable = object : Runnable {
-            override fun run() {
-                if (repeatIsUp) onTapUp() else onTapDown()
-                pill.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                repeatHandler.postDelayed(this, 120L)
-            }
-        }
-
         // Half-height highlight overlays — clipped to pill shape via clipToOutline on the FrameLayout
-        val hlColor = highlightColor()
+        val hlColor = highlightColor(ThemeManager.getActiveTheme(this))
         val halfH = pillHeightPx / 2
         val pillFrame = pill as? android.widget.FrameLayout
         pill.findViewWithTag<View?>("pill_hl_top")?.let { pillFrame?.removeView(it) }
@@ -1257,70 +1230,33 @@ class MainActivity : AppCompatActivity() {
             android.widget.FrameLayout.LayoutParams.MATCH_PARENT, halfH
         ).apply { gravity = android.view.Gravity.BOTTOM })
 
-        pill.setOnTouchListener { v, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    startY = event.y
-                    isDragging = false
-                    swipeIgnored = false
-                    lastHapticLevel = -1
-                    v.parent?.requestDisallowInterceptTouchEvent(true)
-                    if (event.y < pillHeightPx / 2f) { topHl.visibility = View.VISIBLE; botHl.visibility = View.INVISIBLE }
-                    else { topHl.visibility = View.INVISIBLE; botHl.visibility = View.VISIBLE }
-                    if (!sliderEnabled()) {
-                        repeatIsUp = event.y < pillHeightPx / 2f
-                        if (repeatIsUp) onTapUp() else onTapDown()
-                        repeatHandler.postDelayed(repeatRunnable, 400L)
-                    }
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (sliderEnabled()) {
-                        if (!isDragging && !swipeIgnored && abs(event.y - startY) > dragThreshold) {
-                            topHl.visibility = View.INVISIBLE; botHl.visibility = View.INVISIBLE
-                            if (swipeEnabled()) isDragging = true else swipeIgnored = true
-                        }
-                        if (isDragging) {
-                            val level = ((1f - event.y / pillHeightPx) * 100).toInt().coerceIn(0, 100)
-                            val targetHeight = (pillHeightPx * level / 100f).toInt()
-                            bar.layoutParams = bar.layoutParams.also { it.height = targetHeight }
-                            bar.requestLayout()
-                            onDragMove?.invoke(level)
-                            val parent = pill.parent as? android.view.ViewGroup
-                            (parent?.getChildAt(0) as? TextView)?.text = level.toString()
-                            if (lastHapticLevel == -1 || abs(level - lastHapticLevel) >= 3) {
-                                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                lastHapticLevel = level
-                            }
-                        }
-                    }
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    topHl.visibility = View.INVISIBLE; botHl.visibility = View.INVISIBLE
-                    v.parent?.requestDisallowInterceptTouchEvent(false)
-                    repeatHandler.removeCallbacks(repeatRunnable)
-                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    if (sliderEnabled()) {
-                        if (isDragging) {
-                            val level = ((1f - event.y / pillHeightPx) * 100).toInt().coerceIn(0, 100)
-                            onDragEnd(level)
-                        } else if (!swipeIgnored) {
-                            if (event.y < pillHeightPx / 2f) onTapUp() else onTapDown()
-                        }
-                    }
-                    onActionUp?.invoke()
-                    true
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    topHl.visibility = View.INVISIBLE; botHl.visibility = View.INVISIBLE
-                    v.parent?.requestDisallowInterceptTouchEvent(false)
-                    repeatHandler.removeCallbacks(repeatRunnable)
-                    true
-                }
-                else -> false
-            }
+        fun highlight(y: Float?) {
+            topHl.visibility = if (y != null && y < pillHeightPx / 2f) View.VISIBLE else View.INVISIBLE
+            botHl.visibility = if (y != null && y >= pillHeightPx / 2f) View.VISIBLE else View.INVISIBLE
         }
+
+        pill.setOnTouchListener(SliderTouch(vertical = true, swipeEnabled, object : SliderTouch.Listener {
+            override fun onPressed(pos: Float?, length: Float) = highlight(pos)
+
+            override fun onTap(pos: Float, length: Float) {
+                if (pos < pillHeightPx / 2f) onTapUp() else onTapDown()
+            }
+
+            override fun onDrag(level: Int) {
+                val targetHeight = (pillHeightPx * level / 100f).toInt()
+                bar.layoutParams = bar.layoutParams.also { it.height = targetHeight }
+                bar.requestLayout()
+                onDragMove?.invoke(level)
+                val parent = pill.parent as? android.view.ViewGroup
+                (parent?.getChildAt(0) as? TextView)?.text = level.toString()
+            }
+
+            override fun onDragEnd(level: Int) = onDragEnd.invoke(level)
+
+            override fun onLifted() {
+                onActionUp?.invoke()
+            }
+        }))
     }
 
     private val volumeRefreshRunnable = Runnable {
@@ -1339,6 +1275,7 @@ class MainActivity : AppCompatActivity() {
         currentVolume = level
         currentMuted = muted
         appPrefs.edit().putInt("last_volume", level).putBoolean("last_muted", muted).apply()
+        renderLayout()
         findViewById<TextView>(R.id.volume_label)?.text = level.toString()
         val bar = findViewById<View>(R.id.volume_bar) ?: return
         val pillHeightPx = resources.getDimensionPixelSize(R.dimen.dpad_size)
@@ -1423,73 +1360,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshShortcuts() {
-        val container = findViewById<LinearLayout>(R.id.shortcuts_row)
-        container.removeAllViews()
-        val shortcuts = client.loadShortcuts()
-        val density = resources.displayMetrics.density
-        val gap = (8 * density).toInt()
-        val rowHeight = (52 * density).toInt()
-        val theme = ThemeManager.getActiveTheme(this)
-
-        // One row up to 2 shortcuts, otherwise two rows split as evenly as possible
-        val perRow = if (shortcuts.size <= 2) shortcuts.size else (shortcuts.size + 1) / 2
-        val chunks = shortcuts.chunked(perRow.coerceAtLeast(1))
-
-        chunks.forEachIndexed { rowIndex, chunk ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, rowHeight
-                ).also { if (rowIndex > 0) it.topMargin = gap }
-            }
-
-            chunk.forEachIndexed { colIndex, app ->
-                val pillColor = client.loadCachedColor(app.id) ?: theme.circleBtnBg
-                val pillBg = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = 16 * density
-                    setColor(pillColor)
-                }
-
-                val item = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = android.view.Gravity.CENTER
-                    background = pillBg
-                    isClickable = true
-                    isFocusable = true
-                    setRipple(this, rippleColor(theme), 16f)
-                    setOnTouchListener { v, event ->
-                        when (event.action) {
-                            MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.95f).scaleY(0.95f).setDuration(70).start()
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().scaleX(1f).scaleY(1f).setDuration(150).start()
-                        }
-                        false
-                    }
-                    setOnClickListener {
-                        it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                        val gen = ++wakeHomeGen
-                        Thread {
-                            if (tvIsOn()) client.launchApp(app.id) else wakeTv(gen) { client.launchApp(app.id) }
-                        }.start()
-                    }
-                }
-
-                val label = TextView(this).apply {
-                    text = app.title
-                    textSize = if (perRow >= 3) 12f else 14f
-                    setTextColor(0xFFFFFFFF.toInt())
-                    setTypeface(null, android.graphics.Typeface.BOLD)
-                    maxLines = 1
-                    ellipsize = android.text.TextUtils.TruncateAt.END
-                }
-                item.addView(label)
-
-                val params = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
-                if (colIndex > 0) params.marginStart = gap
-                row.addView(item, params)
-            }
-
-            container.addView(row)
+        fillShortcutRows(findViewById(R.id.shortcuts_row), client.loadShortcuts(), ThemeManager.getActiveTheme(this),
+            client::loadCachedColor) { app ->
+            window.decorView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            launchShortcut(app.id)
         }
     }
 
@@ -1531,10 +1405,7 @@ class MainActivity : AppCompatActivity() {
                 colorRow.getGlobalVisibleRect(rect)
                 if (!rect.contains(ev.rawX.toInt(), ev.rawY.toInt())) {
                     colorRowJustDismissed = true
-                    colorRowOpen = false
-                    colorRow.visibility = View.GONE
-                    findViewById<View>(R.id.normal_bottom_row).visibility = View.VISIBLE
-                    styleMediaButton()
+                    closeSlideRow()
                 }
             }
         }
