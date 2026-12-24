@@ -54,4 +54,14 @@ class NowPlayingTest {
         assertNull(frontApp(null, media("a" to "unloaded")))
         assertNull(frontApp(null, null))
     }
+
+    @Test fun aShortcutKeepsItsNameOnceTheTvsAppListArrives() {
+        val youtube = "youtube.leanback.v4"
+        val shortcuts = listOf(WebOsClient.TvApp(youtube, "YouTube", null))
+        val before = knownNames(emptyMap(), shortcuts)
+        val after = knownNames(mapOf(youtube to "YouTube AdFree", "netflix" to "Netflix"), shortcuts)
+        assertEquals("YouTube", appName(youtube, before, emptyList()))
+        assertEquals("YouTube", appName(youtube, after, emptyList()))
+        assertEquals("Netflix", appName("netflix", after, emptyList()))
+    }
 }

@@ -737,8 +737,7 @@ class MainActivity : AppCompatActivity() {
         val app = frontApp(appReport, mediaReport)
         var name: String? = null
         if (app != null) {
-            val known = client.loadShortcuts().associate { it.id to it.title } + appTitles
-            name = appName(app, known, client.cachedInputs())
+            name = appName(app, knownNames(appTitles, client.loadShortcuts()), client.cachedInputs())
             if (name == null && on == true) fetchAppTitles(app)
         }
         return nowLine(on, app, name, mediaReport)

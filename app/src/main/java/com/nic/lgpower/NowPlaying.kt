@@ -19,6 +19,13 @@ fun appName(appId: String, known: Map<String, String>, inputs: List<WebOsClient.
     return inputs.firstOrNull { it.id == "HDMI_$port" }?.label ?: "HDMI $port"
 }
 
+/**
+ * What the TV calls its apps, with the user's own shortcut names winning, so a name already on
+ * screen does not change once the TV's app list arrives.
+ */
+fun knownNames(tvTitles: Map<String, String>, shortcuts: List<WebOsClient.TvApp>): Map<String, String> =
+    tvTitles + shortcuts.associate { it.id to it.title }
+
 private fun mediaEntries(media: JSONObject?): List<JSONObject> {
     val list = media?.optJSONArray("foregroundAppInfo") ?: return emptyList()
     return (0 until list.length()).mapNotNull { list.optJSONObject(it) }
