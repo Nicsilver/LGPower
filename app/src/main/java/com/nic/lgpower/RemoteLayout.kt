@@ -9,7 +9,11 @@ import android.content.SharedPreferences
 enum class RemoteLayout(val id: String, val label: String, val hasThumbSide: Boolean = false) {
     FULL("full", "Full remote"),
     BIG_DIAL("big", "Big dial"),
-    SLABS("slabs", "Slabs");
+    SLABS("slabs", "Slabs"),
+    STREAMING("stream", "Streaming"),
+    ONE_HAND("hand", "One hand", hasThumbSide = true),
+    LIVE_TV("live", "Live TV"),
+    TOUCH("touch", "Touch");
 
     companion object {
         fun of(id: String?): RemoteLayout = values().firstOrNull { it.id == id } ?: FULL

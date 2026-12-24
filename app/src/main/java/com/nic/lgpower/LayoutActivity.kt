@@ -21,6 +21,7 @@ class LayoutActivity : AppCompatActivity() {
     private lateinit var tv: TvStore.Tv
     private val cards = HashMap<RemoteLayout, View>()
     private lateinit var content: LinearLayout
+    private val shortcuts by lazy { WebOsClient(this).layoutShortcuts(tv.id) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,7 +63,7 @@ class LayoutActivity : AppCompatActivity() {
 
         val full = card(RemoteLayout.FULL, horizontal = true).apply {
             setPadding(dp(6), dp(6), dp(6), dp(6))
-            addView(fullRemotePicture(tv.name, theme), LinearLayout.LayoutParams(dp(78), dp(148)))
+            addView(fullRemotePicture(tv.id, tv.name, theme), LinearLayout.LayoutParams(dp(78), dp(148)))
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(text(RemoteLayout.FULL.label, 17f, theme.primaryText, medium = true))
@@ -80,7 +81,7 @@ class LayoutActivity : AppCompatActivity() {
                 val layout = three.getOrNull(i)
                 val cell = if (layout == null) View(this) else card(layout, horizontal = false).apply {
                     setPadding(dp(4), dp(4), dp(4), dp(9))
-                    addView(layoutPicture(layout, left, tv.name, theme), LinearLayout.LayoutParams(-1, dp(pictureHeight)))
+                    addView(layoutPicture(layout, left, tv.name, theme, shortcuts), LinearLayout.LayoutParams(-1, dp(pictureHeight)))
                     addView(text(layout.label, 16f, theme.primaryText, medium = true).apply { gravity = Gravity.CENTER },
                         LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(8) })
                 }

@@ -20,8 +20,8 @@ object TvStore {
     private const val SHORTCUTS = "app_shortcuts"
 
     /** Shortcuts are saved per TV; the pre-1.35 single list belongs to whichever TV was migrated. */
-    fun shortcutsKey(prefs: SharedPreferences): String =
-        prefs.getString(ACTIVE, null)?.let { "${SHORTCUTS}_$it" } ?: SHORTCUTS
+    fun shortcutsKey(prefs: SharedPreferences, tvId: String? = null): String =
+        (tvId ?: prefs.getString(ACTIVE, null))?.let { "${SHORTCUTS}_$it" } ?: SHORTCUTS
 
     fun list(prefs: SharedPreferences): List<Tv> {
         migrate(prefs)

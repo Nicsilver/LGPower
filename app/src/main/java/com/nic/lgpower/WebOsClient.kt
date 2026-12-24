@@ -1590,14 +1590,19 @@ class WebOsClient(appContext: Context) {
      * Passes every getForegroundAppInfo answer to [listener], null when the TV rejects the call or
      * the session ends. Returns a stop function that unsubscribes.
      */
-    fun watchForegroundMedia(listener: (JSONObject?) -> Unit): () -> Unit {
+    fun watchForegroundMedia(listener: (JSONObject?) -> Unit) = watchReport(FOREGROUND_MEDIA_URI, listener)
+
+    /** As [watchForegroundMedia], for which app is in front whether or not it plays anything. */
+    fun watchForegroundApp(listener: (JSONObject?) -> Unit) = watchReport(FOREGROUND_APP_URI, listener)
+
+    private fun watchReport(uri: String, listener: (JSONObject?) -> Unit): () -> Unit {
         val thread = Thread {
             try {
                 while (true) {
                     // Rides the power watcher's session, as watchKeyboardFocus does, so this never
                     // connects on its own
                     val session = sharedCommandSession?.takeIf { it.state == CmdState.READY && it.ip == tvIp }
-                    val sub = session?.subscribe(FOREGROUND_MEDIA_URI, listener)
+                    val sub = session?.subscribe(uri, listener)
                     if (session == null || sub == null) {
                         // Short: a press right after opening the app should already have the state
                         Thread.sleep(250)
@@ -1846,8 +1851,9 @@ class WebOsClient(appContext: Context) {
         prefs.edit().putString(TvStore.shortcutsKey(prefs), arr.toString()).apply()
     }
 
-    fun loadShortcuts(): List<TvApp> {
-        val json = prefs.getString(TvStore.shortcutsKey(prefs), null) ?: return defaultShortcuts()
+    /** The active TV's shortcuts, or those of the saved TV [tvId]. */
+    fun loadShortcuts(tvId: String? = null): List<TvApp> {
+        val json = prefs.getString(TvStore.shortcutsKey(prefs, tvId), null) ?: return defaultShortcuts()
         return runCatching {
             val arr = JSONArray(json)
             (0 until arr.length()).map {
@@ -1907,6 +1913,7 @@ class WebOsClient(appContext: Context) {
         private const val KEYBOARD_URI = "ssap://com.webos.service.ime/registerRemoteKeyboard"
         private const val POWER_STATE_URI = "ssap://com.webos.service.tvpower/power/getPowerState"
         private const val FOREGROUND_MEDIA_URI = "ssap://com.webos.media/getForegroundAppInfo"
+        private const val FOREGROUND_APP_URI = "ssap://com.webos.applicationManager/getForegroundAppInfo"
         private const val WATCH_RETRY_MS = 5_000L
         private const val CONNECT_GRACE_MS = 10_000L
         private const val RESET_KEEP_MS = 5_000L

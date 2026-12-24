@@ -36,7 +36,7 @@ class LevelSlider(
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER
         addView(muteIcon, LinearLayout.LayoutParams(ui.dp(if (vertical) 24 else 28), ui.dp(if (vertical) 24 else 28))
-            .also { if (!vertical) it.marginEnd = ui.dp(10) })
+            .also { it.marginEnd = ui.dp(if (vertical) 4 else 10) })
         addView(number)
     }
 

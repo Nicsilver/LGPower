@@ -14,7 +14,12 @@ import kotlin.math.roundToInt
  * middle. It draws itself as the largest circle its bounds hold.
  */
 @SuppressLint("ViewConstructor")
-class DialView(private val ui: LayoutUi, private val okDp: Int, private val arrowDp: Int) : ViewGroup(ui.context) {
+class DialView(
+    private val ui: LayoutUi,
+    private val okDp: Int,
+    private val arrowDp: Int,
+    private val okShare: Float = 0.45f
+) : ViewGroup(ui.context) {
 
     private val highlight = DpadHighlightView(ui.context, highlightColor(ui.theme))
     private val holds = Arrow.values().map { ui.actions.arrow(it) }
@@ -49,7 +54,7 @@ class DialView(private val ui: LayoutUi, private val okDp: Int, private val arro
         highlight.measure(exactly(size), exactly(size))
         val arrow = exactly(ui.dp(arrowDp))
         arrows.forEach { it.measure(arrow, arrow) }
-        val okSize = min(ui.dp(okDp), (size * 0.45f).roundToInt())
+        val okSize = min(ui.dp(okDp), (size * okShare).roundToInt())
         ok.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, okSize * 0.2f)
         ok.measure(exactly(okSize), exactly(okSize))
     }

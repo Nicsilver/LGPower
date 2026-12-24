@@ -14,6 +14,7 @@ import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -154,12 +155,34 @@ class LayoutUi(val context: Context, val theme: ThemeConfig, val actions: Remote
         }
     }
 
-    fun powerButton() = ImageView(context).apply {
+    /** A round icon-only key. */
+    fun roundKey(iconRes: Int, iconDp: Int, label: String, onClick: () -> Unit) = LinearLayout(context).apply {
+        gravity = Gravity.CENTER
+        background = oval(theme.circleBtnBg)
+        contentDescription = label
+        addView(icon(iconRes), LinearLayout.LayoutParams(dp(iconDp), dp(iconDp)))
+        tap(this, null, 0.82f, onClick)
+    }
+
+    /** White (the theme's accent) while the TV is muted. [radiusDp] is null for a round key. */
+    fun showMuted(key: ViewGroup, muted: Boolean, radiusDp: Float? = TILE_RADIUS) {
+        val fill = if (muted) theme.btnAccentBg else theme.circleBtnBg
+        key.background = if (radiusDp == null) oval(fill) else rounded(fill, radiusDp)
+        for (i in 0 until key.childCount) when (val child = key.getChildAt(i)) {
+            is ImageView -> child.imageTintList =
+                ColorStateList.valueOf(if (muted) theme.btnAccentText else theme.circleBtnIconTint)
+            is TextView -> child.setTextColor(if (muted) theme.btnAccentText else theme.secondaryText)
+        }
+        key.isSelected = muted
+    }
+
+    fun powerButton(sizeDp: Int = 56, iconDp: Int = 26) = ImageView(context).apply {
         setImageResource(R.drawable.ic_power)
         setBackgroundResource(R.drawable.bg_circle_red)
         scaleType = ImageView.ScaleType.FIT_CENTER
         contentDescription = "Power"
-        setPadding(dp(15), dp(15), dp(15), dp(15))
+        val inset = dp((sizeDp - iconDp) / 2)
+        setPadding(inset, inset, inset, inset)
         tap(this, null, 0.82f) { actions.power() }
         setOnLongClickListener { actions.powerIr(); true }
     }

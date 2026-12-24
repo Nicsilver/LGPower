@@ -87,11 +87,17 @@ private object NoActions : RemoteActions {
 
 private fun dot(context: Context) = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFF4CAF50.toInt()) }
 
-fun Activity.layoutPicture(layout: RemoteLayout, leftHanded: Boolean, tvName: String, theme: ThemeConfig): View {
+fun Activity.layoutPicture(
+    layout: RemoteLayout,
+    leftHanded: Boolean,
+    tvName: String,
+    theme: ThemeConfig,
+    shortcuts: List<Shortcut>
+): View {
     val ui = LayoutUi(this, theme, NoActions)
-    val remote = LayoutScreen(ui, layout, leftHanded)
+    val remote = LayoutScreen(ui, layout, leftHanded, shortcuts)
     remote.title.text = tvName
-    remote.render(RemoteState(volume = 18))
+    remote.render(RemoteState(volume = 18, now = NowLine(shortcuts.firstOrNull()?.title ?: "YouTube", "Playing")))
     // The dot and gear sit above the layout on the real screen
     val corner = LinearLayout(this).apply {
         gravity = Gravity.CENTER_VERTICAL
@@ -109,13 +115,13 @@ fun Activity.layoutPicture(layout: RemoteLayout, leftHanded: Boolean, tvName: St
     return RemotePicture(this, screen, theme)
 }
 
-fun Activity.fullRemotePicture(tvName: String, theme: ThemeConfig): View {
+fun Activity.fullRemotePicture(tvId: String, tvName: String, theme: ThemeConfig): View {
     val prefs = getSharedPreferences("webos", Context.MODE_PRIVATE)
     val client = WebOsClient(this)
     val root = LayoutInflater.from(this).inflate(R.layout.activity_main, null)
     styleRemoteViews(root, theme)
     root.findViewById<TextView>(R.id.tv_main_title).apply { styleRemoteTitle(this, theme); text = tvName }
-    fillShortcutRows(root.findViewById(R.id.shortcuts_row), client.loadShortcuts(), theme, client::loadCachedColor, null)
+    fillShortcutRows(root.findViewById(R.id.shortcuts_row), client.loadShortcuts(tvId), theme, client::loadCachedColor, null)
     showPadMode(root, prefs.getBoolean(MainActivity.PREF_PAD_INSTEAD_OF_DPAD, false), swapped = false)
     val channel = RightPill.get(prefs) == RightPill.CHANNEL
     showRightPillMode(root, channel)

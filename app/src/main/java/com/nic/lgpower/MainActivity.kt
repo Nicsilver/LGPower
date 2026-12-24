@@ -30,6 +30,7 @@ import androidx.core.widget.doAfterTextChanged
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import java.util.concurrent.atomic.AtomicBoolean
+import org.json.JSONObject
 import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
@@ -65,6 +66,14 @@ class MainActivity : AppCompatActivity() {
     private var stopWatching: (() -> Unit)? = null
     private var stopMediaWatch: (() -> Unit)? = null
     private var mediaWatchGen = 0
+    // What the TV last reported, for a layout that says what is on
+    private var tvStatus = TvStatus.CHECKING
+    private var mediaReport: JSONObject? = null
+    private var appReport: JSONObject? = null
+    private var stopAppWatch: (() -> Unit)? = null
+    private var appWatchGen = 0
+    private val appTitles = HashMap<String, String>()
+    private val appTitlesAsked = HashSet<String>()
     private var playToggle = PlayToggle()
     private var playToggleIp: String? = null
     // A recreated activity never dismisses the old keyboard sheet, so its watcher is stopped here too
@@ -514,6 +523,7 @@ class MainActivity : AppCompatActivity() {
         stopWatching?.invoke()
         stopWatching = null
         stopPlayStateWatch()
+        stopForegroundAppWatch()
         statusHandler.removeCallbacks(levelsRefresh)
     }
 
@@ -632,6 +642,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun setStatus(status: TvStatus) {
         tvConnected = (status == TvStatus.CONNECTED)
+        tvStatus = status
+        renderLayout()
         val dot = findViewById<View>(R.id.status_dot)
         val color = when (status) {
             TvStatus.CHECKING     -> 0xFF888888.toInt()
@@ -677,7 +689,12 @@ class MainActivity : AppCompatActivity() {
         val watch = ++mediaWatchGen
         stopMediaWatch = client.watchForegroundMedia { payload ->
             // An answer still queued from the watch before a restart may be another TV's
-            runOnUiThread { if (watch == mediaWatchGen) playToggle.report(payload) }
+            runOnUiThread {
+                if (watch != mediaWatchGen) return@runOnUiThread
+                playToggle.report(payload)
+                mediaReport = payload
+                renderLayout()
+            }
         }
     }
 
@@ -687,6 +704,58 @@ class MainActivity : AppCompatActivity() {
         ++mediaWatchGen
         // Whatever it last said can be out of date by the time the screen is back
         playToggle.report(null)
+        mediaReport = null
+    }
+
+    // Only for a layout that names the app in front; the others never ask the TV
+    private fun startForegroundAppWatch() {
+        if (stopAppWatch != null) return
+        val watch = ++appWatchGen
+        stopAppWatch = client.watchForegroundApp { payload ->
+            runOnUiThread {
+                if (watch != appWatchGen) return@runOnUiThread
+                appReport = payload
+                renderLayout()
+            }
+        }
+    }
+
+    private fun stopForegroundAppWatch() {
+        stopAppWatch?.invoke()
+        stopAppWatch = null
+        ++appWatchGen
+        appReport = null
+    }
+
+    private fun currentNowLine(): NowLine {
+        val on = when (tvStatus) {
+            TvStatus.CONNECTED -> true
+            TvStatus.DISCONNECTED, TvStatus.SEARCHING -> false
+            TvStatus.CHECKING, TvStatus.PAIRING -> null
+        }
+        val app = frontApp(appReport, mediaReport)
+        var name: String? = null
+        if (app != null) {
+            val known = client.loadShortcuts().associate { it.id to it.title } + appTitles
+            name = appName(app, known, client.cachedInputs())
+            if (name == null && on == true) fetchAppTitles(app)
+        }
+        return nowLine(on, app, name, mediaReport)
+    }
+
+    // The TV's own app list, asked for once per app that nothing else can name
+    private fun fetchAppTitles(missing: String) {
+        if (!appTitlesAsked.add(missing)) return
+        Thread {
+            val (apps, error) = client.listApps()
+            runOnUiThread {
+                if (error != null) appTitlesAsked.remove(missing)
+                else {
+                    apps.forEach { appTitles[it.id] = it.title }
+                    renderLayout()
+                }
+            }
+        }.start()
     }
 
     private fun applyPresence(p: WebOsClient.Presence) {
@@ -848,6 +917,7 @@ class MainActivity : AppCompatActivity() {
         val full = findViewById<View>(R.id.main_scroll)
         host.removeAllViews()
         layoutScreen = null
+        if (layout == RemoteLayout.ONE_HAND) startForegroundAppWatch() else stopForegroundAppWatch()
         if (layout == RemoteLayout.FULL) {
             host.visibility = View.GONE
             full.visibility = if (numpadOpen) View.GONE else View.VISIBLE
@@ -855,7 +925,8 @@ class MainActivity : AppCompatActivity() {
         }
         closeFullRemoteModes()
         val ui = LayoutUi(this, ThemeManager.getActiveTheme(this), layoutActions)
-        val screen = LayoutScreen(ui, layout, LayoutStore.leftHanded(appPrefs, TvStore.activeId(appPrefs)))
+        val screen = LayoutScreen(ui, layout, LayoutStore.leftHanded(appPrefs, TvStore.activeId(appPrefs)),
+            client.layoutShortcuts())
         setupTitlePicker(screen.title)
         layoutScreen = screen
         host.addView(screen)
@@ -880,7 +951,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderLayout() {
-        layoutScreen?.render(RemoteState(currentVolume, currentMuted))
+        val screen = layoutScreen ?: return
+        val now = if (stopAppWatch != null) currentNowLine() else NowLine()
+        screen.render(RemoteState(currentVolume, currentMuted, now))
     }
 
     private val layoutActions = object : RemoteActions {
@@ -1440,8 +1513,7 @@ class MainActivity : AppCompatActivity() {
         readoutHandler.removeCallbacksAndMessages(null)
         tv.animate().cancel()
         tv.alpha = 1f
-        val current = if (tv.text.length >= 4) "" else tv.text.toString()
-        tv.text = current + s
+        tv.text = typedAfter(tv.text.toString(), s)
         readoutHandler.postDelayed({
             tv.animate().alpha(0f).setDuration(600).withEndAction {
                 tv.text = ""
