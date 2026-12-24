@@ -45,6 +45,18 @@
             android:exported="false"
             android:label="TV" />
 
+        <activity
+            android:screenOrientation="portrait"
+            android:name=".ExperimentalActivity"
+            android:exported="false"
+            android:label="Experimental features" />
+
+        <activity
+            android:screenOrientation="portrait"
+            android:name=".LayoutActivity"
+            android:exported="false"
+            android:label="Layout" />
+
         <!-- First-time setup / pairing -->
         <activity
             android:screenOrientation="portrait"

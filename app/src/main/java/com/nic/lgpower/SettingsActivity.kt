@@ -181,6 +181,10 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
+        findViewById<View>(R.id.row_experimental).setOnClickListener {
+            startActivity(android.content.Intent(this, ExperimentalActivity::class.java))
+        }
+
         setupTipJar()
         // The tour runs on the remote itself, so hand back to it
         findViewById<View>(R.id.row_tour).setOnClickListener {
@@ -249,29 +253,6 @@ class SettingsActivity : AppCompatActivity() {
         val activeId = ThemeManager.getActiveThemeId(this)
         findViewById<TextView>(R.id.tv_current_theme).text =
             themes.firstOrNull { it.id == activeId }?.name ?: "Dark"
-    }
-
-    // The whole row is the touch target; the Switch only draws state, so a tap on it reaches the row
-    // once instead of toggling twice.
-    private fun makeRowToggle(sw: Switch) {
-        val row = sw.parent as View
-        val tv = android.util.TypedValue()
-        theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)
-        row.background = androidx.core.content.ContextCompat.getDrawable(this, tv.resourceId)
-        row.isClickable = true
-        row.isFocusable = true
-        sw.isClickable = false
-        sw.isFocusable = false
-        sw.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        row.setOnClickListener { sw.toggle() }
-        row.accessibilityDelegate = object : View.AccessibilityDelegate() {
-            override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
-                super.onInitializeAccessibilityNodeInfo(host, info)
-                info.className = Switch::class.java.name
-                info.isCheckable = true
-                info.isChecked = sw.isChecked
-            }
-        }
     }
 
     private fun refreshWakeActionLabel() {
@@ -364,6 +345,7 @@ class SettingsActivity : AppCompatActivity() {
             return
         }
         refreshTvRows()
+        refreshFullRemoteNotes()
         tipJar?.refreshPurchases()
         if (prefs.getBoolean(Tour.PREF_SETTINGS, false)) {
             prefs.edit().putBoolean(Tour.PREF_SETTINGS, false).apply()
@@ -460,12 +442,25 @@ class SettingsActivity : AppCompatActivity() {
                 layoutParams = android.widget.LinearLayout.LayoutParams((16 * d).toInt(), (16 * d).toInt())
             })
             container.addView(row)
-            container.addView(View(this).apply {
-                setBackgroundColor(theme.divider)
-                layoutParams = android.widget.LinearLayout.LayoutParams(
-                    android.widget.LinearLayout.LayoutParams.MATCH_PARENT, 1).also { it.marginStart = (16 * d).toInt() }
-            })
+            if (LayoutStore.featureOn(prefs)) {
+                container.addView(rowDivider(theme, 32))
+                val layout = LayoutStore.chosen(prefs, tv.id).label
+                container.addView(subRow(theme, "Layout", layout, 15f, 52) {
+                    startActivity(android.content.Intent(this, LayoutActivity::class.java)
+                        .putExtra(LayoutActivity.EXTRA_TV_ID, tv.id))
+                }.apply { contentDescription = "Layout for ${tv.name}, $layout" })
+            }
+            container.addView(rowDivider(theme, 16))
         }
+    }
+
+    /** Layouts bring their own arrows and have no brightness, so these settings say where they apply. */
+    private fun refreshFullRemoteNotes() {
+        val on = LayoutStore.featureOn(prefs)
+        fun note(text: String) = if (on) "Full remote only. $text" else text
+        findViewById<View>(R.id.tv_channel_pill_note).visibility = if (on) View.VISIBLE else View.GONE
+        findViewById<TextView>(R.id.tv_pad_note).text = note("Replaces the arrows with a pointer pad")
+        findViewById<TextView>(R.id.tv_brightness_swipe_note).text = note("Turn off to stop accidental brightness jumps")
     }
 
     private val tipListener = object : TipListener {
