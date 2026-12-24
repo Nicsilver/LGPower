@@ -20,7 +20,7 @@ interface HoldKey {
  */
 interface RemoteActions {
     val volume: LevelActions
-    fun arrow(arrow: Arrow): HoldKey
+    fun arrow(arrow: Arrow, onRepeat: () -> Unit = {}): HoldKey
     fun ok()
     /** A remote key by its webOS name: BACK, EXIT, HOME, MENU, a digit, REWIND, FASTFORWARD, GUIDE, INFO. */
     fun press(key: String)

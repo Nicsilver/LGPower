@@ -543,13 +543,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** The held-arrow behaviour: send on touch down, repeat after a pause, drop what is overtaken. */
-    private fun holdKey(block: () -> WebOsClient.Result): HoldKey {
+    private fun holdKey(onRepeat: () -> Unit = {}, block: () -> WebOsClient.Result): HoldKey {
         val repeatHandler = Handler(Looper.getMainLooper())
         val vibrator = getSystemService(Vibrator::class.java)
         var hold = 0L
         val repeatRunnable = object : Runnable {
             override fun run() {
                 vibrator?.vibrate(VibrationEffect.createOneShot(24, 48))
+                onRepeat()
                 // While the TV is slow to answer, ticks would otherwise stack up and replay
                 // for seconds after the finger lifts; a tick that has been overtaken or whose
                 // hold has ended is dropped when its turn comes
@@ -581,7 +582,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setDpadRepeatListener(view: View, sector: Int, hl: DpadHighlightView, block: () -> WebOsClient.Result) {
-        val key = holdKey(block)
+        val key = holdKey(block = block)
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -958,7 +959,7 @@ class MainActivity : AppCompatActivity() {
 
     private val layoutActions = object : RemoteActions {
         override val volume: LevelActions get() = volumeActions
-        override fun arrow(arrow: Arrow) = holdKey {
+        override fun arrow(arrow: Arrow, onRepeat: () -> Unit) = holdKey(onRepeat) {
             when (arrow) {
                 Arrow.UP -> client.pressUp()
                 Arrow.RIGHT -> client.pressRight()

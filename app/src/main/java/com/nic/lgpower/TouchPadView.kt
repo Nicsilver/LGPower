@@ -1,5 +1,6 @@
 package com.nic.lgpower
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -8,6 +9,7 @@ import android.graphics.Typeface
 import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import kotlin.math.min
@@ -19,7 +21,13 @@ import kotlin.math.min
 @SuppressLint("ViewConstructor")
 class TouchPadView(private val ui: LayoutUi) : View(ui.context) {
 
-    private val holds = Arrow.values().map { ui.actions.arrow(it) }
+    // How far the lit arrow is into the pulse of a repeated step
+    private var bump = 0f
+    private val beat = ValueAnimator.ofFloat(0f, 1f, 0f).apply {
+        duration = PULSE_MS
+        addUpdateListener { bump = it.animatedValue as Float; invalidate() }
+    }
+    private val holds = Arrow.values().map { ui.actions.arrow(it) { beat.start() } }
     private val arrows = intArrayOf(R.drawable.ic_arrow_up, R.drawable.ic_arrow_right,
         R.drawable.ic_arrow_down, R.drawable.ic_arrow_left)
         .map { ContextCompat.getDrawable(ui.context, it)!!.mutate() }
@@ -35,8 +43,8 @@ class TouchPadView(private val ui: LayoutUi) : View(ui.context) {
 
     // What is drawn outlives the finger for a moment, or a flick would not be seen
     private var shown: TouchGesture = TouchGesture.Waiting
-    private var shownX = 0f
-    private var shownY = 0f
+    private var look = lookOf(shown)
+    private var fade: ValueAnimator? = null
     private val clearShown = Runnable { show(TouchGesture.Waiting) }
     private val rest = Runnable { decide(touchGesture(0f, 0f, TAP_MS, false, slop)) }
 
@@ -61,8 +69,6 @@ class TouchPadView(private val ui: LayoutUi) : View(ui.context) {
                 startY = event.y
                 downAt = event.eventTime
                 gesture = TouchGesture.Waiting
-                shownX = event.x
-                shownY = event.y
                 show(TouchGesture.Waiting)
                 postDelayed(rest, TAP_MS)
             }
@@ -86,12 +92,7 @@ class TouchPadView(private val ui: LayoutUi) : View(ui.context) {
 
     private fun read(event: MotionEvent, i: Int, lifted: Boolean) {
         if (decided()) return
-        val x = event.getX(i)
-        val y = event.getY(i)
-        shownX = x
-        shownY = y
-        if (gesture == TouchGesture.Resting) invalidate()
-        decide(touchGesture(x - startX, y - startY, event.eventTime - downAt, lifted, slop))
+        decide(touchGesture(event.getX(i) - startX, event.getY(i) - startY, event.eventTime - downAt, lifted, slop))
     }
 
     private fun decided() = gesture == TouchGesture.Ok || gesture is TouchGesture.Swipe
@@ -118,8 +119,42 @@ class TouchPadView(private val ui: LayoutUi) : View(ui.context) {
 
     private fun show(what: TouchGesture) {
         removeCallbacks(clearShown)
+        if (what == shown) return
         shown = what
-        invalidate()
+        val from = look
+        val to = lookOf(what)
+        fade?.cancel()
+        // The system's animator scale applies, so with animations off this is a plain switch
+        fade = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = if (what == TouchGesture.Waiting) FADE_MS else LIGHT_MS
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                val t = it.animatedValue as Float
+                look = FloatArray(to.size) { i -> from[i] + (to[i] - from[i]) * t }
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    /**
+     * How [what] is drawn: each arrow's strength and size, then OK's strength and size and the
+     * hint's strength.
+     */
+    private fun lookOf(what: TouchGesture): FloatArray {
+        val lit = (what as? TouchGesture.Swipe)?.arrow?.ordinal
+        val rest = what == TouchGesture.Resting
+        val answered = lit != null || what == TouchGesture.Ok
+        val idleArrow = if (answered) 0.22f else if (rest) 0.3f else 0.48f
+        return FloatArray(LOOK_SIZE).also { out ->
+            repeat(4) { i ->
+                out[i] = if (i == lit) 1f else idleArrow
+                out[4 + i] = if (i == lit) GROWN else 1f
+            }
+            out[OK_TONE] = if (lit != null) 0.35f else if (rest) 0.6f else 1f
+            out[OK_SCALE] = if (what == TouchGesture.Ok) GROWN else 1f
+            out[HINT_TONE] = if (answered) 0.4f else if (rest) 0.6f else 1f
+        }
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -135,6 +170,8 @@ class TouchPadView(private val ui: LayoutUi) : View(ui.context) {
         removeCallbacks(rest)
         held?.up()
         held = null
+        fade?.cancel()
+        beat.cancel()
         super.onDetachedFromWindow()
     }
 
@@ -145,67 +182,38 @@ class TouchPadView(private val ui: LayoutUi) : View(ui.context) {
     override fun onDraw(canvas: Canvas) {
         val cx = width / 2f
         val cy = height / 2f
-        val now = shown
         val size = ui.dp(34)
         val half = size / 2
         val across = ui.dp(18)
         val down = ui.dp(22)
         val left = arrayOf(cx.toInt() - half, width - across - size, cx.toInt() - half, across)
         val top = arrayOf(down, cy.toInt() - half, height - down - size, cy.toInt() - half)
+        val lit = (shown as? TouchGesture.Swipe)?.arrow?.ordinal
         arrows.forEachIndexed { i, arrow ->
-            val lit = now is TouchGesture.Swipe && now.arrow.ordinal == i
-            arrow.setTint(if (lit) ui.theme.primaryText else shade(if (now == TouchGesture.Resting) 0.14f else 0.48f))
+            val scale = look[4 + i] + if (i == lit) PULSE * bump else 0f
+            arrow.setTint(shade(look[i]))
             arrow.setBounds(left[i], top[i], left[i] + size, top[i] + size)
+            canvas.save()
+            canvas.scale(scale, scale, arrow.bounds.exactCenterX(), arrow.bounds.exactCenterY())
             arrow.draw(canvas)
+            canvas.restore()
         }
-        when (now) {
-            TouchGesture.Waiting -> words(canvas, cx, cy, ui.theme.primaryText, hint = true)
-            TouchGesture.Resting -> {
-                words(canvas, cx, cy, shade(0.2f), hint = false)
-                circle(canvas, shownX, shownY, ui.px(48f), shade(0.14f))
-            }
-            TouchGesture.Ok -> {
-                circle(canvas, cx, cy, min(ui.px(74f), min(width, height) * 0.35f), ui.theme.btnAccentBg)
-                bold(34f, ui.theme.btnAccentText)
-                canvas.drawText("OK", cx, cy - (paint.ascent() + paint.descent()) / 2, paint)
-                circle(canvas, shownX, shownY, ui.px(26f), shade(0.27f))
-            }
-            is TouchGesture.Swipe -> {
-                canvas.save()
-                canvas.rotate(90f * (now.arrow.ordinal - Arrow.RIGHT.ordinal), cx, cy)
-                paint.color = shade(0.14f)
-                paint.strokeWidth = ui.px(56f)
-                paint.strokeCap = Paint.Cap.ROUND
-                canvas.drawLine(cx - ui.px(57f), cy, cx + ui.px(17f), cy, paint)
-                circle(canvas, cx + ui.px(51f), cy, ui.px(34f), ui.theme.btnAccentBg)
-                canvas.restore()
-            }
-        }
+        words(canvas, cx, cy)
     }
 
-    private fun circle(canvas: Canvas, x: Float, y: Float, radius: Float, color: Int) {
-        paint.color = color
-        canvas.drawCircle(x, y, radius, paint)
-    }
-
-    private fun bold(size: Float, color: Int) {
-        paint.textSize = sp(size)
-        paint.typeface = Typeface.DEFAULT_BOLD
-        paint.color = color
-    }
-
-    private fun words(canvas: Canvas, cx: Float, cy: Float, okColor: Int, hint: Boolean) {
+    private fun words(canvas: Canvas, cx: Float, cy: Float) {
         val title = sp(34f) * 1.3f
         val line = sp(17f) * 1.5f
         var y = cy - (title + 2 * line) / 2
         fun baseline(top: Float, tall: Float) = top + tall / 2 - (paint.ascent() + paint.descent()) / 2
-        bold(34f, okColor)
+        paint.textSize = sp(34f) * look[OK_SCALE]
+        paint.typeface = Typeface.DEFAULT_BOLD
+        paint.color = shade(look[OK_TONE])
         canvas.drawText("OK", cx, baseline(y, title), paint)
-        if (!hint) return
         y += title
         paint.textSize = sp(17f)
         paint.typeface = Typeface.DEFAULT
-        paint.color = ui.theme.secondaryText
+        paint.color = ColorUtil.mix(ui.theme.dpadRingBg, ui.theme.secondaryText, look[HINT_TONE])
         listOf("Tap anywhere", "Swipe to move").forEach {
             canvas.drawText(it, cx, baseline(y, line), paint)
             y += line
@@ -214,5 +222,14 @@ class TouchPadView(private val ui: LayoutUi) : View(ui.context) {
 
     private companion object {
         const val FEEDBACK_MS = 220L
+        const val LIGHT_MS = 120L
+        const val FADE_MS = 200L
+        const val PULSE_MS = 110L
+        const val GROWN = 1.25f
+        const val PULSE = 0.12f
+        const val OK_TONE = 8
+        const val OK_SCALE = 9
+        const val HINT_TONE = 10
+        const val LOOK_SIZE = 11
     }
 }
