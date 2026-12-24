@@ -20,7 +20,9 @@ interface HoldKey {
  */
 interface RemoteActions {
     val volume: LevelActions
-    fun arrow(arrow: Arrow, onRepeat: () -> Unit = {}): HoldKey
+    fun arrow(arrow: Arrow): HoldKey
+    /** Makes [pad] a touchpad: pointer moves, tap to click, two fingers scroll. */
+    fun touchpad(pad: android.view.View)
     fun ok()
     /** A remote key by its webOS name: BACK, EXIT, HOME, MENU, a digit, REWIND, FASTFORWARD, GUIDE, INFO. */
     fun press(key: String)

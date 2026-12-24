@@ -44,13 +44,9 @@ fun styleRemoteViews(root: View, theme: ThemeConfig) {
     }
     okBtn?.setTextColor(theme.primaryText)
     val density = root.resources.displayMetrics.density
-    root.findViewById<View>(R.id.pad_surface)?.background = GradientDrawable().apply {
-        shape = GradientDrawable.RECTANGLE
-        cornerRadius = 28f * density
-        setColor(theme.dpadRingBg)
+    root.findViewById<View>(R.id.pad_surface)?.let {
+        styleTouchpad(it, root.findViewById(R.id.iv_pad_icon), theme, radiusDp = 28f)
     }
-    root.findViewById<ImageView>(R.id.iv_pad_icon)?.imageTintList =
-        ColorStateList.valueOf(theme.secondaryText)
     // Numpad dialer: type colors and ghost-key fills derived from the theme so the
     // chrome-less look holds on light themes too
     fun ghostKey() = GradientDrawable().apply {
@@ -197,4 +193,13 @@ fun showRightPillMode(root: View, channel: Boolean) {
         .setImageResource(if (channel) R.drawable.ic_channel_up else R.drawable.ic_brightness_up)
     root.findViewById<ImageButton>(R.id.btn_brightness_down)
         .setImageResource(if (channel) R.drawable.ic_channel_down else R.drawable.ic_brightness_down)
+}
+
+/** The touchpad's fill and icon, shared by the full remote's pad and the Touch layout's. */
+fun styleTouchpad(pad: View, icon: ImageView, theme: ThemeConfig, radiusDp: Float) {
+    pad.background = GradientDrawable().apply {
+        cornerRadius = radiusDp * pad.resources.displayMetrics.density
+        setColor(theme.dpadRingBg)
+    }
+    icon.imageTintList = ColorStateList.valueOf(theme.secondaryText)
 }

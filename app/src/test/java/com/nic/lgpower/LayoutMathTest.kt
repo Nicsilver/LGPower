@@ -131,31 +131,14 @@ class LayoutMathTest {
         assertEquals(150, fit(600))
     }
 
-    private fun touch(dx: Float = 0f, dy: Float = 0f, ms: Long, lifted: Boolean) =
-        touchGesture(dx, dy, ms, lifted, slop = 20f)
-
-    @Test fun aQuickTapIsOk() {
-        assertEquals(TouchGesture.Ok, touch(ms = 80, lifted = true))
-        assertEquals(TouchGesture.Ok, touch(dx = 12f, dy = -9f, ms = 299, lifted = true))
-        assertEquals(TouchGesture.Waiting, touch(ms = 299, lifted = false))
+    @Test fun touchSlidesUnderThePadAtBigDialsHeight() {
+        assertEquals(TouchSizes(slider = 163, keys = 112), touchSizes(412, 842))
+        assertEquals(bigDialSizes(390, 709).slider, touchSizes(390, 709).slider)
     }
 
-    @Test fun aLongerStillTouchSendsNothing() {
-        assertEquals(TouchGesture.Resting, touch(ms = 300, lifted = false))
-        assertEquals(TouchGesture.Resting, touch(ms = 300, lifted = true))
-        assertEquals(TouchGesture.Resting, touch(ms = 2_000, lifted = true))
-        assertEquals(TouchGesture.Resting, touch(dx = 12f, dy = -9f, ms = 800, lifted = true))
-    }
-
-    @Test fun aRestingFingerCanStillSwipe() {
-        assertEquals(TouchGesture.Swipe(Arrow.RIGHT), touch(dx = 90f, ms = 800, lifted = false))
-        assertEquals(TouchGesture.Swipe(Arrow.UP), touch(dy = -30f, ms = 5_000, lifted = true))
-    }
-
-    @Test fun aSwipeIsTheArrowItPointsAt() {
-        assertEquals(TouchGesture.Swipe(Arrow.RIGHT), touch(dx = 30f, dy = 10f, ms = 60, lifted = false))
-        assertEquals(TouchGesture.Swipe(Arrow.LEFT), touch(dx = -30f, ms = 60, lifted = true))
-        assertEquals(TouchGesture.Swipe(Arrow.UP), touch(dy = -40f, ms = 120, lifted = false))
-        assertEquals(TouchGesture.Swipe(Arrow.DOWN), touch(dx = 5f, dy = 25f, ms = 250, lifted = false))
+    @Test fun touchFitsInItsOwnMinimumHeight() {
+        val s = touchSizes(412, TOUCH_MIN_HEIGHT)
+        assertEquals(TouchSizes(slider = 56, keys = 80), s)
+        assertTrue(TOUCH_MIN_HEIGHT - 2 * 14 - s.slider - s.keys >= 220)
     }
 }

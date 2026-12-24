@@ -68,11 +68,12 @@ private object NoActions : RemoteActions {
         override fun dragEnd(level: Int) {}
         override fun swipeEnabled() = false
     }
-    override fun arrow(arrow: Arrow, onRepeat: () -> Unit) = object : HoldKey {
+    override fun arrow(arrow: Arrow) = object : HoldKey {
         override fun down() {}
         override fun up() {}
     }
     override fun ok() {}
+    override fun touchpad(pad: View) {}
     override fun press(key: String) {}
     override fun playPause() {}
     override fun power() {}

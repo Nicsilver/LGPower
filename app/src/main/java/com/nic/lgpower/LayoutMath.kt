@@ -1,7 +1,6 @@
 package com.nic.lgpower
 
 import kotlin.math.abs
-import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -165,24 +164,16 @@ fun typedAfter(shown: String, key: String) = (if (shown.length >= 4) "" else sho
 fun fittedPicture(room: Int, content: Int, now: Int, rows: Int, least: Int, most: Int): Int =
     ((room - (content - rows * now)) / rows).coerceIn(least, most)
 
-const val TAP_MS = 300L
+private const val TOUCH_PAD_MIN = 220
+private const val TOUCH_KEYS_MIN = 80
+private const val TOUCH_KEYS_MAX = 112
+const val TOUCH_MIN_HEIGHT = TOUCH_PAD_MIN + GAP + SLIDER_MIN + GAP + TOUCH_KEYS_MIN
 
-sealed class TouchGesture {
-    /** Too soon to tell. */
-    object Waiting : TouchGesture()
-    /** A finger left lying there: it can still swipe, but lifting it is no longer a tap. */
-    object Resting : TouchGesture()
-    object Ok : TouchGesture()
-    data class Swipe(val arrow: Arrow) : TouchGesture()
-}
+data class TouchSizes(val slider: Int, val keys: Int)
 
-/**
- * What a touch that has not yet been decided amounts to, [heldMs] after it came down and [dx], [dy]
- * from where it did. [TouchGesture.Ok] and [TouchGesture.Swipe] are final for that touch.
- */
-fun touchGesture(dx: Float, dy: Float, heldMs: Long, lifted: Boolean, slop: Float): TouchGesture = when {
-    hypot(dx, dy) > slop -> TouchGesture.Swipe(dialArrow(dx, dy))
-    heldMs >= TAP_MS -> TouchGesture.Resting
-    lifted -> TouchGesture.Ok
-    else -> TouchGesture.Waiting
+/** The slider is as tall as Big dial's on the same screen; the pad takes all the keys leave. */
+fun touchSizes(width: Int, height: Int): TouchSizes {
+    val slider = bigDialSizes(width, height).slider
+    val keys = (height - 2 * GAP - slider - TOUCH_PAD_MIN).coerceIn(TOUCH_KEYS_MIN, TOUCH_KEYS_MAX)
+    return TouchSizes(slider, keys)
 }

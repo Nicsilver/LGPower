@@ -1,5 +1,6 @@
 package com.nic.lgpower
 
+import android.annotation.SuppressLint
 import android.animation.ValueAnimator
 import android.app.ActivityManager
 import android.content.res.ColorStateList
@@ -340,15 +341,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Pad that stands in for the d-pad when the setting is on
-        val padGesture = TouchpadGesture(client, resources.displayMetrics.density, hapticMovePx)
-        findViewById<View>(R.id.pad_surface).setOnTouchListener { v, event ->
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                // The remote sits in a ScrollView that would otherwise take over a vertical drag
-                v.parent.requestDisallowInterceptTouchEvent(true)
-                client.warmPointerSession()
-            }
-            padGesture.onTouch(v, event)
-        }
+        wireTouchpad(findViewById(R.id.pad_surface))
 
         findViewById<View>(R.id.btn_touchpad_back).setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -542,15 +535,28 @@ class MainActivity : AppCompatActivity() {
         return hl
     }
 
+    /** A touchpad that stays on screen: the full remote's and the Touch layout's. */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun wireTouchpad(pad: View) {
+        val gesture = TouchpadGesture(client, resources.displayMetrics.density, hapticMovePx)
+        pad.setOnTouchListener { v, event ->
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                // The remote sits in a ScrollView that would otherwise take over a vertical drag
+                v.parent.requestDisallowInterceptTouchEvent(true)
+                client.warmPointerSession()
+            }
+            gesture.onTouch(v, event)
+        }
+    }
+
     /** The held-arrow behaviour: send on touch down, repeat after a pause, drop what is overtaken. */
-    private fun holdKey(onRepeat: () -> Unit = {}, block: () -> WebOsClient.Result): HoldKey {
+    private fun holdKey(block: () -> WebOsClient.Result): HoldKey {
         val repeatHandler = Handler(Looper.getMainLooper())
         val vibrator = getSystemService(Vibrator::class.java)
         var hold = 0L
         val repeatRunnable = object : Runnable {
             override fun run() {
                 vibrator?.vibrate(VibrationEffect.createOneShot(24, 48))
-                onRepeat()
                 // While the TV is slow to answer, ticks would otherwise stack up and replay
                 // for seconds after the finger lifts; a tick that has been overtaken or whose
                 // hold has ended is dropped when its turn comes
@@ -958,7 +964,7 @@ class MainActivity : AppCompatActivity() {
 
     private val layoutActions = object : RemoteActions {
         override val volume: LevelActions get() = volumeActions
-        override fun arrow(arrow: Arrow, onRepeat: () -> Unit) = holdKey(onRepeat) {
+        override fun arrow(arrow: Arrow) = holdKey {
             when (arrow) {
                 Arrow.UP -> client.pressUp()
                 Arrow.RIGHT -> client.pressRight()
@@ -967,6 +973,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         override fun ok() = sendKeyCommand { client.pressEnter() }
+        override fun touchpad(pad: View) = wireTouchpad(pad)
         override fun press(key: String) = sendKeyCommand { client.pressKey(key) }
         override fun playPause() = sendPlayKey(playToggle.press())
         override fun power() = togglePower(window.decorView)
