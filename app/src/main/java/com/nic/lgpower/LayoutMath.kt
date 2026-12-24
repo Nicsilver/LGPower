@@ -165,15 +165,18 @@ fun fittedPicture(room: Int, content: Int, now: Int, rows: Int, least: Int, most
     ((room - (content - rows * now)) / rows).coerceIn(least, most)
 
 private const val TOUCH_PAD_MIN = 220
-private const val TOUCH_KEYS_MIN = 80
-private const val TOUCH_KEYS_MAX = 112
+private const val TOUCH_SLIDER = 64
+private const val TOUCH_SLIDER_MAX = 72
+private const val TOUCH_KEYS_MIN = 88
+private const val TOUCH_KEYS_MAX = 96
 const val TOUCH_MIN_HEIGHT = TOUCH_PAD_MIN + GAP + SLIDER_MIN + GAP + TOUCH_KEYS_MIN
 
 data class TouchSizes(val slider: Int, val keys: Int)
 
-/** The slider is as tall as Big dial's on the same screen; the pad takes all the keys leave. */
-fun touchSizes(width: Int, height: Int): TouchSizes {
-    val slider = bigDialSizes(width, height).slider
-    val keys = (height - 2 * GAP - slider - TOUCH_PAD_MIN).coerceIn(TOUCH_KEYS_MIN, TOUCH_KEYS_MAX)
-    return TouchSizes(slider, keys)
+/** The slider stays slim and the keys stop growing early, so spare height goes to the pad. */
+fun touchSizes(height: Int): TouchSizes {
+    val keys = along(height, TOUCH_KEYS_MIN, TOUCH_KEYS_MAX, TOUCH_KEYS_MAX)
+    val slider = (TOUCH_SLIDER + (height - 842) / 8).coerceIn(TOUCH_SLIDER, TOUCH_SLIDER_MAX)
+    val spare = height - 2 * GAP - keys - TOUCH_PAD_MIN
+    return TouchSizes(min(slider, spare).coerceAtLeast(SLIDER_MIN), keys)
 }

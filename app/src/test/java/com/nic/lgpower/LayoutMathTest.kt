@@ -131,14 +131,16 @@ class LayoutMathTest {
         assertEquals(150, fit(600))
     }
 
-    @Test fun touchSlidesUnderThePadAtBigDialsHeight() {
-        assertEquals(TouchSizes(slider = 163, keys = 112), touchSizes(412, 842))
-        assertEquals(bigDialSizes(390, 709).slider, touchSizes(390, 709).slider)
+    @Test fun touchKeepsItsSliderSlimAndItsKeysFromGrowing() {
+        assertEquals(TouchSizes(slider = 64, keys = 88), touchSizes(709))
+        assertEquals(TouchSizes(slider = 64, keys = 96), touchSizes(757))
+        assertEquals(TouchSizes(slider = 64, keys = 96), touchSizes(842))
+        assertEquals(TouchSizes(slider = 72, keys = 96), touchSizes(1000))
     }
 
     @Test fun touchFitsInItsOwnMinimumHeight() {
-        val s = touchSizes(412, TOUCH_MIN_HEIGHT)
-        assertEquals(TouchSizes(slider = 56, keys = 80), s)
+        val s = touchSizes(TOUCH_MIN_HEIGHT)
+        assertEquals(TouchSizes(slider = 56, keys = 88), s)
         assertTrue(TOUCH_MIN_HEIGHT - 2 * 14 - s.slider - s.keys >= 220)
     }
 }

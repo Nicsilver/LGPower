@@ -4,23 +4,20 @@ import android.annotation.SuppressLint
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import kotlin.math.roundToInt
 
-/** A touchpad from edge to edge, the volume lying under it, then Back, Play/Pause and Home. */
+/** A touchpad tile, a slim volume slider lying under it, then Back, Play/Pause and Home. */
 @SuppressLint("ViewConstructor")
 class TouchBody(ui: LayoutUi) : LayoutBody(ui) {
-    private val volume = LevelSlider(ui, vertical = false, radiusDp = 999f, iconDp = 32)
+    private val volume = LevelSlider(ui, vertical = false, radiusDp = LayoutUi.TILE_RADIUS, iconDp = 32)
     private val keys = ui.row(14,
         ui.backKey(32) to 1f,
         ui.playPauseKey(36) to 1.5f,
         ui.key(R.drawable.ic_home, 32, "Home") { ui.actions.press("HOME") } to 1f)
 
     init {
+        setPadding(ui.dp(16), 0, ui.dp(16), 0)
         addView(TouchPadView(ui), LayoutParams(MATCH_PARENT, 0, 1f))
         listOf(volume, keys).forEach { view ->
-            addView(view, LayoutParams(MATCH_PARENT, 0).also {
-                it.leftMargin = ui.dp(16)
-                it.rightMargin = ui.dp(16)
-                it.topMargin = ui.dp(14)
-            })
+            addView(view, LayoutParams(MATCH_PARENT, 0).also { it.topMargin = ui.dp(14) })
         }
     }
 
@@ -30,7 +27,7 @@ class TouchBody(ui: LayoutUi) : LayoutBody(ui) {
 
     override fun arrange(widthPx: Int, heightPx: Int) {
         val d = resources.displayMetrics.density
-        val s = touchSizes((widthPx / d).roundToInt(), (heightPx / d).roundToInt())
+        val s = touchSizes((heightPx / d).roundToInt())
         volume.layoutParams.height = ui.dp(s.slider)
         keys.layoutParams.height = ui.dp(s.keys)
     }
