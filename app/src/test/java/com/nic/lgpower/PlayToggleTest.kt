@@ -83,4 +83,36 @@ class PlayToggleTest {
         toggle.report(report())
         assertEquals("PLAY", toggle.press())
     }
+
+    @Test fun aKeyThatNeverReachedTheTvDoesNotFlipTheState() {
+        val toggle = PlayToggle()
+        toggle.report(report("youtube" to "playing"))
+        // The second waits behind the first and is skipped with it
+        val keys = List(2) { toggle.press() }
+        keys.forEach { toggle.settled(it, delivered = false) }
+        assertEquals("PAUSE", toggle.press())
+    }
+
+    @Test fun aFailedKeyFallsBackToTheLastDeliveredOne() {
+        val toggle = PlayToggle()
+        toggle.report(report("youtube" to "playing"))
+        val (first, second) = List(2) { toggle.press() }
+        toggle.settled(first, delivered = true)
+        toggle.settled(second, delivered = false)
+        assertEquals("PLAY", toggle.press())
+    }
+
+    @Test fun aDeliveredKeyLeavesLaterPressesAlone() {
+        val toggle = PlayToggle()
+        val (first, _) = List(2) { toggle.press() }
+        toggle.settled(first, delivered = true)
+        assertEquals("PAUSE", toggle.press())
+    }
+
+    @Test fun aSecondPlayerInTheSameAppIsNotAnotherApp() {
+        val toggle = PlayToggle()
+        toggle.report(report("youtube" to "paused"))
+        toggle.report(report("youtube" to "loaded", "youtube" to "loaded"))
+        assertEquals("PLAY", toggle.press())
+    }
 }

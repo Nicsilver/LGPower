@@ -63,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     private val statusHandler = Handler(Looper.getMainLooper())
     private var stopWatching: (() -> Unit)? = null
     private var stopMediaWatch: (() -> Unit)? = null
+    private var mediaWatchGen = 0
     private var playToggle = PlayToggle()
     private var playToggleIp: String? = null
     // A recreated activity never dismisses the old keyboard sheet, so its watcher is stopped here too
@@ -158,8 +159,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<View>(R.id.btn_play_pause).setOnClickListener {
-            val key = playToggle.press()
-            sendKeyCommand { client.pressKey(key) }
+            sendPlayKey(playToggle.press())
         }
 
         // Screen Off — WiFi
@@ -340,8 +340,10 @@ class MainActivity : AppCompatActivity() {
                R.id.btn_media_rew to "REWIND", R.id.btn_media_play to "PLAY",
                R.id.btn_media_pause to "PAUSE", R.id.btn_media_ff to "FASTFORWARD")
             .forEach { (id, key) -> findViewById<View>(id).setOnClickListener {
-                if (key == "PLAY" || key == "PAUSE") playToggle.sent(key)
-                sendKeyCommand { client.pressKey(key) }
+                if (key == "PLAY" || key == "PAUSE") {
+                    playToggle.sent(key)
+                    sendPlayKey(key)
+                } else sendKeyCommand { client.pressKey(key) }
             } }
 
         // Numpad mode — full-screen swap with the normal remote
@@ -872,14 +874,17 @@ class MainActivity : AppCompatActivity() {
             playToggle = PlayToggle()
             playToggleIp = client.tvIp
         }
+        val watch = ++mediaWatchGen
         stopMediaWatch = client.watchForegroundMedia { payload ->
-            runOnUiThread { if (stopMediaWatch != null) playToggle.report(payload) }
+            // An answer still queued from the watch before a restart may be another TV's
+            runOnUiThread { if (watch == mediaWatchGen) playToggle.report(payload) }
         }
     }
 
     private fun stopPlayStateWatch() {
         stopMediaWatch?.invoke()
         stopMediaWatch = null
+        ++mediaWatchGen
         // Whatever it last said can be out of date by the time the screen is back
         playToggle.report(null)
     }
@@ -1794,18 +1799,26 @@ class MainActivity : AppCompatActivity() {
 
     private fun sendCommand(block: () -> WebOsClient.Result) = runCommand(block) { Thread(it).start() }
 
-    private fun sendKeyCommand(block: () -> WebOsClient.Result) {
+    private fun sendPlayKey(key: String) {
+        val toggle = playToggle
+        sendKeyCommand({ toggle.settled(key, it is WebOsClient.Result.Success) }) { client.pressKey(key) }
+    }
+
+    private fun sendKeyCommand(block: () -> WebOsClient.Result) = sendKeyCommand({}, block)
+
+    private fun sendKeyCommand(onDone: (WebOsClient.Result?) -> Unit, block: () -> WebOsClient.Result) {
         keyBacklog.incrementAndGet()
         val queuedAt = keyGate.now()
-        runCommand({ try { runKey(queuedAt, block) } finally { keyBacklog.decrementAndGet() } }) { keyExecutor.execute(it) }
+        runCommand({ try { runKey(queuedAt, block) } finally { keyBacklog.decrementAndGet() } }, onDone) { keyExecutor.execute(it) }
     }
 
     // A null result is a press skipped behind a failed one, which already toasted
-    private fun runCommand(block: () -> WebOsClient.Result?, launch: (Runnable) -> Unit) {
+    private fun runCommand(block: () -> WebOsClient.Result?, onDone: (WebOsClient.Result?) -> Unit = {}, launch: (Runnable) -> Unit) {
         window.decorView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         launch(Runnable {
             val result = block()
             runOnUiThread {
+                onDone(result)
                 when (result) {
                     is WebOsClient.Result.NeedsPairing ->
                         Toast.makeText(this, "Accept pairing on your TV, then try again", Toast.LENGTH_LONG).show()
