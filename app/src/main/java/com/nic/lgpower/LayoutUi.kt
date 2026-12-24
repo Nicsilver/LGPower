@@ -69,7 +69,7 @@ class DpadHighlightView(context: Context, color: Int) : View(context) {
 fun highlightColor(theme: ThemeConfig): Int = if (theme.id != "light") 0x33FFFFFF else 0x20000000
 
 /** The pieces every layout is built from, in the active theme. */
-class LayoutUi(val context: Context, val theme: ThemeConfig, val actions: RemoteActions) {
+class LayoutUi(val context: Context, val theme: ThemeConfig, val actions: RemoteActions, val live: Boolean = true) {
     private val density = context.resources.displayMetrics.density
 
     fun px(dp: Float): Float = dp * density

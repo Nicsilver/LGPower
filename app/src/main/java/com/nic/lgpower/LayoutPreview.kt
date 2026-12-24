@@ -94,7 +94,7 @@ fun Activity.layoutPicture(
     theme: ThemeConfig,
     shortcuts: List<Shortcut>
 ): View {
-    val ui = LayoutUi(this, theme, NoActions)
+    val ui = LayoutUi(this, theme, NoActions, live = false)
     val remote = LayoutScreen(ui, layout, leftHanded, shortcuts)
     remote.title.text = tvName
     remote.render(RemoteState(volume = 18, now = NowLine(shortcuts.firstOrNull()?.title ?: "YouTube", "Playing")))

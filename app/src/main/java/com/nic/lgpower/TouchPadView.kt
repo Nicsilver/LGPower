@@ -3,6 +3,7 @@ package com.nic.lgpower
 import android.annotation.SuppressLint
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.util.TypedValue
 import android.view.MotionEvent
@@ -119,6 +120,15 @@ class TouchPadView(private val ui: LayoutUi) : View(ui.context) {
         removeCallbacks(clearShown)
         shown = what
         invalidate()
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        // Android honours at most 200 dp of exclusion height per edge, so it goes where a thumb swipes most
+        val tall = min(ui.dp(200), height)
+        val from = (height * 3 / 4 - tall / 2).coerceIn(0, height - tall)
+        ViewCompat.setSystemGestureExclusionRects(this,
+            if (ui.live) listOf(Rect(0, from, width, from + tall)) else emptyList())
     }
 
     override fun onDetachedFromWindow() {
