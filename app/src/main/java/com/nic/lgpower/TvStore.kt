@@ -143,7 +143,7 @@ object TvStore {
         val rest = read(prefs).filter { it.id != id }
         write(prefs, rest)
         prefs.edit().remove("${SHORTCUTS}_$id").apply()
-        PictureModes.PER_TV_KEYS.forEach { prefs.edit().remove("${it}_$id").apply() }
+        (PictureModes.PER_TV_KEYS + LayoutStore.PER_TV_KEYS).forEach { prefs.edit().remove("${it}_$id").apply() }
         if (prefs.getString(ACTIVE, null) == id) {
             val next = rest.firstOrNull()
             if (next != null) switchTo(prefs, next.id)
