@@ -44,6 +44,7 @@ TV_PORT = 3001  # WebOsClient.kt:896 `const val TV_PORT = 3001`
 GET_VOLUME_URI = "ssap://audio/getVolume"
 GET_POWER_STATE_URI = "ssap://com.webos.service.tvpower/power/getPowerState"
 MEDIA_URI = "ssap://com.webos.media/getForegroundAppInfo"
+APP_URI = "ssap://com.webos.applicationManager/getForegroundAppInfo"
 
 
 # ── logging ──────────────────────────────────────────────────────────────────
@@ -581,7 +582,7 @@ def h_launch(payload, ws):
             raise SsapDenied("404 application not found")
         if STATE.factory == "ignore":
             return {"id": app_id}
-    STATE.foreground = app_id
+    set_foreground(app_id)
     return {"id": app_id}
 
 
@@ -652,7 +653,7 @@ def h_insert_text(payload, ws):
 def h_launcher_open(payload, ws):
     # WebOsClient.kt openInBrowser: {"target": url}
     log(f"OPEN target={payload.get('target')!r}")
-    STATE.foreground = "com.webos.app.browser"
+    set_foreground("com.webos.app.browser")
     return {"id": "com.webos.app.browser"}
 
 
@@ -706,6 +707,27 @@ def set_play_state(spec: str):
         STATE.media_app = app.strip()
     log(f"[media] playState={STATE.play_state} app={STATE.media_app}")
     asyncio.create_task(push_subscribers(MEDIA_URI))
+
+
+def set_foreground(app_id: str):
+    """The app in front, pushed to subscribers."""
+    STATE.foreground = app_id
+    asyncio.create_task(push_subscribers(APP_URI))
+
+
+async def _app_file_loop(path: str):
+    while True:
+        await asyncio.sleep(0.1)
+        if not os.path.exists(path):
+            continue
+        try:
+            app_id = open(path).read().strip()
+            os.remove(path)
+        except OSError:
+            continue
+        if app_id:
+            log(f"[app] foreground={app_id}")
+            set_foreground(app_id)
 
 
 async def _media_file_loop(path: str):
@@ -807,7 +829,7 @@ HANDLERS = {
     MEDIA_URI: h_get_media_foreground_app_info,
     "ssap://system/getSystemInfo": h_get_system_info,
     "ssap://com.webos.service.update/getCurrentSWInformation": h_get_sw_information,
-    "ssap://com.webos.applicationManager/getForegroundAppInfo": h_get_foreground_app_info,
+    APP_URI: h_get_foreground_app_info,
     "ssap://com.webos.applicationManager/listLaunchPoints": h_list_launch_points,
     "ssap://com.webos.service.networkinput/getPointerInputSocket": h_get_pointer_input_socket,
     "ssap://system.notifications/createAlert": h_create_alert,
@@ -1134,6 +1156,8 @@ def main():
     parser.add_argument("--play-state", default="none",
                         help="playState getForegroundAppInfo reports: playing, paused, unloaded, ... or none (empty list)")
     parser.add_argument("--media-deny", action="store_true", help="answer the media getForegroundAppInfo with a 401 error")
+    parser.add_argument("--app-file", default="", metavar="PATH",
+                        help="write an app id to this file and it becomes the app in front")
     parser.add_argument("--media-file", default="", metavar="PATH",
                         help="when this file appears, its '<state|none> [appId]' replaces the play state and is pushed; "
                              "the file is then removed")
@@ -1186,6 +1210,8 @@ def main():
                 asyncio.create_task(_stale_file_loop(args.stale_file))
             if args.media_file:
                 asyncio.create_task(_media_file_loop(args.media_file))
+            if args.app_file:
+                asyncio.create_task(_app_file_loop(args.app_file))
             if args.drop_cmd_every > 0:
                 asyncio.create_task(_drop_cmd_loop(args.drop_cmd_every))
             if args.kbd_focus == "cycle":

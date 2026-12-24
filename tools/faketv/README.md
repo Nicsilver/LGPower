@@ -64,6 +64,8 @@ The `com.webos.media/getForegroundAppInfo` subscription, which the Play/Pause bu
 an empty list unless `--play-state playing|paused|unloaded|starting|loaded` is given. `--media-deny`
 rejects it with a 401 error. `--media-file <path>` changes it while running: write `<state|none> [appId]`
 to that file and the new report is pushed. PLAY and PAUSE pointer keys are logged but do not change it.
+`--app-file <path>` does the same for which app is in front (`com.webos.applicationManager/getForegroundAppInfo`):
+write an app id to the file. A `launch` pushes it too.
 
 ### Keyboard flags
 
