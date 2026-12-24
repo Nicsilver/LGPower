@@ -19,6 +19,7 @@ class LayoutActivity : AppCompatActivity() {
     private val prefs by lazy { getSharedPreferences("webos", MODE_PRIVATE) }
     private val theme by lazy { ThemeManager.getActiveTheme(this) }
     private lateinit var tv: TvStore.Tv
+    private val pictures = ArrayList<View>()
     private val cards = HashMap<RemoteLayout, View>()
     private lateinit var content: LinearLayout
     private val shortcuts by lazy { WebOsClient(this).layoutShortcuts(tv.id) }
@@ -31,9 +32,14 @@ class LayoutActivity : AppCompatActivity() {
         tv = found
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), 0, dp(16), dp(40))
         }
-        val scroll = NestedScrollView(this).apply {
+        val scroll = object : NestedScrollView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                fitPictures(MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight,
+                    MeasureSpec.getSize(heightMeasureSpec) - paddingTop - paddingBottom)
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply {
             setBackgroundColor(theme.windowBg)
             addView(content)
         }
@@ -52,10 +58,22 @@ class LayoutActivity : AppCompatActivity() {
         if (medium) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
 
+    // The thumb choice under the pictures would otherwise be off the screen on a shorter phone
+    private fun fitPictures(width: Int, room: Int) {
+        if (!LayoutStore.chosen(prefs, tv.id).hasThumbSide) return
+        content.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        val now = pictures.first().layoutParams.height
+        val height = fittedPicture(room, content.measuredHeight, now, rows = 2, least = dp(150), most = dp(196))
+        if (height != now) pictures.forEach { it.layoutParams.height = height; it.requestLayout() }
+    }
+
     private fun build() {
         content.removeAllViews()
         cards.clear()
+        pictures.clear()
         val chosen = LayoutStore.chosen(prefs, tv.id)
+        content.setPadding(dp(16), 0, dp(16), dp(if (chosen.hasThumbSide) 16 else 40))
         val left = LayoutStore.leftHanded(prefs, tv.id)
 
         content.addView(text("${tv.name} layout", 30f, theme.primaryText).apply { typeface = Typeface.DEFAULT_BOLD },
@@ -81,7 +99,7 @@ class LayoutActivity : AppCompatActivity() {
                 val layout = three.getOrNull(i)
                 val cell = if (layout == null) View(this) else card(layout, horizontal = false).apply {
                     setPadding(dp(4), dp(4), dp(4), dp(9))
-                    addView(layoutPicture(layout, left, tv.name, theme, shortcuts), LinearLayout.LayoutParams(-1, dp(pictureHeight)))
+                    addView(layoutPicture(layout, left, tv.name, theme, shortcuts).also { pictures += it }, LinearLayout.LayoutParams(-1, dp(pictureHeight)))
                     addView(text(layout.label, 16f, theme.primaryText, medium = true).apply { gravity = Gravity.CENTER },
                         LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(8) })
                 }

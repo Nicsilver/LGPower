@@ -161,6 +161,10 @@ fun liveDial(width: Int, height: Int): Int =
 /** A number typed after [shown], as the channel display echoes it: four digits at most. */
 fun typedAfter(shown: String, key: String) = (if (shown.length >= 4) "" else shown) + key
 
+/** The height each of [rows] rows of pictures can have so that [content], drawn with them [now] high, fits [room]. */
+fun fittedPicture(room: Int, content: Int, now: Int, rows: Int, least: Int, most: Int): Int =
+    ((room - (content - rows * now)) / rows).coerceIn(least, most)
+
 const val TAP_MS = 300L
 
 sealed class TouchGesture {

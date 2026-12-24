@@ -123,6 +123,14 @@ class LayoutMathTest {
         assertEquals("5", typedAfter("1234", "5"))
     }
 
+    @Test fun picturesShrinkOnlyAsFarAsThePageNeeds() {
+        fun fit(room: Int) = fittedPicture(room, content = 818, now = 196, rows = 2, least = 150, most = 196)
+        assertEquals(196, fit(900))
+        assertEquals(196, fit(818))
+        assertEquals(187, fit(800))
+        assertEquals(150, fit(600))
+    }
+
     private fun touch(dx: Float = 0f, dy: Float = 0f, ms: Long, lifted: Boolean) =
         touchGesture(dx, dy, ms, lifted, slop = 20f)
 
