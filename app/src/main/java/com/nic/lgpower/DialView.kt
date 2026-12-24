@@ -38,6 +38,7 @@ class DialView(
         ui.tap(this, null, 0.82f) { ui.actions.ok() }
     }
     private var held: Arrow? = null
+    private var finger = -1
 
     init {
         background = ui.oval(ui.theme.dpadRingBg)
@@ -93,18 +94,23 @@ class DialView(
                 if (!onRing(event)) return false
                 val a = dialArrow(event.x - width / 2f, event.y - height / 2f)
                 held = a
+                finger = event.getPointerId(0)
                 highlight.sector = a.ordinal; highlight.invalidate()
                 arrows[a.ordinal].animatePress(true)
                 holds[a.ordinal].down()
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val a = held ?: return true
-                held = null
-                highlight.sector = -1; highlight.invalidate()
-                arrows[a.ordinal].animatePress(false)
-                holds[a.ordinal].up()
-            }
+            // Another finger lying on the ring must not keep the arrow repeating
+            MotionEvent.ACTION_POINTER_UP -> if (event.getPointerId(event.actionIndex) == finger) release()
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> release()
         }
         return true
+    }
+
+    private fun release() {
+        val a = held ?: return
+        held = null
+        highlight.sector = -1; highlight.invalidate()
+        arrows[a.ordinal].animatePress(false)
+        holds[a.ordinal].up()
     }
 }
