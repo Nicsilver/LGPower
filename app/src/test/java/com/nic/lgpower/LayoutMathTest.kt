@@ -136,8 +136,12 @@ class LayoutMathTest {
         assertEquals(TouchGesture.Resting, touch(ms = 300, lifted = false))
         assertEquals(TouchGesture.Resting, touch(ms = 300, lifted = true))
         assertEquals(TouchGesture.Resting, touch(ms = 2_000, lifted = true))
-        // A thumb that rolls off after lying there is still not a swipe
-        assertEquals(TouchGesture.Resting, touch(dx = 90f, ms = 800, lifted = false))
+        assertEquals(TouchGesture.Resting, touch(dx = 12f, dy = -9f, ms = 800, lifted = true))
+    }
+
+    @Test fun aRestingFingerCanStillSwipe() {
+        assertEquals(TouchGesture.Swipe(Arrow.RIGHT), touch(dx = 90f, ms = 800, lifted = false))
+        assertEquals(TouchGesture.Swipe(Arrow.UP), touch(dy = -30f, ms = 5_000, lifted = true))
     }
 
     @Test fun aSwipeIsTheArrowItPointsAt() {

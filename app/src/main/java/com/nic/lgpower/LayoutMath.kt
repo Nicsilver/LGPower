@@ -166,7 +166,7 @@ const val TAP_MS = 300L
 sealed class TouchGesture {
     /** Too soon to tell. */
     object Waiting : TouchGesture()
-    /** A finger left lying there: it sends nothing, whatever it does next. */
+    /** A finger left lying there: it can still swipe, but lifting it is no longer a tap. */
     object Resting : TouchGesture()
     object Ok : TouchGesture()
     data class Swipe(val arrow: Arrow) : TouchGesture()
@@ -174,11 +174,11 @@ sealed class TouchGesture {
 
 /**
  * What a touch that has not yet been decided amounts to, [heldMs] after it came down and [dx], [dy]
- * from where it did. Anything but [TouchGesture.Waiting] is final for that touch.
+ * from where it did. [TouchGesture.Ok] and [TouchGesture.Swipe] are final for that touch.
  */
 fun touchGesture(dx: Float, dy: Float, heldMs: Long, lifted: Boolean, slop: Float): TouchGesture = when {
-    heldMs >= TAP_MS -> TouchGesture.Resting
     hypot(dx, dy) > slop -> TouchGesture.Swipe(dialArrow(dx, dy))
+    heldMs >= TAP_MS -> TouchGesture.Resting
     lifted -> TouchGesture.Ok
     else -> TouchGesture.Waiting
 }

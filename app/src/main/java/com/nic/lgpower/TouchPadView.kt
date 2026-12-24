@@ -13,7 +13,7 @@ import kotlin.math.min
 
 /**
  * The whole surface is one control: a quick tap anywhere is OK, a swipe is an arrow that repeats
- * while the finger stays down, and a finger left lying on it sends nothing.
+ * while the finger stays down, and a finger left lying on it sends nothing until it swipes.
  */
 @SuppressLint("ViewConstructor")
 class TouchPadView(private val ui: LayoutUi) : View(ui.context) {
@@ -68,11 +68,7 @@ class TouchPadView(private val ui: LayoutUi) : View(ui.context) {
             MotionEvent.ACTION_MOVE -> {
                 val i = event.findPointerIndex(finger)
                 if (i < 0) return true
-                if (gesture == TouchGesture.Resting) {
-                    shownX = event.getX(i)
-                    shownY = event.getY(i)
-                    invalidate()
-                } else read(event, i, lifted = false)
+                read(event, i, lifted = false)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 if (event.getPointerId(event.actionIndex) != finger) return true
@@ -88,16 +84,19 @@ class TouchPadView(private val ui: LayoutUi) : View(ui.context) {
     }
 
     private fun read(event: MotionEvent, i: Int, lifted: Boolean) {
-        if (gesture != TouchGesture.Waiting) return
+        if (decided()) return
         val x = event.getX(i)
         val y = event.getY(i)
         shownX = x
         shownY = y
+        if (gesture == TouchGesture.Resting) invalidate()
         decide(touchGesture(x - startX, y - startY, event.eventTime - downAt, lifted, slop))
     }
 
+    private fun decided() = gesture == TouchGesture.Ok || gesture is TouchGesture.Swipe
+
     private fun decide(now: TouchGesture) {
-        if (now == TouchGesture.Waiting || gesture != TouchGesture.Waiting || finger < 0) return
+        if (now == gesture || decided() || finger < 0) return
         gesture = now
         removeCallbacks(rest)
         when (now) {
