@@ -1422,6 +1422,9 @@ class MainActivity : AppCompatActivity() {
             val found = TvDiscovery.discover(this)
             runOnUiThread {
                 discovering = false
+                // Left meanwhile, or given an address some other way: onResume starts whatever is needed
+                if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) || client.tvIp.isNotBlank())
+                    return@runOnUiThread
                 if (found.isNotEmpty()) {
                     client.saveTvIp(found[0])
                     startWatching()
