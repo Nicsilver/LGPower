@@ -6,6 +6,7 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Bundle
+import androidx.core.view.doOnLayout
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
@@ -24,6 +25,7 @@ class SettingsActivity : AppCompatActivity() {
     companion object {
         const val PREF_HAS_TIPPED = "has_tipped"
         const val EXTRA_FAKE_TIP = "fake_tip"
+        const val EXTRA_SHOW_SHORTCUTS = "show_shortcuts"
     }
 
     private val prefs  by lazy { getSharedPreferences("webos", MODE_PRIVATE) }
@@ -179,6 +181,11 @@ class SettingsActivity : AppCompatActivity() {
             setOnClickListener {
                 startActivity(android.content.Intent(this@SettingsActivity, ServiceRemoteActivity::class.java))
             }
+        }
+
+        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_SHOW_SHORTCUTS, false)) {
+            val root = findViewById<androidx.core.widget.NestedScrollView>(R.id.settings_root)
+            root.doOnLayout { root.scrollTo(0, findViewById<View>(R.id.tv_section_shortcuts).top - (12 * resources.displayMetrics.density).toInt()) }
         }
 
         findViewById<View>(R.id.row_experimental).setOnClickListener {

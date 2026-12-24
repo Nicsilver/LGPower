@@ -82,7 +82,7 @@ private object NoActions : RemoteActions {
     override fun launchApp(appId: String) {}
     override fun openInputs() {}
     override fun openKeyboard() {}
-    override fun openSettings() {}
+    override fun openShortcutSettings() {}
 }
 
 private fun dot(context: Context) = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFF4CAF50.toInt()) }

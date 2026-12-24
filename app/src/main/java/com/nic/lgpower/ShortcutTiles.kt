@@ -85,7 +85,7 @@ class ShortcutTiles(private val ui: LayoutUi, shortcuts: List<Shortcut>, most: I
         textSize = 17f
         setTextColor(ui.theme.secondaryText)
         background = ui.rounded(ui.theme.circleBtnBg, RADIUS)
-        ui.tap(this, RADIUS, LayoutUi.TILE_SCALE) { ui.actions.openSettings() }
+        ui.tap(this, RADIUS, LayoutUi.TILE_SCALE) { ui.actions.openShortcutSettings() }
     }
 
     private companion object {

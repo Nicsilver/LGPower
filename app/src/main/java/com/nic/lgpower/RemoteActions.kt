@@ -32,5 +32,5 @@ interface RemoteActions {
     fun launchApp(appId: String)
     fun openInputs()
     fun openKeyboard()
-    fun openSettings()
+    fun openShortcutSettings()
 }

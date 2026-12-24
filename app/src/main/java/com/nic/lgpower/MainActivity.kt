@@ -973,10 +973,12 @@ class MainActivity : AppCompatActivity() {
         override fun powerIr() = sendIrPower(window.decorView)
         override fun toggleMute() = this@MainActivity.toggleMute()
         override fun channel(up: Boolean) = sendKeyCommand { if (up) client.channelUp() else client.channelDown() }
-        override fun launchApp(appId: String) = this@MainActivity.launchShortcut(appId)
-        override fun openInputs() = this@MainActivity.openInputs()
-        override fun openKeyboard() = showTextInputDialog()
-        override fun openSettings() = startActivity(android.content.Intent(this@MainActivity, SettingsActivity::class.java))
+        override fun launchApp(appId: String) { tick(); launchShortcut(appId) }
+        override fun openInputs() { tick(); this@MainActivity.openInputs() }
+        override fun openKeyboard() { tick(); showTextInputDialog() }
+        override fun openShortcutSettings() = startActivity(android.content.Intent(this@MainActivity, SettingsActivity::class.java)
+            .putExtra(SettingsActivity.EXTRA_SHOW_SHORTCUTS, true))
+        private fun tick() { window.decorView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
     }
 
     private fun togglePower(view: View) {
