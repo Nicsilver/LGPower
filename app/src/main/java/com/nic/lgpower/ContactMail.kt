@@ -10,7 +10,7 @@ import android.os.Build
 import android.widget.Toast
 
 object ContactMail {
-    const val ADDRESS = "nic.silver@hotmail.dk"
+    const val ADDRESS = "tinyremote@gniststudio.com"
 
     fun subject(context: Context): String =
         "${context.getString(R.string.app_name)} feedback (${BuildConfig.VERSION_NAME})"
