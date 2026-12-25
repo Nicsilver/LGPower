@@ -66,6 +66,16 @@ object LayoutStore {
         return if (fullForNow != null) RemoteLayout.FULL else active(prefs)
     }
 
+    /** The TV sheet's row for changing between the full remote and the TV's layout, null when it has none. */
+    fun viewSwitchLabel(prefs: SharedPreferences): String? {
+        val layout = active(prefs)
+        return when {
+            layout == RemoteLayout.FULL -> null
+            fullForNow == TvStore.activeId(prefs) -> "Back to ${layout.label}"
+            else -> "Show full remote"
+        }
+    }
+
     /** What the Experimental page says once the switch is off and a TV had picked a layout. */
     fun switchedOffNote(prefs: SharedPreferences): String? {
         if (featureOn(prefs)) return null

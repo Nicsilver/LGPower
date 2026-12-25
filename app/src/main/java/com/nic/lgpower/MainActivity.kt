@@ -893,9 +893,7 @@ class MainActivity : AppCompatActivity() {
             val tvs = TvStore.list(appPrefs)
             val activeId = TvStore.activeId(appPrefs)
             val items = tvs.map { Triple(it.id, it.name, it.id == activeId) } + Triple("__add", "Add another TV…", false)
-            val layout = LayoutStore.active(appPrefs)
-            val view = if (layout == RemoteLayout.FULL) null else
-                "__view" to if (LayoutStore.fullForNow == activeId) "Back to ${layout.label}" else "Show full remote"
+            val view = LayoutStore.viewSwitchLabel(appPrefs)?.let { "__view" to it }
             showPickerSheet("TVs", items, onLongPress = { id -> if (id != "__add") showTvActions(id) }, footer = view) { id ->
                 when {
                     id == "__add" -> startActivity(android.content.Intent(this, SetupActivity::class.java)

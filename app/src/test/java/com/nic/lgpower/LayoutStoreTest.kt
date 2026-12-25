@@ -28,6 +28,49 @@ class LayoutStoreTest {
         assertEquals(RemoteLayout.SLABS, LayoutStore.chosen(prefs, tv.id))
     }
 
+    @Test fun switchedOffNoTvShowsOrOffersAnyLayout() {
+        val tvs = listOf(tv("Living room", "10.0.0.1"), tv("Bedroom", "10.0.0.2"))
+        RemoteLayout.values().forEach { layout ->
+            LayoutStore.setFeatureOn(prefs, true)
+            tvs.forEach { LayoutStore.choose(prefs, it.id, layout); LayoutStore.setLeftHanded(prefs, it.id, true) }
+            LayoutStore.setFeatureOn(prefs, false)
+            tvs.forEach {
+                TvStore.switchTo(prefs, it.id)
+                for (forNow in listOf(null, it.id)) {
+                    LayoutStore.fullForNow = forNow
+                    assertEquals(RemoteLayout.FULL, LayoutStore.active(prefs))
+                    assertEquals(RemoteLayout.FULL, LayoutStore.shown(prefs))
+                    assertNull(LayoutStore.viewSwitchLabel(prefs))
+                }
+            }
+        }
+    }
+
+    @Test fun aFeatureNeverTurnedOnWritesNothing() {
+        val tv = tv("Living room", "10.0.0.1")
+        val before = HashMap(prefs.map)
+        assertFalse(LayoutStore.featureOn(prefs))
+        assertEquals(RemoteLayout.FULL, LayoutStore.shown(prefs))
+        assertFalse(LayoutStore.leftHanded(prefs, tv.id))
+        assertNull(LayoutStore.viewSwitchLabel(prefs))
+        assertNull(LayoutStore.switchedOffNote(prefs))
+        assertEquals(before, prefs.map)
+    }
+
+    @Test fun turningTheFeatureOffForgetsTheFullRemoteForNow() {
+        val tv = tv("Living room", "10.0.0.1")
+        LayoutStore.setFeatureOn(prefs, true)
+        assertNull(LayoutStore.viewSwitchLabel(prefs))
+        LayoutStore.choose(prefs, tv.id, RemoteLayout.SLABS)
+        assertEquals("Show full remote", LayoutStore.viewSwitchLabel(prefs))
+        LayoutStore.fullForNow = tv.id
+        assertEquals("Back to Slabs", LayoutStore.viewSwitchLabel(prefs))
+        LayoutStore.setFeatureOn(prefs, false)
+        assertNull(LayoutStore.fullForNow)
+        LayoutStore.setFeatureOn(prefs, true)
+        assertEquals(RemoteLayout.SLABS, LayoutStore.shown(prefs))
+    }
+
     @Test fun anInstallFromBeforeLayoutsStartsOnTheFullRemote() {
         prefs.edit().putString("tv_ip", "10.0.0.1").putString("client_key", "k").apply()
         LayoutStore.setFeatureOn(prefs, true)
