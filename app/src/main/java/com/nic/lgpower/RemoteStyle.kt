@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -89,7 +90,9 @@ fun styleMediaButton(root: View, theme: ThemeConfig, open: Boolean) {
 fun styleRemoteTitle(title: TextView, theme: ThemeConfig) {
     val d = title.resources.displayMetrics.density
     fun dp(v: Int) = (v * d).roundToInt()
-    title.textSize = 20f
+    // Whole pixels, as a size set in XML is; a fraction changes the letter spacing
+    val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 20f, title.resources.displayMetrics)
+    title.setTextSize(TypedValue.COMPLEX_UNIT_PX, px.roundToInt().toFloat())
     title.typeface = android.graphics.Typeface.DEFAULT_BOLD
     title.setTextColor(theme.primaryText)
     title.gravity = Gravity.CENTER
