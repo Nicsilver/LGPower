@@ -10,6 +10,10 @@ fun frameErrorText(frame: JSONObject): String? =
     frame.optJSONObject("payload")?.optString("errorText")?.takeIf { it.isNotEmpty() }
         ?: frame.optString("error").takeIf { it.isNotEmpty() }
 
+// What a TV answers for a call its firmware does not have, such as the power service on webOS 1.x
+fun isMissingService(message: String) =
+    message.trimStart().startsWith("404 no such service or method", ignoreCase = true)
+
 fun isPermissionError(message: String) =
     message.trimStart().startsWith("401") || message.contains("insufficient permission", ignoreCase = true)
 

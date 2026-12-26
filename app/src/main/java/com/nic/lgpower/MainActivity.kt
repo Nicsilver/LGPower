@@ -87,7 +87,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var currentBrightness: Int? = null
     @Volatile private var currentVolume: Int? = null
     @Volatile private var currentMuted: Boolean = false
-    @Volatile private var currentScreenOff: Boolean = false
+    private val screenOffButton = ScreenOffLatch(::paintScreenOffButton)
     private var lastTouchX = 0f
     private var lastTouchY = 0f
     private var hasMoved = false
@@ -165,9 +165,8 @@ class MainActivity : AppCompatActivity() {
 
         // Screen Off — WiFi
         findViewById<View>(R.id.btn_screen_off).setOnClickListener {
-            if (currentScreenOff) return@setOnClickListener
-            setScreenOffButton(true)
-            sendCommand { client.turnOffScreen() }
+            if (!screenOffButton.tap()) return@setOnClickListener
+            runCommand({ client.turnOffScreen() }, screenOffButton::settled) { Thread(it).start() }
         }
 
         // D-pad
@@ -774,7 +773,7 @@ class MainActivity : AppCompatActivity() {
             is WebOsClient.Presence.Reported -> {
                 setStatus(if (p.isOn) TvStatus.CONNECTED else TvStatus.DISCONNECTED)
                 if (p.isOn) client.warmPointerSession()
-                setScreenOffButton(p.isOn && p.screenOff)
+                screenOffButton.set(p.isOn && p.screenOff)
             }
         }
         if (tvConnected && !wasOn) {
@@ -1405,8 +1404,7 @@ class MainActivity : AppCompatActivity() {
         bar.requestLayout()
     }
 
-    private fun setScreenOffButton(isOff: Boolean) {
-        currentScreenOff = isOff
+    private fun paintScreenOffButton(isOff: Boolean) {
         val btn = findViewById<android.widget.ImageButton>(R.id.btn_screen_off) ?: return
         val theme = ThemeManager.getActiveTheme(this)
         if (isOff) {

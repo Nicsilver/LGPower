@@ -175,7 +175,7 @@ class WebOsClient(appContext: Context) {
 
     private enum class CmdState { CONNECTING, READY, NEEDS_PAIRING, DEAD }
 
-    private inner class CommandSession {
+    private inner class CommandSession : PowerLink {
 
         @Volatile private var http: OkHttpClient? = null
         val ip = tvIp
@@ -394,7 +394,18 @@ class WebOsClient(appContext: Context) {
             return resultRef.get()
         }
 
-        fun awaitDeath() { deathLatch.await() }
+        override fun awaitDeath() { deathLatch.await() }
+
+        override fun awaitDeath(maxMs: Long) = deathLatch.await(maxMs, TimeUnit.MILLISECONDS)
+
+        override val alive get() = state == CmdState.READY
+
+        override fun askPowerState(reply: (JSONObject) -> Unit) =
+            exchange("subscribe", POWER_STATE_URI, JSONObject()) { frame, _ -> reply(frame) }
+
+        override fun endPowerState(id: String, tellTv: Boolean) = endExchange(id, unsubscribe = tellTv)
+
+        override fun drop() = close("no answer to the power state")
 
         /** Closed by a resume check that found it silent, so the power watcher reconnects without its standby pause. */
         @Volatile var replacedAsStale = false
@@ -1085,18 +1096,12 @@ class WebOsClient(appContext: Context) {
                     session.awaitSettled()
                     when (session.state) {
                         CmdState.READY -> {
-                            val sub = session.subscribe(POWER_STATE_URI) { p ->
-                                val state = p?.optString("state").orEmpty()
-                                when {
-                                    p == null -> publish(Presence.Unknown, listener)
-                                    // A payload without a state says nothing about the TV, so it must not read as "on"
-                                    state.isEmpty() -> {}
-                                    else -> publish(Presence.Reported(state, p.optString("processing").ifEmpty { null }), listener)
-                                }
-                            }
                             val since = System.currentTimeMillis()
-                            try { session.awaitDeath() } finally { sub?.let(session::unsubscribe) }
-                            delayMs = if (System.currentTimeMillis() - since < 2_000 && !session.replacedAsStale) WATCH_RETRY_MS else 0
+                            followPowerState(session, { publish(it, listener) })
+                            val end = afterPowerSession(presence, System.currentTimeMillis() - since,
+                                session.replacedAsStale, WATCH_RETRY_MS)
+                            end.retract?.let { unreachableNeverOpened = false; publish(it, listener) }
+                            delayMs = end.pauseMs
                         }
                         CmdState.NEEDS_PAIRING -> {
                             publish(Presence.NeedsPairing, listener)
@@ -1124,7 +1129,7 @@ class WebOsClient(appContext: Context) {
 
     // ── SSAP commands ─────────────────────────────────────────────────────────
 
-    fun turnOffScreen() = execute("ssap://com.webos.service.tvpower/power/turnOffScreen")
+    fun turnOffScreen() = screenOffResult(execute("ssap://com.webos.service.tvpower/power/turnOffScreen"))
     fun turnOnScreen()  = execute("ssap://com.webos.service.tvpower/power/turnOnScreen")
     fun turnOff()       = execute("ssap://system/turnOff")
 
