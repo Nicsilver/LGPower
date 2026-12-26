@@ -58,6 +58,14 @@ and the icon fetch fails, which is the hint.
 
 `--model OLED55B9SLA` changes the `modelName` in `getSystemInfo` (default a C4), which decides the app's picture mode list. `--os-release 11.1.0` is the webOS version in the `hello` reply, which tells a 2026 6-series OLED from a 2016 one, and `--picture-mode personalized` is the mode the TV starts in.
 
+### webOS 1 mode
+
+`--webos1` behaves like a 2014 set on webOS 1.4: `getPowerState`, `turnOffScreen`, `turnOnScreen`,
+`getSystemSettings`, `setSystemSettings`, `createAlert` and `closeAlert` answer
+`{"type":"error","error":"404 no such service or method","payload":{}}`, and `getSystemInfo` reports
+a 55UB850V-ZA. `system/turnOff` pushes nothing: a second later the open command sockets stop
+answering and new ones are refused. Restart the fake to turn that TV back on.
+
 ### Play state flags
 
 The `com.webos.media/getForegroundAppInfo` subscription, which the Play/Pause button goes by, answers

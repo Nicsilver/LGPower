@@ -126,6 +126,8 @@ class TvState:
         self.media_deny = False
         # ok / deny / ignore: what a launch of the factory menu app does
         self.factory = "ok"
+        # webOS 1.x (2014 sets): the calls in WEBOS1_MISSING do not exist
+        self.webos1 = False
 
 
 STATE = TvState()
@@ -376,6 +378,17 @@ def h_turn_on_screen(payload, ws):
     return {}
 
 
+async def _simulate_webos1_turn_off():
+    # Nothing announces it, and at worst the sockets just stop answering
+    await asyncio.sleep(1.0)
+    STATE.off = True
+    conns = list(OPEN_CONNS)
+    for conn in conns:
+        SILENT.add(conn)
+        conn.transport.pause_reading()
+    log(f"[power] webOS 1 standby: {len(conns)} command sockets silent, new ones refused")
+
+
 async def _simulate_turn_off():
     # Mirrors the observed transition documented at WebOsClient.kt:901-904:
     # "Active"+processing "Request Power Off" -> "Active Standby"+processing
@@ -450,7 +463,7 @@ async def start_wol_listener():
 
 def h_system_turn_off(payload, ws):
     # WebOsClient.kt:531 `fun turnOff() = execute("ssap://system/turnOff")`
-    asyncio.create_task(_simulate_turn_off())
+    asyncio.create_task(_simulate_webos1_turn_off() if STATE.webos1 else _simulate_turn_off())
     return {}
 
 
@@ -837,6 +850,19 @@ HANDLERS = {
 }
 
 
+# Calls a 55UB850V on webOS 1.4 answers with 404: it exposes no tvpower or settings service,
+# and of system.notifications only createToast
+WEBOS1_MISSING = {
+    "ssap://com.webos.service.tvpower/power/getPowerState",
+    "ssap://com.webos.service.tvpower/power/turnOffScreen",
+    "ssap://com.webos.service.tvpower/power/turnOnScreen",
+    "ssap://settings/getSystemSettings",
+    "ssap://settings/setSystemSettings",
+    "ssap://system.notifications/createAlert",
+    "ssap://system.notifications/closeAlert",
+}
+
+
 async def push_subscribers(uri: str):
     handler = HANDLERS.get(uri)
     if handler is None:
@@ -907,6 +933,11 @@ async def handle_command_message(ws, raw: str):
 
     if mtype not in ("request", "subscribe"):
         log(f"UNHANDLED message type: {mtype!r}")
+        return
+
+    if STATE.webos1 and uri in WEBOS1_MISSING:
+        log(f"-> 404 (webOS 1) {uri}")
+        await ws.send(json.dumps({"type": "error", "id": mid, "error": "404 no such service or method", "payload": {}}))
         return
 
     handler = HANDLERS.get(uri)
@@ -1114,6 +1145,9 @@ def main():
     parser.add_argument("--wake-delays", default="",
                          help="comma-separated seconds; after turnOff the TV refuses sockets until a WoL "
                               "packet arrives, then comes back after the next delay in the list (cycles)")
+    parser.add_argument("--webos1", action="store_true",
+                        help="behave like a 2014 set on webOS 1.4: the power state, screen off and on, picture and sound "
+                             "settings and alerts answer 404, and turnOff leaves the sockets silent without saying so")
     parser.add_argument("--model", default="OLED65C4PUA", help="modelName in getSystemInfo, which picks the app's picture mode list")
     parser.add_argument("--os-release", default="9.2.2", help="deviceOSReleaseVersion in the hello reply (3.x for a 2016 set, 11.x for a 2026 one)")
     parser.add_argument("--picture-mode", default="expert1", help="picture mode the TV starts in")
@@ -1176,7 +1210,8 @@ def main():
     STATE.factory = args.factory
     STATE.kbd_focus = args.kbd_focus != "none"
     STATE.sound_output = args.sound_output
-    STATE.model = args.model
+    STATE.webos1 = args.webos1
+    STATE.model = "55UB850V-ZA" if args.webos1 and args.model == parser.get_default("model") else args.model
     STATE.os_release = args.os_release
     STATE.picture_mode = args.picture_mode
     STATE.wired = args.wired
