@@ -13,6 +13,11 @@ object ReleaseNotes {
     fun since(lastSeenCode: Int) = all.filter { it.code > lastSeenCode }
 
     val all = listOf(
+        Release(54, "1.43.2", "2026-12-26", listOf(
+            "Old LG TVs (2014, webOS 1.x): Power now turns the TV off, and the status dot, volume level and app shortcuts work",
+            "Screen Off no longer stays lit when the TV refuses it",
+            "The app now says so when a TV can't change picture or sound settings from an app",
+        )),
         Release(53, "1.43.1", "2026-12-25", listOf(
             "Settings > About > Contact now writes to the app's own address, tinyremote@gniststudio.com",
         )),
