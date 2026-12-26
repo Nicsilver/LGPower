@@ -117,10 +117,21 @@ class MainActivity : AppCompatActivity() {
             if (brightnessDragLevel != brightnessSentLevel && brightnessSending.compareAndSet(false, true)) {
                 val level = brightnessDragLevel
                 brightnessSentLevel = level
-                Thread { try { client.setBrightness(level) } finally { brightnessSending.set(false) } }.start()
+                Thread { try { sendBrightness(level) } finally { brightnessSending.set(false) } }.start()
             }
             statusHandler.postDelayed(this, 50)
         }
+    }
+    private var brightnessToast: Toast? = null
+    private val brightnessNotice = SettingsNotice { message ->
+        // Quick taps would otherwise queue one toast each
+        brightnessToast?.cancel()
+        brightnessToast = Toast.makeText(this, message, Toast.LENGTH_SHORT).also { it.show() }
+    }
+
+    private fun sendBrightness(level: Int) {
+        val result = client.setBrightness(level)
+        runOnUiThread { brightnessNotice.result(result) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -1193,19 +1204,23 @@ class MainActivity : AppCompatActivity() {
             barId  = R.id.brightness_bar,
             onTapUp   = { val lvl = ((currentBrightness ?: 50) + 5).coerceIn(0, 100)
                           setBrightnessBar(lvl)
-                          Thread { client.setBrightness(lvl) }.start() },
+                          brightnessNotice.begin()
+                          Thread { sendBrightness(lvl) }.start() },
             onTapDown = { val lvl = ((currentBrightness ?: 50) - 5).coerceIn(0, 100)
                           setBrightnessBar(lvl)
-                          Thread { client.setBrightness(lvl) }.start() },
+                          brightnessNotice.begin()
+                          Thread { sendBrightness(lvl) }.start() },
             onDragEnd = { level ->
+                if (brightnessSendRunnable == null) brightnessNotice.begin()
                 statusHandler.removeCallbacks(brightnessSendLoop)
                 brightnessSendRunnable = null
                 setBrightnessBar(level)
-                Thread { client.setBrightness(level); scheduleBrightnessRefresh() }.start()
+                Thread { sendBrightness(level); scheduleBrightnessRefresh() }.start()
             },
             onDragMove = { level ->
                 brightnessDragLevel = level
                 if (brightnessSendRunnable == null) {
+                    brightnessNotice.begin()
                     brightnessSendRunnable = brightnessSendLoop
                     statusHandler.post(brightnessSendLoop)
                 }

@@ -23,13 +23,23 @@ private class FakeLink(vararg answers: JSONObject?, private val diesAtWait: Int 
     var asks = 0
     var drops = 0
     val ended = mutableListOf<Boolean>()
+    var power = AssumedPower()
+    var onAsk: (Int) -> Unit = {}
+    /** Sent on the same subscription after the real state it opened with. */
+    var later: JSONObject? = null
+    override var reportsPower = false
+
+    override fun powerReported() { reportsPower = true; power.reported() }
+    override fun assumePower() = power.assume()
 
     override var alive = true
         private set
 
     override fun askPowerState(reply: (JSONObject) -> Unit): String {
         asks++
+        onAsk(asks)
         script.removeFirstOrNull()?.let(reply)
+        later?.let(reply)
         return "k$asks"
     }
 
@@ -84,6 +94,71 @@ class PowerWatchTest {
         follow(link)
         assertEquals(listOf(ASSUMED_ON, Presence.Reported("Active Standby", null)), published)
         assertEquals(3, link.asks)
+    }
+
+    @Test fun aTvKnownToReportItsStateIsNeverAssumedOn() {
+        val link = FakeLink(noService(), noService(), noService(), noService(), state("Active Standby"))
+        link.reportsPower = true
+        follow(link)
+        assertEquals(listOf(Presence.Unknown, Presence.Reported("Active Standby", null)), published)
+        assertEquals(5, link.asks)
+    }
+
+    @Test fun aTvKnownToReportItsStateIsNotDroppedForALateAnswer() {
+        val link = FakeLink(noService(), noService(), null)
+        link.reportsPower = true
+        // The third ask is never answered; the socket goes on its own well past the reply limit
+        val death = Thread { Thread.sleep(200); link.awaitDeath() }
+        link.onAsk = { if (it == 3) death.start() }
+        follow(link)
+        assertEquals(0, link.drops)
+    }
+
+    @Test fun aServiceThatGoesAwayAfterAStateIsUnknownAgain() {
+        val link = FakeLink(state("Active"))
+        link.later = noService()
+        follow(link)
+        assertEquals(listOf(Presence.Reported("Active", null), Presence.Unknown), published)
+        assertEquals(1, link.asks)
+    }
+
+    @Test fun ourTurnOffCountsAsOffForTheRestOfTheSession() {
+        val link = FakeLink(*Array(6) { noService() }, diesAtWait = 6)
+        link.onAsk = { if (it == 4) assertTrue(link.power.tookTurnOff()) }
+        follow(link)
+        assertEquals(listOf<Presence>(ASSUMED_ON, ASSUMED_OFF), published)
+        assertEquals(false, ASSUMED_OFF.isOn)
+    }
+
+    @Test fun aLaterSessionIsOffOnlyWhileTheTvGoesDown() {
+        var now = 0L
+        val link = FakeLink(*Array(6) { noService() }, diesAtWait = 6)
+        link.power = AssumedPower(offUntil = 10) { now }
+        link.onAsk = { now = it * 3L }
+        follow(link)
+        assertEquals(listOf<Presence>(ASSUMED_OFF, ASSUMED_ON), published)
+    }
+
+    @Test fun turnOffIsNoSignOnATvThatReportsItsState() {
+        val power = AssumedPower()
+        assertEquals(false, power.tookTurnOff())
+        power.assume()
+        assertTrue(power.tookTurnOff())
+        power.reported()
+        assertEquals(false, power.isOff)
+        assertEquals(false, power.tookTurnOff())
+    }
+
+    @Test fun thePowerServiceIsRememberedPerTvAndPairing() {
+        val prefs = MemPrefs()
+        PowerServiceMemory.note(prefs, "a")
+        assertEquals(false, PowerServiceMemory.has(prefs, "a"))
+        prefs.map["client_key"] = "k1"
+        PowerServiceMemory.note(prefs, "a")
+        assertTrue(PowerServiceMemory.has(prefs, "a"))
+        assertEquals(false, PowerServiceMemory.has(prefs, "b"))
+        prefs.map["client_key"] = "k2"
+        assertEquals(false, PowerServiceMemory.has(prefs, "a"))
     }
 
     @Test fun otherErrorsStayUnknownAndAreNotAskedAgain() {
@@ -143,6 +218,30 @@ class PowerWatchTest {
         button.settled(WebOsClient.Result.Success)
         assertTrue(button.lit)
         assertEquals(false, button.tap())
+    }
+
+    @Test fun aScreenOffTheTvReportedOutlivesTheCallsTimeout() {
+        val button = ScreenOffLatch {}
+        button.tap()
+        button.set(true)
+        button.settled(WebOsClient.Result.Error("Timeout"))
+        assertTrue(button.lit)
+    }
+
+    @Test fun aDragSaysOnceThatTheTvTakesNoSettings() {
+        val shown = mutableListOf<String>()
+        val notice = SettingsNotice { shown += it }
+        val refused = settingsResult(WebOsClient.Result.Error("404 no such service or method"))
+        val other = WebOsClient.Result.Error("401 insufficient permissions")
+        assertSame(other, settingsResult(other))
+        notice.begin()
+        notice.result(settingsResult(other))
+        notice.result(WebOsClient.Result.Success)
+        repeat(3) { notice.result(refused) }
+        assertEquals(listOf(NO_SETTINGS_MESSAGE), shown)
+        notice.begin()
+        notice.result(refused)
+        assertEquals(2, shown.size)
     }
 
     @Test fun onlyAMissingServiceGetsThePlainScreenOffMessage() {

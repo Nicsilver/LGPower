@@ -64,6 +64,7 @@ class WebOsClient(appContext: Context) {
     }
 
     fun sendWakeOnLan() {
+        dropTurnedOffSession()
         val macs = macList(tvMac).ifEmpty { return }
         val ip = tvIp
         // A TV on another VLAN never sees the limited broadcast, so also try the
@@ -407,6 +408,17 @@ class WebOsClient(appContext: Context) {
 
         override fun drop() = close("no answer to the power state")
 
+        val power = AssumedPower(turnedOff?.takeIf { it.first == ip }?.second ?: 0)
+
+        override val reportsPower get() = ip == tvIp && PowerServiceMemory.has(prefs, TvStore.activeId(prefs))
+
+        override fun powerReported() {
+            power.reported()
+            if (ip == tvIp) PowerServiceMemory.note(prefs, TvStore.activeId(prefs))
+        }
+
+        override fun assumePower() = power.assume()
+
         /** Closed by a resume check that found it silent, so the power watcher reconnects without its standby pause. */
         @Volatile var replacedAsStale = false
 
@@ -514,11 +526,13 @@ class WebOsClient(appContext: Context) {
 
     private fun execute(uri: String, payload: JSONObject = JSONObject(), timeoutSecs: Long = 6): Result {
         resumeGate.await(RESUME_GATE_MAX_MS)
-        return when (val r = commandSession().send(uri, payload, timeoutSecs)) {
-            is CmdReply.Ok         -> Result.Success
-            is CmdReply.NeedsPairing -> Result.NeedsPairing
-            is CmdReply.Err        -> Result.Error(r.msg)
-        }
+        return resultOf(commandSession().send(uri, payload, timeoutSecs))
+    }
+
+    private fun resultOf(reply: CmdReply): Result = when (reply) {
+        is CmdReply.Ok           -> Result.Success
+        is CmdReply.NeedsPairing -> Result.NeedsPairing
+        is CmdReply.Err          -> Result.Error(reply.msg)
     }
 
     // ── Pointer socket session ────────────────────────────────────────────────
@@ -1023,6 +1037,16 @@ class WebOsClient(appContext: Context) {
         warmPointerSession()
     }
 
+    // A TV that keeps its socket open in standby would answer the wake's first attempt on it and end
+    // the wake there; only a connection made after the wake shows that the TV is back
+    private fun dropTurnedOffSession() {
+        turnedOff = null
+        val session = sharedCommandSession?.takeIf { it.power.isOff } ?: return
+        session.replacedAsStale = true
+        dropPointerSession { true }
+        session.close("waking the TV")
+    }
+
     // ── Power state ───────────────────────────────────────────────────────────
 
     /** What the TV last told us, fed by [watchPower]. */
@@ -1042,6 +1066,7 @@ class WebOsClient(appContext: Context) {
     /** The last Unreachable came from a socket that never opened, which a TV in standby does not do. */
     @Volatile var unreachableNeverOpened = false
         private set
+    @Volatile private var presenceListener: ((Presence) -> Unit)? = null
     private val presenceLock = ReentrantLock()
     private val presenceChanged = presenceLock.newCondition()
 
@@ -1085,6 +1110,7 @@ class WebOsClient(appContext: Context) {
      */
     fun watchPower(listener: (Presence) -> Unit): () -> Unit {
         presenceLock.withLock { presence = Presence.Unknown }
+        presenceListener = listener
         val thread = Thread {
             var delayMs = 0L
             try {
@@ -1124,14 +1150,27 @@ class WebOsClient(appContext: Context) {
             } catch (_: InterruptedException) { }
         }
         thread.start()
-        return { thread.interrupt() }
+        return {
+            if (presenceListener === listener) presenceListener = null
+            thread.interrupt()
+        }
     }
 
     // ── SSAP commands ─────────────────────────────────────────────────────────
 
     fun turnOffScreen() = screenOffResult(execute("ssap://com.webos.service.tvpower/power/turnOffScreen"))
     fun turnOnScreen()  = execute("ssap://com.webos.service.tvpower/power/turnOnScreen")
-    fun turnOff()       = execute("ssap://system/turnOff")
+
+    fun turnOff(): Result {
+        resumeGate.await(RESUME_GATE_MAX_MS)
+        val session = commandSession()
+        val result = resultOf(session.send("ssap://system/turnOff"))
+        if (result is Result.Success && session.power.tookTurnOff()) {
+            turnedOff = session.ip to System.currentTimeMillis() + SHUTDOWN_MS
+            presenceListener?.let { publish(ASSUMED_OFF, it) }
+        }
+        return result
+    }
 
     fun pressEnter() = pressKey("ENTER")
     fun pressUp()    = pressKey("UP")
@@ -1178,14 +1217,14 @@ class WebOsClient(appContext: Context) {
     // Writing picture settings needs WRITE_SETTINGS, which the TV only grants to
     // the legacy signed manifest we no longer send (see buildRegistration). The
     // Luna alert route works with the plain registration on every firmware.
-    fun setBrightness(level: Int) = lunaRequest(
+    fun setBrightness(level: Int) = writeSettings("picture", JSONObject()
+        .put("energySaving", "off")
+        .put("backlight", level.toString()))
+
+    private fun writeSettings(category: String, settings: JSONObject) = settingsResult(lunaRequest(
         "com.webos.settingsservice/setSystemSettings",
-        JSONObject()
-            .put("category", "picture")
-            .put("settings", JSONObject()
-                .put("energySaving", "off")
-                .put("backlight", level.toString()))
-    )
+        JSONObject().put("category", category).put("settings", settings)
+    ))
 
     fun setVolume(level: Int) = execute(
         "ssap://audio/setVolume",
@@ -1304,12 +1343,7 @@ class WebOsClient(appContext: Context) {
         JSONObject().put("inputId", inputId)
     )
 
-    fun setPictureMode(mode: String) = lunaRequest(
-        "com.webos.settingsservice/setSystemSettings",
-        JSONObject()
-            .put("category", "picture")
-            .put("settings", JSONObject().put("pictureMode", mode))
-    )
+    fun setPictureMode(mode: String) = writeSettings("picture", JSONObject().put("pictureMode", mode))
 
     fun getCurrentPictureMode(): String? {
         if (buildWsRequest() == null) return null
@@ -1380,12 +1414,7 @@ class WebOsClient(appContext: Context) {
         return release.get()
     }
 
-    fun setSoundMode(mode: String) = lunaRequest(
-        "com.webos.settingsservice/setSystemSettings",
-        JSONObject()
-            .put("category", "sound")
-            .put("settings", JSONObject().put("soundMode", mode))
-    )
+    fun setSoundMode(mode: String) = writeSettings("sound", JSONObject().put("soundMode", mode))
 
     private fun lunaRequest(uri: String, params: JSONObject): Result {
         if (buildWsRequest() == null) return Result.Error("No TV IP configured")
@@ -1920,6 +1949,10 @@ class WebOsClient(appContext: Context) {
         private const val FOREGROUND_MEDIA_URI = "ssap://com.webos.media/getForegroundAppInfo"
         private const val FOREGROUND_APP_URI = "ssap://com.webos.applicationManager/getForegroundAppInfo"
         private const val WATCH_RETRY_MS = 5_000L
+        // How long a TV with no power service may still take connections after our turnOff
+        private const val SHUTDOWN_MS = 10_000L
+        // The address of such a TV and when that time is over
+        @Volatile private var turnedOff: Pair<String, Long>? = null
         private const val CONNECT_GRACE_MS = 10_000L
         private const val RESET_KEEP_MS = 5_000L
         // Several round trips even on a jittery Wi-Fi. A false alarm only costs the handshake

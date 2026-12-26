@@ -4,8 +4,11 @@ package com.nic.lgpower
 internal class ScreenOffLatch(private val show: (Boolean) -> Unit) {
     var lit = false
         private set
+    // Lit by a tap the TV has not confirmed; a report meanwhile outranks the call's own outcome
+    private var tentative = false
 
     fun set(off: Boolean) {
+        tentative = false
         lit = off
         show(off)
     }
@@ -14,11 +17,13 @@ internal class ScreenOffLatch(private val show: (Boolean) -> Unit) {
     fun tap(): Boolean {
         if (lit) return false
         set(true)
+        tentative = true
         return true
     }
 
     fun settled(result: WebOsClient.Result?) {
-        if (result !is WebOsClient.Result.Success) set(false)
+        if (tentative && result !is WebOsClient.Result.Success) set(false)
+        tentative = false
     }
 }
 

@@ -64,7 +64,8 @@ and the icon fetch fails, which is the hint.
 `getSystemSettings`, `setSystemSettings`, `createAlert` and `closeAlert` answer
 `{"type":"error","error":"404 no such service or method","payload":{}}`, and `getSystemInfo` reports
 a 55UB850V-ZA. `system/turnOff` pushes nothing: a second later the open command sockets stop
-answering and new ones are refused. Restart the fake to turn that TV back on.
+answering and new ones are refused. Restart the fake to turn that TV back on, or run it with
+`--wake-delays` and wake it from the app.
 
 ### Play state flags
 

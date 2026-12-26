@@ -1,5 +1,6 @@
 package com.nic.lgpower
 
+import android.content.SharedPreferences
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
@@ -16,10 +17,64 @@ internal interface PowerLink {
     fun awaitDeath(maxMs: Long): Boolean
     /** Closes a socket that stopped answering. */
     fun drop()
+    /** This TV has reported a power state before, so a 404 from it is a service that is not up yet. */
+    val reportsPower: Boolean
+    fun powerReported()
+    /** Settles that this session's TV has no power service, and returns what it counts as. */
+    fun assumePower(): WebOsClient.Presence
 }
 
-/** Stands in for the power state on a TV that has no way to report one; compared by identity. */
+/** Stand in for the power state on a TV that has no way to report one; compared by identity. */
 internal val ASSUMED_ON = WebOsClient.Presence.Reported("Active", null)
+internal val ASSUMED_OFF = WebOsClient.Presence.Reported("Power Off", null)
+
+/**
+ * What a session assumes about a TV with no power service. Such a TV never says it is going off, so
+ * our own turnOff is taken as the sign. It holds for as long as this session does, since a TV can
+ * keep its socket open in standby. A later session counts as on again, except before [offUntil]: a
+ * TV on its way down may still take one.
+ */
+internal class AssumedPower(private val offUntil: Long = 0, private val now: () -> Long = System::currentTimeMillis) {
+    private var assuming = false
+    private var turnedOff = false
+
+    @Synchronized fun assume(): WebOsClient.Presence {
+        assuming = true
+        return if (isOff) ASSUMED_OFF else ASSUMED_ON
+    }
+
+    @Synchronized fun reported() { assuming = false; turnedOff = false }
+
+    /** The TV took our turnOff. True when that is all there is to go by. */
+    @Synchronized fun tookTurnOff(): Boolean {
+        turnedOff = assuming
+        return turnedOff
+    }
+
+    val isOff @Synchronized get() = turnedOff || now() < offUntil
+}
+
+/**
+ * Remembers which saved TVs have a power service. Filed with the pairing key, which another TV put
+ * under the same entry would not share.
+ */
+internal object PowerServiceMemory {
+    private const val SEEN = "power_state_seen"
+    val PER_TV_KEYS = listOf(SEEN)
+
+    fun has(prefs: SharedPreferences, tv: String?): Boolean {
+        val key = prefs.getString("client_key", null)
+        return !key.isNullOrEmpty() && prefs.getString(name(tv), null) == key
+    }
+
+    fun note(prefs: SharedPreferences, tv: String?) {
+        val key = prefs.getString("client_key", null)
+        if (key.isNullOrEmpty() || has(prefs, tv)) return
+        prefs.edit().putString(name(tv), key).apply()
+    }
+
+    private fun name(tv: String?) = tv?.let { "${SEEN}_$it" } ?: SEEN
+}
 
 internal class SessionEnd(val pauseMs: Long, val retract: WebOsClient.Presence?)
 
@@ -55,6 +110,9 @@ internal fun powerPresence(frame: JSONObject): WebOsClient.Presence? {
  * before its services are up), so it takes two, and the TV is still asked afterwards so that a
  * real state takes over. Nothing is ever pushed by such a TV, so those repeat asks are also how
  * one that went silent is noticed ahead of the ping.
+ *
+ * A TV known to report its state is never assumed on, nor dropped for a late answer: its 404 stays
+ * unknown until the state arrives.
  */
 internal fun followPowerState(
     link: PowerLink,
@@ -64,19 +122,25 @@ internal fun followPowerState(
     replyMs: Long = 5_000,
 ) {
     var refusals = 0
+    var assumed: WebOsClient.Presence? = null
     while (true) {
         val answered = CountDownLatch(1)
         val noService = AtomicBoolean(false)
         val id = link.askPowerState { frame ->
-            if (frame.optString("type") == "error" && isMissingService(frame.optString("error"))) noService.set(true)
-            else powerPresence(frame)?.let(publish)
+            // Only the first answer decides; an error after a state means that state no longer holds
+            if (answered.count > 0 && frame.optString("type") == "error" && isMissingService(frame.optString("error"))) {
+                noService.set(true)
+            } else powerPresence(frame)?.let {
+                if (it is WebOsClient.Presence.Reported) link.powerReported()
+                publish(it)
+            }
             answered.countDown()
         } ?: break
         try {
             // The first answer may take as long as it likes; a repeat that gets none means the TV is gone
-            val limit = if (refusals == 0) Long.MAX_VALUE / 2 else replyMs
+            val limit = if (refusals == 0 || link.reportsPower) Long.MAX_VALUE / 2 else replyMs
             if (!awaitReply(answered, { link.alive }, limit)) {
-                if (refusals > 0 && link.alive) link.drop()
+                if (link.alive) link.drop()
                 break
             }
             if (!noService.get()) {
@@ -86,7 +150,12 @@ internal fun followPowerState(
         } finally {
             link.endPowerState(id, tellTv = !noService.get())
         }
-        if (++refusals == 2) publish(ASSUMED_ON)
+        refusals++
+        if (link.reportsPower) { if (refusals == 1) publish(WebOsClient.Presence.Unknown) }
+        else if (refusals >= 2) link.assumePower().let {
+            if (it !== assumed) publish(it)
+            assumed = it
+        }
         if (link.awaitDeath(if (refusals < 2) confirmMs else askAgainMs)) return
     }
     link.awaitDeath()
