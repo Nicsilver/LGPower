@@ -720,7 +720,8 @@ def _kbd_move(text):
 
 def apply_kbd_control(spec: str):
     """Lines of key=value: deny=none|write|all, focus=field|none, hidden=0|1, delay=<ms>, text=<field contents>,
-    move=<contents of the field the focus jumps to>, max=<maxlength, 0 = none>, url=0|1 (the browser's address bar)."""
+    move=<contents of the field the focus jumps to>, max=<maxlength, 0 = none>, url=0|1 (the browser's address bar),
+    power=<state>, quietpower=<state> (the state changes but nothing is pushed)."""
     for line in spec.splitlines():
         key, _, value = line.partition("=")
         key = key.strip()
@@ -740,6 +741,10 @@ def apply_kbd_control(spec: str):
             _kbd_move(value)
         elif key == "max":
             STATE.kbd_max = int(value)
+        elif key in ("power", "quietpower"):
+            STATE.power_state, STATE.power_processing = value.strip(), None
+            if key == "power":
+                asyncio.create_task(push_subscribers(GET_POWER_STATE_URI))
         elif key == "url":
             STATE.kbd_url = value.strip() == "1"
         elif key:

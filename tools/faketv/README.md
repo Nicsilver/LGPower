@@ -105,7 +105,8 @@ write lines to that file (it is removed once read): `deny=write` (refuses typing
 `move=<contents>` (focus goes straight to another field: the C4 repeats the old field with
 `focusChanged:true`, then reports the new one, with no `focus:false` between), `max=5` (a field
 with a maxlength) or `url=1` (the browser's address bar, which also claims `focusChanged:true`
-after every backspace).
+after every backspace), `power=Active Standby` (the reported power state) or `quietpower=Active`
+(the same without telling the subscribers).
 
 ### Touchpad timing flags
 
