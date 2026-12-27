@@ -80,6 +80,9 @@ def _compact(obj) -> str:
 
 class TvState:
     def __init__(self):
+        # --level-delays: seconds each volume or settings write takes, in turn, so a later one can finish first
+        self.level_delays = []
+        self.level_writes = 0
         self.volume = 18
         self.muted = False
         self.sound_output = "tv_speaker"
@@ -1101,6 +1104,10 @@ WEBOS1_MISSING = {
 }
 
 
+# closeAlert is what makes the TV run a settings write
+LEVEL_WRITE_URIS = {"ssap://audio/setVolume", "ssap://system.notifications/closeAlert"}
+
+
 async def push_subscribers(uri: str, payload=None):
     if uri == GET_VOLUME_URI and not STATE.level_push:
         return
@@ -1180,6 +1187,21 @@ async def handle_command_message(ws, raw: str):
     if STATE.webos1 and uri in WEBOS1_MISSING:
         log(f"-> 404 (webOS 1) {uri}")
         await ws.send(json.dumps({"type": "error", "id": mid, "error": "404 no such service or method", "payload": {}}))
+        return
+
+    if STATE.level_delays and uri in LEVEL_WRITE_URIS:
+        delay = STATE.level_delays[STATE.level_writes % len(STATE.level_delays)]
+        STATE.level_writes += 1
+
+        async def write_later():
+            await asyncio.sleep(delay)
+            result = HANDLERS[uri](payload, ws) or {}
+            log(f"[level] write id={mid} took {delay * 1000:.0f} ms: volume={STATE.volume} backlight={STATE.brightness}")
+            try:
+                await ws.send(json.dumps({"type": "response", "id": mid, "payload": {"returnValue": True, **result}}))
+            except websockets.ConnectionClosed:
+                pass
+        asyncio.create_task(write_later())
         return
 
     handler = HANDLERS.get(uri)
@@ -1461,6 +1483,8 @@ def main():
                              "the file is then removed")
     parser.add_argument("--mode-delay", type=int, default=0, metavar="MS",
                         help="how long reads still give the old picture mode and backlight after a switch")
+    parser.add_argument("--level-delays", default="", metavar="MS,...",
+                        help="how long each volume or backlight write takes, cycling, so 150,10 lets a later one finish first")
     parser.add_argument("--no-level-push", action="store_true",
                         help="never push volume or picture settings to a subscriber, only answer it once")
     parser.add_argument("--tv-remote-file", default="", metavar="PATH",
@@ -1489,6 +1513,8 @@ def main():
     STATE.picture_mode = args.picture_mode
     STATE.mode_delay = args.mode_delay / 1000
     STATE.level_push = not args.no_level_push
+    if args.level_delays:
+        STATE.level_delays = [float(x) / 1000 for x in args.level_delays.split(",")]
     STATE.wired = args.wired
     STATE.play_state = None if args.play_state == "none" else args.play_state
     STATE.media_deny = args.media_deny

@@ -66,6 +66,10 @@ and `getSystemSettings` are pushed every change; `--no-level-push` stops that. `
 is the TV's own remote: write lines of `volume <n>`, `mute on|off`, `backlight <n>` or `picture <mode>`
 to it.
 
+`--level-delays 150,10,60` makes each volume or backlight write take that long, cycling through the
+list, before it is applied and answered. Writes sent on top of each other then finish out of order, so
+an app that does not send them one at a time can end a drag on an older level.
+
 ### webOS 1 mode
 
 `--webos1` behaves like a 2014 set on webOS 1.4: `getPowerState`, `turnOffScreen`, `turnOnScreen`,

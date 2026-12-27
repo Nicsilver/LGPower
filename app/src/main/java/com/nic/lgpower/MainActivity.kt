@@ -42,11 +42,13 @@ class MainActivity : AppCompatActivity() {
         private const val MAX_KEY_BACKLOG = 2
     }
     // Key presses go through one thread so they reach the TV in the order they were tapped.
+    private val keyExecutor = sendThread("key-send")
+
     // The idle thread times out because recreate() (theme, TV switch) builds a new executor
     // and never shuts the old one down; shutting it down instead could reject a late repeat tick.
-    private val keyExecutor = java.util.concurrent.ThreadPoolExecutor(
+    private fun sendThread(name: String) = java.util.concurrent.ThreadPoolExecutor(
         1, 1, 10L, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.LinkedBlockingQueue()
-    ) { r -> Thread(r, "key-send").apply { isDaemon = true } }.apply { allowCoreThreadTimeOut(true) }
+    ) { r -> Thread(r, name).apply { isDaemon = true } }.apply { allowCoreThreadTimeOut(true) }
     private val keyBacklog = java.util.concurrent.atomic.AtomicInteger(0)
     private val keyGate = KeyFailGate()
     private val holds = HoldTracker()
@@ -109,6 +111,8 @@ class MainActivity : AppCompatActivity() {
     private var brightnessSentLevel = -1
     private val brightnessSending = AtomicBoolean(false)
     private var brightnessSendRunnable: Runnable? = null
+    private var brightnessDragTurn = 0
+    private val brightnessWrites = LevelWrites(sendThread("brightness-send")) { TvStore.activeId(appPrefs) }
     // One write in flight at a time, latest level wins: a backlight write is two round
     // trips (createAlert + closeAlert) and a drag produces dozens of levels per second
     private val brightnessSendLoop: Runnable = object : Runnable {
@@ -117,16 +121,14 @@ class MainActivity : AppCompatActivity() {
                 val level = brightnessDragLevel
                 brightnessSentLevel = level
                 brightnessSync.writeStarted()
-                Thread {
-                    try { sendBrightness(level) } finally {
-                        brightnessSending.set(false)
-                        runOnUiThread {
-                            brightnessSync.writeDone()
-                            // The drag was taken away while this level was on its way
-                            if (brightnessSendRunnable == null) scheduleBrightnessRefresh()
-                        }
+                brightnessDragTurn = brightnessWrites.write(done = {
+                    brightnessSending.set(false)
+                    runOnUiThread {
+                        brightnessSync.writeDone()
+                        // The drag was taken away while this level was on its way
+                        if (brightnessSendRunnable == null) scheduleBrightnessRefresh()
                     }
-                }.start()
+                }) { sendBrightness(level) }
             }
             statusHandler.postDelayed(this, 50)
         }
@@ -1084,6 +1086,8 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    private val volumeKeys = java.util.concurrent.atomic.AtomicInteger()
+
     /** Volume from a slider or its ends, whichever remote it is on. */
     private val volumeActions = object : LevelActions {
         private var dragLevel = 0
@@ -1094,6 +1098,8 @@ class MainActivity : AppCompatActivity() {
         // level, and the loop keeps going after release until it has caught up.
         private var stepping = false
         private var dragging = false
+        private var dragTurn = 0
+        private val writes = LevelWrites(sendThread("volume-send")) { TvStore.activeId(appPrefs) }
         private val sendLoop: Runnable = object : Runnable {
             override fun run() {
                 if (dragLevel != sentLevel && sending.compareAndSet(false, true)) {
@@ -1104,7 +1110,7 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         val level = dragLevel
                         sentLevel = level
-                        Thread { try { client.setVolume(level) } finally { sending.set(false) } }.start()
+                        dragTurn = writes.write(done = { sending.set(false) }) { client.setVolume(level) }
                     }
                 }
                 if (stepping && !dragging && dragLevel == sentLevel) {
@@ -1130,6 +1136,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         private fun volumeKey(up: Boolean, sent: () -> Unit = {}) {
+            volumeKeys.incrementAndGet()
             volumeSync.writeStarted()
             val queuedAt = keyGate.now()
             keyExecutor.execute {
@@ -1169,21 +1176,21 @@ class MainActivity : AppCompatActivity() {
             statusHandler.removeCallbacks(sendLoop)
             sendRunnable = null
             volumeSync.writeStarted()
-            Thread {
-                // A send from the drag loop may still be in flight; if it lands after
-                // this one the TV ends up at the older level, so wait it out first.
-                val until = System.currentTimeMillis() + 1_500
-                while (sending.get() && System.currentTimeMillis() < until) Thread.sleep(20)
-                client.setVolume(level)
-                client.settleVolume(level)
+            val keys = volumeKeys.get()
+            writes.write(done = {
                 runOnUiThread {
                     volumeSync.writeDone()
                     scheduleVolumeRefresh()
                 }
-            }.start()
+            }) { wanted ->
+                client.setVolume(level)
+                // A step taken since would be undone
+                client.settleVolume(level) { wanted() && keys == volumeKeys.get() }
+            }
         }
 
         override fun dragCancel(level: Int) {
+            writes.drop(dragTurn)
             dragging = false
             volumeSync.released()
             if (stepping && sendRunnable != null) volumeSync.writeDone()
@@ -1280,6 +1287,7 @@ class MainActivity : AppCompatActivity() {
                 writeBrightness(level)
             },
             onDragCancel = { level ->
+                brightnessWrites.drop(brightnessDragTurn)
                 statusHandler.removeCallbacks(brightnessSendLoop)
                 brightnessSendRunnable = null
                 setBrightnessBar(level)
@@ -1486,13 +1494,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun writeBrightness(level: Int) {
         brightnessSync.writeStarted()
-        Thread {
-            sendBrightness(level)
+        brightnessWrites.write(done = {
             runOnUiThread {
                 brightnessSync.writeDone()
                 scheduleBrightnessRefresh()
             }
-        }.start()
+        }) { sendBrightness(level) }
     }
 
     private val brightnessRefreshRunnable = Runnable { readBrightness() }
@@ -1586,12 +1593,14 @@ class MainActivity : AppCompatActivity() {
         return when (keyCode) {
             KeyEvent.KEYCODE_VOLUME_UP -> {
                 currentVolume?.let { setVolumeState((it + 1).coerceIn(0, 100), currentMuted) }
+                volumeKeys.incrementAndGet()
                 volumeSync.writeStarted()
                 sendKeyCommand({ volumeSync.writeDone(); scheduleVolumeRefresh() }) { client.volumeUp() }
                 true
             }
             KeyEvent.KEYCODE_VOLUME_DOWN -> {
                 currentVolume?.let { setVolumeState((it - 1).coerceIn(0, 100), currentMuted) }
+                volumeKeys.incrementAndGet()
                 volumeSync.writeStarted()
                 sendKeyCommand({ volumeSync.writeDone(); scheduleVolumeRefresh() }) { client.volumeDown() }
                 true

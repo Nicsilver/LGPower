@@ -1255,12 +1255,13 @@ class WebOsClient(appContext: Context) {
 
     // Some sets ignore setVolume (external speakers over ARC/optical, or a burst of
     // requests during a drag) while the volume keys still work, so read the level back
-    // and step the rest of the way.
-    fun settleVolume(target: Int) {
+    // and step the rest of the way, for as long as the level is [wanted].
+    fun settleVolume(target: Int, wanted: () -> Boolean) {
         val actual = getVolume()?.volume ?: return
         val delta = target - actual
         if (delta == 0 || abs(delta) > 40) return
         repeat(abs(delta)) {
+            if (!wanted()) return
             if (delta > 0) volumeUp() else volumeDown()
             Thread.sleep(60)
         }
