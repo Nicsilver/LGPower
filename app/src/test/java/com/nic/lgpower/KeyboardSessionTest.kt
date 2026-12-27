@@ -83,6 +83,16 @@ class KeyboardSessionTest {
         assertEquals(listOf<TypeOp>(TypeOp.Delete(1)), s.sent)
     }
 
+    @Test fun directHoldThatStartsRepeatingLateStaysOutOfTheTvsText() {
+        val s = Sheet(KeyboardMode.DIRECT)
+        s.type("a")
+        s.type("")
+        s.time += 400
+        repeat(30) { s.session.emptyBackspace(BackspaceSource.KEY); s.time += 50 }
+        s.drain()
+        assertEquals("movie", s.tv("movie"))
+    }
+
     @Test fun directEmptyingTheEchoDoesNotDeleteFurtherOnTheTv() {
         val s = Sheet(KeyboardMode.DIRECT)
         s.type("a")

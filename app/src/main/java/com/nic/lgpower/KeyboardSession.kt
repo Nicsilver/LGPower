@@ -204,11 +204,8 @@ class KeyboardSession(
         if (field.text.isNotEmpty()) show("")
     }
 
-    // Direct only skips the press that emptied the echo and a held key's repeats: a new press is
-    // meant for the TV right away
     private fun phoneEmptied() {
-        if (searchOnly) return
-        backspace.phoneEmptied(now(), if (direct) EmptyBackspace.REPEAT_GAP_MS else EmptyBackspace.AFTER_EMPTY_MS)
+        if (!searchOnly) backspace.phoneEmptied(now())
     }
 
     fun refusalLifted() {
