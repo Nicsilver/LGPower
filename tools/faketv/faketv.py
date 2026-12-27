@@ -83,7 +83,14 @@ class TvState:
         self.volume = 18
         self.muted = False
         self.sound_output = "tv_speaker"
-        self.brightness = 70
+        # each picture mode keeps a backlight level of its own
+        self.brightness_by_mode = {"vivid": 100, "normal": 80, "eco": 55, "cinema": 40, "sports": 90,
+                                   "game": 65, "filmMaker": 30, "expert1": 70, "expert2": 35}
+        # --mode-delay: seconds after a mode change during which reads still give the old mode and level
+        self.mode_delay = 0.0
+        self.stale_picture = None
+        # --no-level-push: a TV that answers a volume or settings subscription once and never again
+        self.level_push = True
         # WebOsClient.kt:1191 shows "expert1" ("Expert (Bright Room)") is a
         # real picture-mode id the app's picker offers, used as the initial value.
         self.picture_mode = "expert1"
@@ -139,6 +146,14 @@ class TvState:
         # webOS 1.x (2014 sets): the calls in WEBOS1_MISSING do not exist
         self.webos1 = False
 
+    @property
+    def brightness(self):
+        return self.brightness_by_mode.get(self.picture_mode, 50)
+
+    @brightness.setter
+    def brightness(self, level):
+        self.brightness_by_mode[self.picture_mode] = level
+
 
 STATE = TvState()
 ALERTS: dict[str, dict] = {}
@@ -149,6 +164,9 @@ _alert_seq = 0
 # `ws?.send(JSONObject().put("id", id).put("type", "unsubscribe").toString())`).
 SUBSCRIPTIONS: dict[str, set] = defaultdict(set)
 CONN_SUBS: dict[object, dict] = defaultdict(dict)
+# (websocket, sub_id) -> the query of a settings subscription, which its pushes answer
+SETTINGS_QUERIES: dict[tuple, dict] = {}
+SETTINGS_URI = "ssap://settings/getSystemSettings"
 
 
 class Config:
@@ -348,16 +366,83 @@ def ensure_cert():
 
 def apply_settings(category: str, settings: dict):
     if category == "picture":
+        if "pictureMode" in settings and settings["pictureMode"] != STATE.picture_mode:
+            switch_picture_mode(settings["pictureMode"])
         if "backlight" in settings:
             try:
                 STATE.brightness = max(0, min(100, int(settings["backlight"])))
+                STATE.stale_picture = None
+                push_settings()
             except (TypeError, ValueError):
                 pass
-        if "pictureMode" in settings:
-            STATE.picture_mode = settings["pictureMode"]
     elif category == "sound":
         if "soundMode" in settings:
             STATE.sound_mode = settings["soundMode"]
+
+
+def switch_picture_mode(mode: str):
+    before = (STATE.picture_mode, STATE.brightness)
+    STATE.picture_mode = mode
+    log(f"[picture] mode={mode} backlight={STATE.brightness}")
+    if not STATE.mode_delay:
+        push_settings()
+        return
+    STATE.stale_picture = stale = STATE.stale_picture or before
+
+    def caught_up():
+        # A later switch or a backlight write ends this wait early
+        if STATE.stale_picture is stale and STATE.picture_mode == mode:
+            STATE.stale_picture = None
+            push_settings()
+
+    asyncio.get_running_loop().call_later(STATE.mode_delay, caught_up)
+
+
+def push_settings():
+    """Tell the picture settings subscribers what a read would give now."""
+    if not STATE.level_push:
+        return
+    for (ws, sub_id), query in list(SETTINGS_QUERIES.items()):
+        if query.get("category") == "picture":
+            asyncio.create_task(push_one(ws, sub_id, h_get_system_settings(query, ws)))
+
+
+async def push_one(ws, sub_id, payload):
+    try:
+        await ws.send(json.dumps({"type": "response", "id": sub_id, "payload": {"returnValue": True, **payload}}))
+    except websockets.ConnectionClosed:
+        SETTINGS_QUERIES.pop((ws, sub_id), None)
+
+
+def tv_remote(command: str, value: str):
+    """What someone does with the TV's own remote: volume <n>, mute on|off, backlight <n>, picture <mode>."""
+    log(f"[remote] {command} {value}")
+    if command in ("volume", "mute"):
+        if command == "volume":
+            STATE.volume = max(0, min(100, int(value)))
+        else:
+            STATE.muted = value == "on"
+        asyncio.create_task(push_subscribers(GET_VOLUME_URI))
+    elif command == "backlight":
+        apply_settings("picture", {"backlight": value})
+    elif command == "picture":
+        apply_settings("picture", {"pictureMode": value})
+
+
+async def _tv_remote_file_loop(path: str):
+    while True:
+        await asyncio.sleep(0.1)
+        if not os.path.exists(path):
+            continue
+        try:
+            with open(path) as f:
+                lines = f.read().splitlines()
+            os.remove(path)
+        except OSError:
+            continue
+        for line in lines:
+            if len(line.split()) == 2:
+                tv_remote(*line.split())
 
 
 # ── SSAP / luna handlers ──────────────────────────────────────────────────────
@@ -547,11 +632,12 @@ def h_get_system_settings(payload, ws):
     category = payload.get("category", "")
     keys = payload.get("keys", []) or []
     settings = {}
+    mode, backlight = STATE.stale_picture or (STATE.picture_mode, STATE.brightness)
     for k in keys:
         if k == "backlight":
-            settings[k] = str(STATE.brightness)
+            settings[k] = str(backlight)
         elif k == "pictureMode":
-            settings[k] = STATE.picture_mode
+            settings[k] = mode
         elif k == "soundMode":
             settings[k] = STATE.sound_mode
         elif k == "energySaving":
@@ -1016,6 +1102,8 @@ WEBOS1_MISSING = {
 
 
 async def push_subscribers(uri: str, payload=None):
+    if uri == GET_VOLUME_URI and not STATE.level_push:
+        return
     handler = HANDLERS.get(uri)
     if handler is None:
         return
@@ -1035,12 +1123,14 @@ def cleanup_connection(ws):
     subs = CONN_SUBS.pop(ws, {})
     for sub_id, uri in subs.items():
         SUBSCRIPTIONS[uri].discard((ws, sub_id))
+        SETTINGS_QUERIES.pop((ws, sub_id), None)
 
 
 def cleanup_one_subscription(ws, sub_id):
     uri = CONN_SUBS.get(ws, {}).pop(sub_id, None)
     if uri:
         SUBSCRIPTIONS[uri].discard((ws, sub_id))
+        SETTINGS_QUERIES.pop((ws, sub_id), None)
 
 
 # ── command (SSAP) connection ─────────────────────────────────────────────────
@@ -1125,6 +1215,8 @@ async def handle_command_message(ws, raw: str):
     if mtype == "subscribe" and uri:
         SUBSCRIPTIONS[uri].add((ws, mid))
         CONN_SUBS[ws][mid] = uri
+        if uri == SETTINGS_URI:
+            SETTINGS_QUERIES[(ws, mid)] = payload
 
 
 async def command_connection(ws):
@@ -1367,6 +1459,13 @@ def main():
     parser.add_argument("--media-file", default="", metavar="PATH",
                         help="when this file appears, its '<state|none> [appId]' replaces the play state and is pushed; "
                              "the file is then removed")
+    parser.add_argument("--mode-delay", type=int, default=0, metavar="MS",
+                        help="how long reads still give the old picture mode and backlight after a switch")
+    parser.add_argument("--no-level-push", action="store_true",
+                        help="never push volume or picture settings to a subscriber, only answer it once")
+    parser.add_argument("--tv-remote-file", default="", metavar="PATH",
+                        help="when this file appears, each line is done as by the TV's own remote: 'volume <n>', "
+                             "'mute on|off', 'backlight <n>' or 'picture <mode>'; the file is then removed")
     args = parser.parse_args()
     global REG_DELAY, HANG_NEW_EVERY
     REG_DELAY = args.reg_delay / 1000.0
@@ -1388,6 +1487,8 @@ def main():
     STATE.model = "55UB850V-ZA" if args.webos1 and args.model == parser.get_default("model") else args.model
     STATE.os_release = args.os_release
     STATE.picture_mode = args.picture_mode
+    STATE.mode_delay = args.mode_delay / 1000
+    STATE.level_push = not args.no_level_push
     STATE.wired = args.wired
     STATE.play_state = None if args.play_state == "none" else args.play_state
     STATE.media_deny = args.media_deny
@@ -1419,6 +1520,8 @@ def main():
                 asyncio.create_task(_stale_file_loop(args.stale_file))
             if args.media_file:
                 asyncio.create_task(_media_file_loop(args.media_file))
+            if args.tv_remote_file:
+                asyncio.create_task(_tv_remote_file_loop(args.tv_remote_file))
             if args.app_file:
                 asyncio.create_task(_app_file_loop(args.app_file))
             if args.drop_cmd_every > 0:

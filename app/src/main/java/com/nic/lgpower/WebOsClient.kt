@@ -439,11 +439,11 @@ class WebOsClient(appContext: Context) {
             }
         }
 
-        fun subscribe(uri: String, listener: (JSONObject?) -> Unit): String? {
+        fun subscribe(uri: String, listener: (JSONObject?) -> Unit, payload: JSONObject = JSONObject()): String? {
             val id = "s${seq.incrementAndGet()}"
             subscriptions[id] = listener
             val msg = JSONObject().apply {
-                put("id", id); put("type", "subscribe"); put("uri", uri); put("payload", JSONObject())
+                put("id", id); put("type", "subscribe"); put("uri", uri); put("payload", payload)
             }.toString()
             if (state != CmdState.READY || ws?.send(msg) != true) { subscriptions.remove(id); return null }
             return id
@@ -1219,8 +1219,11 @@ class WebOsClient(appContext: Context) {
 
     fun getVolume(): VolumeState? {
         if (buildWsRequest() == null) return null
-        val reply = commandSession().send("ssap://audio/getVolume", JSONObject())
-        val payload = (reply as? CmdReply.Ok)?.payload ?: return null
+        val reply = commandSession().send(VOLUME_URI, JSONObject())
+        return (reply as? CmdReply.Ok)?.payload?.let(::volumeOf)
+    }
+
+    private fun volumeOf(payload: JSONObject): VolumeState? {
         val nested = payload.optJSONObject("volumeStatus")
         noteSoundOutput(nested)
         val src = nested ?: payload
@@ -1263,27 +1266,22 @@ class WebOsClient(appContext: Context) {
         }
     }
 
+    private fun backlightQuery() = JSONObject().put("category", "picture").put("keys", JSONArray().put("backlight"))
+
+    private fun backlightOf(payload: JSONObject?) =
+        payload?.optJSONObject("settings")?.optString("backlight")?.toIntOrNull()
+
     fun getBrightness(): Int? {
         if (buildWsRequest() == null) return null
-        val reply = commandSession().send(
-            "ssap://settings/getSystemSettings",
-            JSONObject().put("category", "picture").put("keys", JSONArray().put("backlight"))
-        )
-        return (reply as? CmdReply.Ok)?.payload
-            ?.optJSONObject("settings")?.optString("backlight")?.toIntOrNull()
+        val reply = commandSession().send(SYSTEM_SETTINGS_URI, backlightQuery())
+        return backlightOf((reply as? CmdReply.Ok)?.payload)
     }
 
     private fun adjustBrightness(delta: Int): Result {
         if (buildWsRequest() == null) return Result.Error("No TV IP configured")
         val session = commandSession()
-        val current = run {
-            val r = session.send(
-                "ssap://settings/getSystemSettings",
-                JSONObject().put("category", "picture").put("keys", JSONArray().put("backlight"))
-            )
-            (r as? CmdReply.Ok)?.payload
-                ?.optJSONObject("settings")?.optString("backlight")?.toIntOrNull()
-        } ?: return Result.Error("Could not read backlight")
+        val current = backlightOf((session.send(SYSTEM_SETTINGS_URI, backlightQuery()) as? CmdReply.Ok)?.payload)
+            ?: return Result.Error("Could not read backlight")
         return setBrightness((current + delta).coerceIn(0, 100))
     }
 
@@ -1295,31 +1293,21 @@ class WebOsClient(appContext: Context) {
         if (buildWsRequest() == null) return null
         val session = commandSession()
         var brightness: Int? = null
-        var volume: Int? = null
-        var muted = false
+        var volume: VolumeState? = null
 
         val t1 = Thread {
-            val r = session.send("ssap://settings/getSystemSettings",
-                JSONObject().put("category", "picture").put("keys", JSONArray().put("backlight")))
-            brightness = (r as? CmdReply.Ok)?.payload
-                ?.optJSONObject("settings")?.optString("backlight")?.toIntOrNull()
+            val r = session.send(SYSTEM_SETTINGS_URI, backlightQuery())
+            brightness = backlightOf((r as? CmdReply.Ok)?.payload)
         }
         val t2 = Thread {
-            val r = session.send("ssap://audio/getVolume", JSONObject())
-            if (r is CmdReply.Ok) {
-                val p = r.payload
-                val nested = p?.optJSONObject("volumeStatus")
-                noteSoundOutput(nested)
-                val src = nested ?: p
-                volume = src?.optInt("volume", -1)?.takeIf { it >= 0 }
-                muted = if (nested != null) nested.optBoolean("muteStatus", false)
-                        else p?.optBoolean("muted", false) ?: false
-            }
+            val r = session.send(VOLUME_URI, JSONObject())
+            volume = (r as? CmdReply.Ok)?.payload?.let(::volumeOf)
         }
         t1.start(); t2.start()
         t1.join(5000); t2.join(5000)
 
-        return if (brightness == null && volume == null) null else TvState(brightness, volume, muted)
+        return if (brightness == null && volume == null) null
+        else TvState(brightness, volume?.volume, volume?.muted ?: false)
     }
 
     data class InputSource(val id: String, val label: String)
@@ -1678,14 +1666,28 @@ class WebOsClient(appContext: Context) {
     /** As [watchForegroundMedia], for which app is in front whether or not it plays anything. */
     fun watchForegroundApp(listener: (JSONObject?) -> Unit) = watchReport(FOREGROUND_APP_URI, listener)
 
-    private fun watchReport(uri: String, listener: (JSONObject?) -> Unit): () -> Unit {
+    /**
+     * Passes volume and mute to [listener] whenever the TV pushes them. A TV that refuses the
+     * subscription never calls it. Returns a stop function that unsubscribes.
+     */
+    fun watchVolume(listener: (VolumeState) -> Unit) =
+        watchReport(VOLUME_URI, { payload -> payload?.let(::volumeOf)?.let(listener) })
+
+    /**
+     * Passes the backlight level to [listener] whenever the TV pushes it. A TV that refuses the
+     * subscription never calls it. Returns a stop function that unsubscribes.
+     */
+    fun watchBrightness(listener: (Int) -> Unit) =
+        watchReport(SYSTEM_SETTINGS_URI, { backlightOf(it)?.let(listener) }, backlightQuery())
+
+    private fun watchReport(uri: String, listener: (JSONObject?) -> Unit, query: JSONObject = JSONObject()): () -> Unit {
         val thread = Thread {
             try {
                 while (true) {
                     // Rides the power watcher's session, as watchKeyboardFocus does, so this never
                     // connects on its own
                     val session = sharedCommandSession?.takeIf { it.state == CmdState.READY && it.ip == tvIp }
-                    val sub = session?.subscribe(uri, listener)
+                    val sub = session?.subscribe(uri, listener, query)
                     if (session == null || sub == null) {
                         // Short: a press right after opening the app should already have the state
                         Thread.sleep(250)
@@ -1997,6 +1999,8 @@ class WebOsClient(appContext: Context) {
         private const val POWER_STATE_URI = "ssap://com.webos.service.tvpower/power/getPowerState"
         private const val FOREGROUND_MEDIA_URI = "ssap://com.webos.media/getForegroundAppInfo"
         private const val FOREGROUND_APP_URI = "ssap://com.webos.applicationManager/getForegroundAppInfo"
+        private const val VOLUME_URI = "ssap://audio/getVolume"
+        private const val SYSTEM_SETTINGS_URI = "ssap://settings/getSystemSettings"
         private const val WATCH_RETRY_MS = 5_000L
         // How long a TV with no power service may still take connections after our turnOff
         private const val SHUTDOWN_MS = 10_000L

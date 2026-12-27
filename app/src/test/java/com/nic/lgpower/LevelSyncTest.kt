@@ -1,0 +1,65 @@
+package com.nic.lgpower
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LevelSyncTest {
+    private var now = -5_000L
+    private val sync = LevelSync { now }
+
+    @Test fun takesAnAnswerAndAPushWhenNothingIsGoingOn() {
+        assertTrue(sync.accepts(sync.asking()))
+        assertEquals(0L, sync.pushWait())
+    }
+
+    @Test fun answerAskedBeforeAModeChangeIsDropped() {
+        val old = sync.asking()
+        sync.modeChanged()
+        assertFalse(sync.accepts(old))
+        // The new mode's level, pushed or asked for, is what the slider is waiting for
+        assertEquals(0L, sync.pushWait())
+        assertTrue(sync.accepts(sync.asking()))
+    }
+
+    @Test fun theFingerOutranksTheTv() {
+        val before = sync.asking()
+        sync.dragging()
+        val during = sync.asking()
+        assertNull(sync.pushWait())
+        assertFalse(sync.accepts(during))
+        sync.released()
+        assertFalse(sync.accepts(before))
+        assertFalse(sync.accepts(during))
+        assertTrue(sync.accepts(sync.asking()))
+    }
+
+    @Test fun nothingIsTakenWhileAWriteIsOnItsWay() {
+        sync.writeStarted()
+        sync.writeStarted()
+        val during = sync.asking()
+        sync.writeDone()
+        assertNull(sync.pushWait())
+        sync.writeDone()
+        assertFalse(sync.accepts(during))
+        assertTrue(sync.accepts(sync.asking()))
+    }
+
+    @Test fun aLateEchoOfOurOwnChangeIsReadAgainInstead() {
+        sync.writeStarted()
+        sync.writeDone()
+        assertEquals(LevelSync.ECHO_MS, sync.pushWait())
+        now += LevelSync.ECHO_MS - 100
+        assertEquals(100L, sync.pushWait())
+        now += 100
+        assertEquals(0L, sync.pushWait())
+    }
+
+    @Test fun aShorterEchoNeverCutsALongerOneShort() {
+        sync.echoing(LevelSync.MUTE_ECHO_MS)
+        sync.echoing()
+        assertEquals(LevelSync.MUTE_ECHO_MS, sync.pushWait())
+    }
+}

@@ -58,6 +58,14 @@ and the icon fetch fails, which is the hint.
 
 `--model OLED55B9SLA` changes the `modelName` in `getSystemInfo` (default a C4), which decides the app's picture mode list. `--os-release 11.1.0` is the webOS version in the `hello` reply, which tells a 2026 6-series OLED from a 2016 one, and `--picture-mode personalized` is the mode the TV starts in.
 
+### Volume and picture flags
+
+Each picture mode keeps its own backlight level. `--mode-delay <ms>` makes reads give the old mode
+and level for that long after a switch, like a set that needs a moment. Subscriptions to `getVolume`
+and `getSystemSettings` are pushed every change; `--no-level-push` stops that. `--tv-remote-file <path>`
+is the TV's own remote: write lines of `volume <n>`, `mute on|off`, `backlight <n>` or `picture <mode>`
+to it.
+
 ### webOS 1 mode
 
 `--webos1` behaves like a 2014 set on webOS 1.4: `getPowerState`, `turnOffScreen`, `turnOnScreen`,
