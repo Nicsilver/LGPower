@@ -13,6 +13,11 @@ object ReleaseNotes {
     fun since(lastSeenCode: Int) = all.filter { it.code > lastSeenCode }
 
     val all = listOf(
+        Release(56, "1.44.1", "2026-12-27", listOf(
+            "Volume and brightness now follow the TV, also when you use its own remote or change the picture mode",
+            "Dragging a slider always ends on the level you let go at",
+            "New in the Input menu: TV, for antenna and cable channels",
+        )),
         Release(55, "1.44.0", "2026-12-27", listOf(
             "New keyboard with two modes. Direct sends every letter to the TV as you type. Type and send works as before, and now stays open after sending",
             "Backspace and Enter from the phone now work on the TV. Hold the Backspace button to clear the TV's text field",
