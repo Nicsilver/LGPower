@@ -79,7 +79,6 @@ class MainActivity : AppCompatActivity() {
     private var playToggleIp: String? = null
     // A recreated activity never dismisses the old keyboard sheet, so its watcher is stopped here too
     private var stopKeyboardFocus: (() -> Unit)? = null
-    private val levelsInterval = 5_000L
 
     private enum class TvStatus { CHECKING, CONNECTED, SEARCHING, PAIRING, DISCONNECTED }
     @Volatile private var tvConnected = false
@@ -121,7 +120,11 @@ class MainActivity : AppCompatActivity() {
                 Thread {
                     try { sendBrightness(level) } finally {
                         brightnessSending.set(false)
-                        runOnUiThread { brightnessSync.writeDone() }
+                        runOnUiThread {
+                            brightnessSync.writeDone()
+                            // The drag was taken away while this level was on its way
+                            if (brightnessSendRunnable == null) scheduleBrightnessRefresh()
+                        }
                     }
                 }.start()
             }
@@ -214,6 +217,7 @@ class MainActivity : AppCompatActivity() {
             onTapUp   = { volumeActions.step(true) },
             onTapDown = { volumeActions.step(false) },
             onDragEnd = volumeActions::dragEnd,
+            onDragCancel = volumeActions::dragCancel,
             onDragMove = volumeActions::dragTo,
             swipeEnabled = volumeActions::swipeEnabled
         )
@@ -534,8 +538,9 @@ class MainActivity : AppCompatActivity() {
         stopPlayStateWatch()
         stopLevelWatch()
         stopForegroundAppWatch()
-        statusHandler.removeCallbacks(levelsRefresh)
+        levelsPoll.stop()
         statusHandler.removeCallbacks(modeChangeRead)
+        brightnessSync.forgetSteps()
         statusHandler.removeCallbacks(volumeEchoRead)
         statusHandler.removeCallbacks(brightnessEchoRead)
     }
@@ -827,28 +832,25 @@ class MainActivity : AppCompatActivity() {
                 screenOffButton.set(p.isOn && p.screenOff)
             }
         }
-        // On every report, not only a change of status: the status outlives a pause, the poll does not
-        statusHandler.removeCallbacks(levelsRefresh)
-        if (tvConnected) statusHandler.post(levelsRefresh)
+        levelsPoll.report(tvConnected)
         // Refreshes the cached input list so the after-wake picker has it with the TV off
         if (tvConnected && !wasOn) Thread { client.getExternalInputList() }.start()
     }
 
     // Not every TV pushes changes, so the levels are also polled while it is on
-    private val levelsRefresh = object : Runnable {
-        override fun run() {
-            if (!tvConnected || stopWatching == null) return
-            val askedBrightness = brightnessSync.asking()
-            val askedVolume = volumeSync.asking()
-            Thread {
-                val s = client.getTvState() ?: return@Thread
-                runOnUiThread {
-                    s.brightness?.let { showTvBrightness(it, askedBrightness) }
-                    s.volume?.let { if (volumeSync.accepts(askedVolume)) setVolumeState(it, s.muted) }
-                }
-            }.start()
-            statusHandler.postDelayed(this, levelsInterval)
-        }
+    private val levelsPoll = LevelsPoll(5_000, { tick, ms -> statusHandler.postDelayed(tick, ms) },
+        statusHandler::removeCallbacks, ::readLevels)
+
+    private fun readLevels() {
+        val askedBrightness = brightnessSync.asking()
+        val askedVolume = volumeSync.asking()
+        Thread {
+            val s = client.getTvState() ?: return@Thread
+            runOnUiThread {
+                s.brightness?.let { if (brightnessSync.acceptsPoll(askedBrightness)) setBrightnessBar(it) }
+                s.volume?.let { if (volumeSync.acceptsPoll(askedVolume)) setVolumeState(it, s.muted) }
+            }
+        }.start()
     }
 
     private fun tvIsOn() =
@@ -1181,6 +1183,16 @@ class MainActivity : AppCompatActivity() {
             }.start()
         }
 
+        override fun dragCancel(level: Int) {
+            dragging = false
+            volumeSync.released()
+            if (stepping && sendRunnable != null) volumeSync.writeDone()
+            statusHandler.removeCallbacks(sendLoop)
+            sendRunnable = null
+            setVolumeState(level, currentMuted)
+            scheduleVolumeRefresh()
+        }
+
         override fun swipeEnabled() = appPrefs.getBoolean(PREF_VOLUME_SWIPE, true)
     }
 
@@ -1257,14 +1269,8 @@ class MainActivity : AppCompatActivity() {
         setupPillDrag(
             pillId = R.id.brightness_pill,
             barId  = R.id.brightness_bar,
-            onTapUp   = { val lvl = ((currentBrightness ?: 50) + 5).coerceIn(0, 100)
-                          setBrightnessBar(lvl)
-                          brightnessNotice.begin()
-                          writeBrightness(lvl) },
-            onTapDown = { val lvl = ((currentBrightness ?: 50) - 5).coerceIn(0, 100)
-                          setBrightnessBar(lvl)
-                          brightnessNotice.begin()
-                          writeBrightness(lvl) },
+            onTapUp   = { stepBrightness(5) },
+            onTapDown = { stepBrightness(-5) },
             onDragEnd = { level ->
                 if (brightnessSendRunnable == null) brightnessNotice.begin()
                 statusHandler.removeCallbacks(brightnessSendLoop)
@@ -1272,6 +1278,13 @@ class MainActivity : AppCompatActivity() {
                 setBrightnessBar(level)
                 brightnessSync.released()
                 writeBrightness(level)
+            },
+            onDragCancel = { level ->
+                statusHandler.removeCallbacks(brightnessSendLoop)
+                brightnessSendRunnable = null
+                setBrightnessBar(level)
+                brightnessSync.released()
+                scheduleBrightnessRefresh()
             },
             onDragMove = { level ->
                 brightnessSync.dragging()
@@ -1335,6 +1348,7 @@ class MainActivity : AppCompatActivity() {
         onTapUp: () -> Unit,
         onTapDown: () -> Unit,
         onDragEnd: (Int) -> Unit,
+        onDragCancel: (Int) -> Unit,
         onDragMove: ((Int) -> Unit)? = null,
         swipeEnabled: () -> Boolean = { true },
         onActionUp: (() -> Unit)? = null
@@ -1404,9 +1418,8 @@ class MainActivity : AppCompatActivity() {
 
             override fun onDragEnd(level: Int) = onDragEnd.invoke(level)
 
-            // A drag the system takes away still ends, or its send loop and hold on the level stay
             override fun onCancel(draggedTo: Int?) {
-                draggedTo?.let(onDragEnd)
+                draggedTo?.let(onDragCancel)
             }
 
             override fun onLifted() {
@@ -1419,6 +1432,8 @@ class MainActivity : AppCompatActivity() {
     private val volumeEchoRead = Runnable { readVolume() }
 
     private fun readVolume() {
+        // Left meanwhile: a read would reconnect in the background
+        if (stopWatching == null) return
         val asked = volumeSync.asking()
         Thread {
             val state = client.getVolume() ?: return@Thread
@@ -1461,6 +1476,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun stepBrightness(by: Int) {
+        brightnessNotice.begin()
+        if (brightnessSync.holdStep(by)) return
+        val level = ((currentBrightness ?: 50) + by).coerceIn(0, 100)
+        setBrightnessBar(level)
+        writeBrightness(level)
+    }
+
     private fun writeBrightness(level: Int) {
         brightnessSync.writeStarted()
         Thread {
@@ -1474,18 +1497,27 @@ class MainActivity : AppCompatActivity() {
 
     private val brightnessRefreshRunnable = Runnable { readBrightness() }
     private val brightnessEchoRead = Runnable { readBrightness() }
-    private val modeChangeRead = Runnable { readBrightness() }
-
-    private fun readBrightness() {
-        val asked = brightnessSync.asking()
-        Thread {
-            val level = client.getBrightness() ?: return@Thread
-            runOnUiThread { showTvBrightness(level, asked) }
-        }.start()
+    private var modePick = 0
+    private val modeChangeRead = Runnable {
+        val pick = modePick
+        readBrightness { takeHeldSteps(pick) }
     }
 
-    private fun showTvBrightness(level: Int, asked: Int) {
-        if (brightnessSync.accepts(asked)) setBrightnessBar(level)
+    private fun takeHeldSteps(pick: Int) {
+        val by = brightnessSync.modeSettled(pick)
+        if (by != 0) stepBrightness(by)
+    }
+
+    private fun readBrightness(then: () -> Unit = {}) {
+        if (stopWatching == null) return
+        val asked = brightnessSync.asking()
+        Thread {
+            val level = client.getBrightness()
+            runOnUiThread {
+                if (level != null && brightnessSync.accepts(asked)) setBrightnessBar(level)
+                then()
+            }
+        }.start()
     }
 
     private fun scheduleBrightnessRefresh() {
@@ -1657,11 +1689,16 @@ class MainActivity : AppCompatActivity() {
 
     // Each picture mode has a brightness of its own, so the level is read again after a switch
     private fun setPictureMode(mode: String) {
-        brightnessSync.modeChanged()
+        val pick = brightnessSync.modeChanged()
+        modePick = pick
         statusHandler.removeCallbacks(modeChangeRead)
         runCommand({ client.setPictureMode(mode) }, { result ->
-            if (result is WebOsClient.Result.Success && stopWatching != null)
-                LevelSync.MODE_CHANGE_READS_MS.forEach { statusHandler.postDelayed(modeChangeRead, it) }
+            when {
+                pick != modePick || stopWatching == null -> {}
+                result is WebOsClient.Result.Success ->
+                    LevelSync.MODE_CHANGE_READS_MS.forEach { statusHandler.postDelayed(modeChangeRead, it) }
+                else -> takeHeldSteps(pick)
+            }
         }) { Thread(it).start() }
     }
 

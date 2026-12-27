@@ -66,6 +66,7 @@ private object NoActions : RemoteActions {
         override fun step(up: Boolean) {}
         override fun dragTo(level: Int) {}
         override fun dragEnd(level: Int) {}
+        override fun dragCancel(level: Int) {}
         override fun swipeEnabled() = false
     }
     override fun arrow(arrow: Arrow) = object : HoldKey {

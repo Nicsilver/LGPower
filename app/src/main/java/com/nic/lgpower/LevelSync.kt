@@ -9,11 +9,17 @@ internal class LevelSync(private val now: () -> Long = { System.nanoTime() / 1_0
     private var writes = 0
     private var held = false
     private var echoUntil: Long? = null
+    private var modePick = 0
+    private var modePending = false
+    private var heldSteps = 0
 
     /** Taken before asking the TV, and handed to [accepts] with the answer. */
     fun asking(): Int = changes
 
     fun accepts(asked: Int): Boolean = !held && writes == 0 && asked == changes
+
+    /** As [accepts], for the routine poll: a change still settling has a read of its own coming. */
+    fun acceptsPoll(asked: Int): Boolean = accepts(asked) && pushWait() == 0L
 
     /**
      * For what the TV pushes by itself: 0 to show it, or how long to wait before reading the level
@@ -24,7 +30,7 @@ internal class LevelSync(private val now: () -> Long = { System.nanoTime() / 1_0
         return ((echoUntil ?: return 0) - now()).coerceAtLeast(0)
     }
 
-    fun dragging() { held = true; changes++ }
+    fun dragging() { held = true; changes++; forgetSteps() }
     fun released() { held = false; echoing() }
     fun writeStarted() { writes++; changes++ }
     fun writeDone() { writes--; echoing() }
@@ -36,8 +42,22 @@ internal class LevelSync(private val now: () -> Long = { System.nanoTime() / 1_0
         echoUntil = maxOf(echoUntil ?: until, until)
     }
 
-    /** The TV is switching picture mode, so earlier questions were about the old one. */
-    fun modeChanged() { changes++ }
+    /**
+     * The TV is switching picture mode, so earlier questions were about the old one, and a step
+     * would start from its level. Returns what [modeSettled] wants once the new level was read.
+     */
+    fun modeChanged(): Int { changes++; modePending = true; return ++modePick }
+
+    /** Keeps a step of [by] for [modeSettled]; false when there is nothing to wait for. */
+    fun holdStep(by: Int): Boolean {
+        if (modePending) heldSteps += by
+        return modePending
+    }
+
+    /** The steps kept meanwhile, to take now. A newer switch keeps them waiting. */
+    fun modeSettled(pick: Int): Int = if (pick != modePick) 0 else heldSteps.also { forgetSteps() }
+
+    fun forgetSteps() { modePending = false; heldSteps = 0 }
 
     companion object {
         const val ECHO_MS = 700L

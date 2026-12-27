@@ -5,6 +5,8 @@ interface LevelActions {
     fun step(up: Boolean)
     fun dragTo(level: Int)
     fun dragEnd(level: Int)
+    /** The drag was taken away at [level], which is not sent: nobody chose it. */
+    fun dragCancel(level: Int)
     fun swipeEnabled(): Boolean
 }
 

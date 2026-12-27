@@ -140,14 +140,20 @@ class LevelSlider(
     }
 
     override fun onDragEnd(level: Int) {
-        dragLevel = null
-        this.level = level
-        show()
+        letGo(level)
         actions.dragEnd(level)
     }
 
     override fun onCancel(draggedTo: Int?) {
-        if (draggedTo != null) onDragEnd(draggedTo)
+        if (draggedTo == null) return
+        letGo(draggedTo)
+        actions.dragCancel(draggedTo)
+    }
+
+    private fun letGo(level: Int) {
+        dragLevel = null
+        this.level = level
+        show()
     }
 
     private companion object {
