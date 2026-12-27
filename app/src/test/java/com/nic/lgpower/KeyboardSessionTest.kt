@@ -1,0 +1,252 @@
+package com.nic.lgpower
+
+import com.nic.lgpower.WebOsClient.TypeResult
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+private class FakeField : KeyboardField {
+    override var text = ""
+    override var composingStart = -1
+    override var composingEnd = -1
+    var closed = false
+    val failures = mutableListOf<String>()
+    override fun replace(text: String) {
+        this.text = text
+        composingStart = -1
+        composingEnd = -1
+    }
+    override fun render() {}
+    override fun close() { closed = true }
+    override fun failed(message: String) { failures.add(message) }
+}
+
+private class Sheet(mode: KeyboardMode = KeyboardMode.SEND, searchOnly: Boolean = false) {
+    val field = FakeField()
+    val sent = mutableListOf<TypeOp>()
+    val saved = mutableListOf<KeyboardMode>()
+    var time = 10_000L
+    private var done: ((TypeResult) -> Unit)? = null
+    val session = KeyboardSession(mode, searchOnly, field, { op, d -> sent.add(op); done = d }, { saved.add(it) }, { time })
+
+    fun type(text: String, composingFrom: Int = -1) {
+        field.text = text
+        field.composingStart = composingFrom
+        field.composingEnd = if (composingFrom < 0) -1 else text.length
+        session.textChanged()
+    }
+
+    fun answer(result: TypeResult = TypeResult.Typed) {
+        val d = done!!
+        done = null
+        d(result)
+    }
+
+    fun drain() { while (done != null) answer() }
+
+    /** What the TV's field holds after the calls so far, starting from [initial]. */
+    fun tv(initial: String = ""): String {
+        var tv = initial
+        for (op in sent) tv = when (op) {
+            is TypeOp.Insert -> tv + op.text
+            is TypeOp.SendDraft -> tv + op.text
+            is TypeOp.Delete -> tv.substring(0, tv.offsetByCodePoints(tv.length, -minOf(op.count, tv.codePointCount(0, tv.length))))
+            else -> tv
+        }
+        return tv
+    }
+}
+
+class KeyboardSessionTest {
+    @Test fun directSendsEachChangeAndTheTvEndsUpWithTheField() {
+        val s = Sheet(KeyboardMode.DIRECT)
+        for (t in listOf("h", "he", "hel", "teh", "the ", "the cat", "the ", "the dog\nnow")) s.type(t)
+        s.drain()
+        assertEquals("the dog now", s.tv())
+    }
+
+    @Test fun directBackspaceOnAnEmptyEchoDeletesOnTheTv() {
+        val s = Sheet(KeyboardMode.DIRECT)
+        assertTrue(s.session.emptyBackspace(BackspaceSource.IME))
+        s.drain()
+        assertEquals(listOf<TypeOp>(TypeOp.Delete(1)), s.sent)
+    }
+
+    @Test fun directEnterSendsWhatIsPendingThenEnterAndClearsTheEcho() {
+        val s = Sheet(KeyboardMode.DIRECT)
+        s.type("ab")
+        s.type("ab한", composingFrom = 2)
+        s.session.action()
+        s.drain()
+        assertEquals(listOf(TypeOp.Insert("ab"), TypeOp.Insert("한"), TypeOp.Enter), s.sent)
+        assertEquals("", s.field.text)
+    }
+
+    @Test fun directHoldsAComposedSyllableUntilItIsCommitted() {
+        val s = Sheet(KeyboardMode.DIRECT)
+        s.type("ㅎ", composingFrom = 0)
+        s.type("하", composingFrom = 0)
+        assertTrue(s.sent.isEmpty())
+        // finishComposingText changes no text
+        s.type("하")
+        s.drain()
+        assertEquals("하", s.tv())
+    }
+
+    @Test fun deletingTheLastLetterDoesNotAlsoDeleteOnTheTv() {
+        val s = Sheet()
+        s.type("a")
+        // The keyboard empties the field, then reports the same press as a DEL key
+        s.type("")
+        assertTrue(s.session.emptyBackspace(BackspaceSource.KEY))
+        assertTrue(s.sent.isEmpty())
+        s.time += 700
+        assertTrue(s.session.emptyBackspace(BackspaceSource.IME))
+        s.drain()
+        assertEquals(listOf<TypeOp>(TypeOp.Delete(1)), s.sent)
+    }
+
+    @Test fun backspaceWithTextInTheFieldIsLeftToTheField() {
+        val s = Sheet()
+        s.type("ab")
+        assertFalse(s.session.emptyBackspace(BackspaceSource.KEY))
+        assertTrue(s.sent.isEmpty())
+    }
+
+    @Test fun emptyFieldShowsKeysAndEnterPressesEnterOnTheTv() {
+        val s = Sheet()
+        assertEquals(FieldButtons.KEYS, s.session.buttons)
+        s.type("x")
+        assertEquals(FieldButtons.SEND, s.session.buttons)
+        s.type("")
+        s.session.action()
+        assertEquals(listOf<TypeOp>(TypeOp.Enter), s.sent)
+        assertFalse(s.field.closed)
+    }
+
+    @Test fun aSentDraftClearsTheFieldAndKeepsTheSheet() {
+        val s = Sheet()
+        s.type("stranger things")
+        s.session.action()
+        s.session.action()
+        assertTrue(s.session.sending)
+        s.answer()
+        assertEquals(listOf<TypeOp>(TypeOp.SendDraft("stranger things")), s.sent)
+        assertEquals("", s.field.text)
+        assertFalse(s.session.sending)
+        assertFalse(s.field.closed)
+        assertEquals(FieldButtons.KEYS, s.session.buttons)
+    }
+
+    @Test fun lettersTypedWhileTheDraftWasOnItsWayStay() {
+        val s = Sheet()
+        s.type("ab")
+        s.session.action()
+        s.type("abc")
+        s.answer()
+        assertEquals("c", s.field.text)
+    }
+
+    @Test fun aFailedSendKeepsTheDraftAndSaysWhy() {
+        val s = Sheet()
+        s.type("abc")
+        s.session.action()
+        s.answer(TypeResult.Failed("Not connected"))
+        assertEquals("abc", s.field.text)
+        assertEquals(KeyboardStatus("Not connected", true), s.session.status)
+        assertFalse(s.session.sending)
+        s.type("abcd")
+        assertNull(s.session.status)
+    }
+
+    @Test fun aFailureInDirectClearsTheEchoAndDropsWhatWaits() {
+        val s = Sheet(KeyboardMode.DIRECT)
+        s.type("a")
+        s.type("ab")
+        s.answer(TypeResult.NeedsPairing)
+        assertEquals("", s.field.text)
+        assertEquals("Accept pairing on your TV, then try again", s.session.status?.text)
+        assertEquals(1, s.sent.size)
+        s.type("z")
+        assertEquals(TypeOp.Insert("z"), s.sent.last())
+    }
+
+    @Test fun switchingModesKeepsTheDraftAndNeverSendsIt() {
+        val s = Sheet()
+        s.type("draft")
+        s.session.switchMode(KeyboardMode.DIRECT)
+        assertEquals("", s.field.text)
+        assertTrue(s.sent.isEmpty())
+        s.type("x")
+        s.drain()
+        s.session.switchMode(KeyboardMode.SEND)
+        assertEquals("draft", s.field.text)
+        s.drain()
+        assertEquals(listOf<TypeOp>(TypeOp.Insert("x")), s.sent)
+        assertEquals(listOf(KeyboardMode.DIRECT, KeyboardMode.SEND), s.saved)
+    }
+
+    @Test fun refusedInDirectTurnsIntoSearchWithTheTypedTextKept() {
+        val s = Sheet(KeyboardMode.DIRECT)
+        s.type("c")
+        s.type("cats")
+        s.answer(TypeResult.Refused)
+        assertTrue(s.session.searchOnly)
+        assertEquals("cats", s.field.text)
+        assertEquals(FieldButtons.SEARCH, s.session.buttons)
+        assertEquals(KeyboardSession.SEARCH_ONLY_MESSAGE, s.session.status?.text)
+        assertEquals("Search the web on the TV…", s.session.placeholder)
+        s.type("cats and dogs")
+        assertEquals(1, s.sent.size)
+        assertFalse(s.session.emptyBackspace(BackspaceSource.KEY))
+        s.session.action()
+        assertEquals(TypeOp.Search("cats and dogs"), s.sent.last())
+        s.answer()
+        assertTrue(s.field.closed)
+    }
+
+    @Test fun liftingTheRefusalBringsTheModesBackWithoutClaimingAnEcho() {
+        val s = Sheet(KeyboardMode.DIRECT, searchOnly = true)
+        s.type("cats")
+        assertTrue(s.sent.isEmpty())
+        s.session.refusalLifted()
+        assertFalse(s.session.searchOnly)
+        assertEquals("", s.field.text)
+        s.session.switchMode(KeyboardMode.SEND)
+        assertEquals("cats", s.field.text)
+    }
+
+    @Test fun aHintShowsInBothModesWithNoFieldOnTheTv() {
+        for (mode in KeyboardMode.entries) {
+            val s = Sheet(mode)
+            s.session.focusChanged(KeyboardFocus.NO_FIELD)
+            assertEquals("Select a text field on the TV first", s.session.status?.text)
+        }
+    }
+
+    @Test fun backspaceButtonKeepsTheEchoInStep() {
+        val s = Sheet(KeyboardMode.DIRECT)
+        s.type("a😀")
+        s.session.backspaceButton()
+        assertEquals("a", s.field.text)
+        s.session.backspaceButton()
+        s.session.backspaceButton()
+        s.drain()
+        assertEquals("ke", s.tv("key"))
+    }
+
+    @Test fun holdClearsWhatTheTvReportsAndSaysWhenItCannot() {
+        val s = Sheet(KeyboardMode.DIRECT)
+        assertFalse(s.session.clearField(null))
+        assertFalse(s.session.clearField(0))
+        s.type("ab")
+        s.type("abcd")
+        assertTrue(s.session.clearField(9))
+        s.drain()
+        assertEquals(TypeOp.Delete(13), s.sent.last())
+        assertEquals("", s.field.text)
+        assertEquals("", s.tv("blueberry"))
+    }
+}

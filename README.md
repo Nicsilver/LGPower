@@ -33,7 +33,7 @@ LG Power is a free, open source Android remote for LG webOS TVs. It talks to the
 - **D-pad, OK, Back, Home, Input, Mute**, with hold-to-repeat on the d-pad. Volume and brightness are sliders you can also tap; the brightness slider can be swapped for channel buttons.
 - **App shortcuts**: up to eight, picked from the apps installed on your TV. A new TV starts with the streaming apps it has.
 - **Touchpad**: tap and drag straight from the button to move the pointer, or hold it to lock a full-screen cursor pad.
-- **Keyboard**: type on the phone, send to the TV. Works in the TV's search and browser.
+- **Keyboard**: type on the phone and send, or type letter by letter straight on the TV, with Backspace and Enter. Works in the TV's search and browser.
 - **Media keys**: rewind, play, pause and forward behind a Media button; the colour keys behind Colors.
 - **Numpad** with channel rocker, OK, LIST, Guide, Info, subtitles, Exit and Live TV.
 - **Picture mode, sound mode and input** pickers, and a Screen Off that blanks the panel without putting the TV in standby.

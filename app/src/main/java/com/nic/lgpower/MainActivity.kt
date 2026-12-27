@@ -20,14 +20,10 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.animation.LinearInterpolator
 import android.view.WindowManager
-import android.view.inputmethod.EditorInfo
 import androidx.appcompat.content.res.AppCompatResources
 import android.graphics.drawable.GradientDrawable
 import android.widget.EditText
-import android.widget.ImageButton
-import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.core.widget.doAfterTextChanged
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import java.util.concurrent.atomic.AtomicBoolean
@@ -1601,136 +1597,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showTextInputDialog() {
-        val dialog = android.app.Dialog(this)
-        dialog.setContentView(R.layout.dialog_keyboard_input)
-        dialog.window?.apply {
-            setBackgroundDrawableResource(android.R.color.transparent)
-            setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
-            setGravity(android.view.Gravity.BOTTOM)
-            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
-            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            setDimAmount(0.88f)
-            attributes = attributes.also { it.windowAnimations = android.R.style.Animation_InputMethod }
-        }
-
-        val theme = ThemeManager.getActiveTheme(this)
-        val d = resources.displayMetrics.density
-
-        dialog.findViewById<LinearLayout>(R.id.keyboard_card).background = GradientDrawable().apply {
-            setColor(theme.circleBtnBg)
-            cornerRadius = 23 * d
-        }
-
-        val editText = dialog.findViewById<EditText>(R.id.keyboard_input)
-        editText.setTextColor(theme.primaryText)
-        editText.setHintTextColor(theme.secondaryText)
-
-        val sendBtn = dialog.findViewById<ImageButton>(R.id.keyboard_send)
-        sendBtn.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.parseColor("#555555"))
-        }
-        sendBtn.imageTintList = ColorStateList.valueOf(Color.WHITE)
-
-        val status = dialog.findViewById<TextView>(R.id.keyboard_status)
-        status.background = GradientDrawable().apply {
-            setColor(theme.circleBtnBg)
-            cornerRadius = 16 * d
-        }
-        // The error stays up until the next send; the focus hint comes and goes with the TV.
-        // Once the TV has refused typing, Send opens the text as a web search on the TV instead
-        var error: String? = null
-        var focus = KeyboardFocus.UNKNOWN
-        var searchOnly = TypingSupport.isRefused(appPrefs)
-        fun showStatus() {
-            val e = error
-            when {
-                e != null -> { status.text = e; status.setTextColor(0xFFE05555.toInt()) }
-                searchOnly -> {
-                    status.text = "Newer LG TVs (webOS 25 and 26) block typing from apps. Send searches the web on the TV instead."
-                    status.setTextColor(theme.secondaryText)
-                }
-                focus == KeyboardFocus.NO_FIELD -> {
-                    status.text = "Select a text field on the TV first"
-                    status.setTextColor(theme.secondaryText)
-                }
-                else -> { status.text = ""; status.visibility = View.GONE; return }
-            }
-            status.visibility = View.VISIBLE
-        }
-        if (searchOnly) showStatus()
-        // A firmware update lifts the refusal; the version is read now, so the sheet leaves search
-        // mode on its own when the TV reports a new one
-        Thread {
-            client.refreshSoftwareVersion()
-            if (searchOnly && !TypingSupport.isRefused(appPrefs)) runOnUiThread {
-                if (!dialog.isShowing) return@runOnUiThread
-                searchOnly = false
-                showStatus()
-            }
-        }.start()
-
-        fun send() {
-            // The IME's Send action still fires while the button is disabled for a send in flight
-            if (!sendBtn.isEnabled) return
-            val text = editText.text.toString()
-            if (text.isEmpty()) { dialog.dismiss(); return }
-            sendBtn.isEnabled = false
-            window.decorView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            val search = searchOnly
-            Thread {
-                val result: WebOsClient.TypeResult = if (search) {
-                    when (val r = client.openInBrowser(text)) {
-                        is WebOsClient.Result.Success -> WebOsClient.TypeResult.Typed
-                        is WebOsClient.Result.NeedsPairing -> WebOsClient.TypeResult.NeedsPairing
-                        is WebOsClient.Result.Error -> WebOsClient.TypeResult.Failed(
-                            if (isPermissionError(r.message)) "This TV won't open links from this app" else r.message)
-                    }
-                } else client.typeText(text)
-                if (result is WebOsClient.TypeResult.Refused) TypingSupport.markRefused(appPrefs)
-                runOnUiThread {
-                    sendBtn.isEnabled = true
-                    if (result is WebOsClient.TypeResult.Typed) { dialog.dismiss(); return@runOnUiThread }
-                    if (result is WebOsClient.TypeResult.Refused) searchOnly = true
-                    if (!dialog.isShowing) {
-                        if (result is WebOsClient.TypeResult.Failed && !isFinishing)
-                            Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
-                        return@runOnUiThread
-                    }
-                    error = when (result) {
-                        is WebOsClient.TypeResult.NeedsPairing -> "Accept pairing on your TV, then try again"
-                        is WebOsClient.TypeResult.Failed -> result.message.ifEmpty { "The TV rejected the text" }
-                        else -> null
-                    }
-                    showStatus()
-                }
-            }.start()
-        }
-
-        sendBtn.setOnClickListener { send() }
-        editText.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_SEND) { send(); true } else false
-        }
-        editText.doAfterTextChanged { if (error != null) { error = null; showStatus() } }
-
-        val stopFocusWatch = client.watchKeyboardFocus { f ->
-            runOnUiThread {
-                if (!dialog.isShowing) return@runOnUiThread
-                focus = f
-                showStatus()
-            }
-        }
-
-        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
-        stopKeyboardFocus = stopFocusWatch
-        dialog.setOnDismissListener {
-            stopFocusWatch()
-            stopKeyboardFocus = null
-            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED)
-        }
-
-        dialog.show()
-        editText.requestFocus()
+        stopKeyboardFocus = KeyboardSheet(this, client, appPrefs) { stopKeyboardFocus = null }.show()
     }
 
     private fun setRepeatListener(view: View, block: () -> WebOsClient.Result) {

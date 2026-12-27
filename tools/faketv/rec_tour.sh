@@ -44,7 +44,7 @@ mark "Hold Touchpad to lock a cursor pad"
 swipe 539 723 539 723 1250 0.15; swipe 300 1000 800 1300 380 0.1; swipe 800 1300 400 1500 380 0.15; tap 648 2054 0.4; tap 902 254 0.5
 
 mark "Type with your keyboard"
-tap 801 723 1.1; type_word "planet"; tap 540 2181 0.01 60; type_word "earth"; sleep 0.35; tap 978 1425 0.8
+tap 801 723 1.1; type_word "planet"; tap 540 2181 0.01 60; type_word "earth"; sleep 0.35; tap 978 1411 0.8; key BACK 0.3; key BACK 0.5
 
 mark "Media keys"
 tap 539 1821 0.7; tap 417 2085 0.35; tap 657 2085 0.35; tap 897 2085 0.5; $ADB -s $S shell input tap 980 640; sleep 0.4

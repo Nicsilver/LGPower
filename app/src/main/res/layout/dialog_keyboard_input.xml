@@ -15,39 +15,147 @@
         android:layout_marginBottom="8dp"
         android:paddingHorizontal="16dp"
         android:paddingVertical="10dp"
-        android:textSize="13sp"
+        android:textSize="14sp"
+        android:lineSpacingExtra="2sp"
+        android:accessibilityLiveRegion="polite"
         android:visibility="gone" />
 
     <LinearLayout
         android:id="@+id/keyboard_card"
         android:layout_width="match_parent"
-        android:layout_height="46dp"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
-        android:paddingStart="16dp"
-        android:paddingEnd="5dp">
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
 
-        <EditText
-            android:id="@+id/keyboard_input"
-            android:layout_width="0dp"
-            android:layout_weight="1"
-            android:layout_height="match_parent"
-            android:background="@null"
-            android:textSize="15sp"
-            android:inputType="text"
-            android:imeOptions="actionSend"
-            android:singleLine="true"
-            android:hint="Type here…" />
+        <LinearLayout
+            android:id="@+id/keyboard_modes"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="6dp"
+            android:layout_marginTop="6dp"
+            android:baselineAligned="false"
+            android:orientation="horizontal">
 
-        <ImageButton
-            android:id="@+id/keyboard_send"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
-            android:src="@drawable/ic_send"
-            android:scaleType="center"
-            android:stateListAnimator="@null"
-            android:contentDescription="Send" />
+            <LinearLayout
+                android:id="@+id/keyboard_mode_send"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:minHeight="50dp"
+                android:gravity="center"
+                android:paddingHorizontal="6dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:contentDescription="Type and send">
 
+                <ImageView
+                    android:id="@+id/keyboard_mode_send_icon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:src="@drawable/ic_kb_pen"
+                    android:importantForAccessibility="no" />
+
+                <TextView
+                    android:id="@+id/keyboard_mode_send_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="9dp"
+                    android:gravity="center"
+                    android:maxLines="2"
+                    android:text="Type and send"
+                    android:textSize="16sp"
+                    android:textStyle="bold"
+                    android:importantForAccessibility="no" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/keyboard_mode_direct"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:minHeight="50dp"
+                android:gravity="center"
+                android:paddingHorizontal="6dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:contentDescription="Direct">
+
+                <ImageView
+                    android:id="@+id/keyboard_mode_direct_icon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:src="@drawable/ic_kb_tv"
+                    android:importantForAccessibility="no" />
+
+                <TextView
+                    android:id="@+id/keyboard_mode_direct_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="9dp"
+                    android:gravity="center"
+                    android:maxLines="2"
+                    android:text="Direct"
+                    android:textSize="16sp"
+                    android:textStyle="bold"
+                    android:importantForAccessibility="no" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="16dp"
+            android:paddingEnd="4dp">
+
+            <ImageView
+                android:id="@+id/keyboard_tv"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:layout_marginEnd="10dp"
+                android:src="@drawable/ic_kb_tv"
+                android:importantForAccessibility="no"
+                android:visibility="gone" />
+
+            <com.nic.lgpower.KeyboardInput
+                android:id="@+id/keyboard_input"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="@null"
+                android:gravity="center_vertical"
+                android:importantForAutofill="no"
+                android:inputType="text"
+                android:padding="0dp"
+                android:textSize="16sp" />
+
+            <ImageButton
+                android:id="@+id/keyboard_backspace"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:src="@drawable/ic_kb_backspace"
+                android:scaleType="center"
+                android:contentDescription="Backspace on the TV" />
+
+            <ImageButton
+                android:id="@+id/keyboard_enter"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:src="@drawable/ic_kb_enter"
+                android:scaleType="center"
+                android:contentDescription="Enter on the TV" />
+
+            <ImageButton
+                android:id="@+id/keyboard_send"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:src="@drawable/ic_send"
+                android:scaleType="center"
+                android:stateListAnimator="@null"
+                android:contentDescription="Send"
+                android:visibility="gone" />
+        </LinearLayout>
     </LinearLayout>
-
 </LinearLayout>

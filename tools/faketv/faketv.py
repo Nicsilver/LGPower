@@ -108,6 +108,12 @@ class TvState:
         # and what is typed into it so far.
         self.kbd_focus = True
         self.kbd_text = ""
+        # seconds before insertText / deleteCharacters / sendEnterKey are answered
+        self.kbd_delay = 0.0
+        # a password field: the frames carry no text length
+        self.kbd_hidden = False
+        # where the focused field's text is written after every change, when --kbd-out is given
+        self.kbd_out = ""
         # none: the IME service answers everything; write: insertText / deleteCharacters /
         # sendEnterKey get a 401; all: registerRemoteKeyboard does too.
         self.kbd_deny = "none"
@@ -608,6 +614,8 @@ def h_close(payload, ws):
 
 
 KBD_URI = "ssap://com.webos.service.ime/registerRemoteKeyboard"
+KBD_WRITE_URIS = tuple(f"ssap://com.webos.service.ime/{name}"
+                       for name in ("insertText", "deleteCharacters", "sendEnterKey"))
 
 
 class SsapDenied(Exception):
@@ -619,9 +627,57 @@ def _kbd_widget():
     if not STATE.kbd_focus:
         return {"focus": False}
     n = len(STATE.kbd_text)
+    if STATE.kbd_hidden:
+        return {"focus": True, "contentType": "text", "hiddenText": True}
     return {"focus": True, "contentType": "text", "hasSurroundingText": n > 0, "cursorPosition": n,
             "surroundingTextLength": n, "hasSelection": False, "enterKeyType": 6,
             "predictionEnabled": False, "correctionEnabled": False}
+
+
+def _kbd_set(text):
+    STATE.kbd_text = text
+    log(f"FIELD {text!r}")
+    if STATE.kbd_out:
+        with open(STATE.kbd_out, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+    _kbd_changed()
+
+
+def apply_kbd_control(spec: str):
+    """Lines of key=value: deny=none|write|all, focus=field|none, hidden=0|1, delay=<ms>, text=<field contents>."""
+    for line in spec.splitlines():
+        key, _, value = line.partition("=")
+        key = key.strip()
+        if key == "deny":
+            STATE.kbd_deny = value.strip()
+        elif key == "focus":
+            STATE.kbd_focus = value.strip() == "field"
+            _kbd_changed()
+        elif key == "hidden":
+            STATE.kbd_hidden = value.strip() == "1"
+            _kbd_changed()
+        elif key == "delay":
+            STATE.kbd_delay = float(value) / 1000.0
+        elif key == "text":
+            _kbd_set(value)
+        elif key:
+            log(f"[kbd] unknown control line {line!r}")
+            continue
+        log(f"[kbd] control {line!r}")
+
+
+async def _kbd_control_loop(path: str):
+    while True:
+        await asyncio.sleep(0.2)
+        if not os.path.exists(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                spec = f.read()
+            os.remove(path)
+        except OSError:
+            continue
+        apply_kbd_control(spec)
 
 
 def _kbd_changed():
@@ -649,8 +705,7 @@ def _kbd_type(text):
         log(f"TEXT IGNORED by the TV: {text!r}")
         return
     log(f"TEXT LANDED: {text!r}")
-    STATE.kbd_text += str(text)
-    _kbd_changed()
+    _kbd_set(STATE.kbd_text + str(text))
 
 
 def h_insert_text(payload, ws):
@@ -675,14 +730,15 @@ def h_delete_characters(payload, ws):
     count = int(payload.get("count", 1))
     log(f"DELETE CHARACTERS count={count}")
     if STATE.kbd_focus:
-        STATE.kbd_text = STATE.kbd_text[:max(0, len(STATE.kbd_text) - count)]
-        _kbd_changed()
+        _kbd_set(STATE.kbd_text[:max(0, len(STATE.kbd_text) - count)])
     return {}
 
 
 def h_send_enter_key(payload, ws):
     _kbd_write_gate()
     log("SEND ENTER KEY")
+    if STATE.kbd_focus:
+        log(f"SUBMIT {STATE.kbd_text!r}")
     return {}
 
 
@@ -954,6 +1010,18 @@ async def handle_command_message(ws, raw: str):
     if REG_DELAY and uri == "ssap://com.webos.service.networkinput/getPointerInputSocket":
         await asyncio.sleep(REG_DELAY)
 
+    if STATE.kbd_delay and uri in KBD_WRITE_URIS:
+        # Answered later without holding up the other requests; the field has already changed
+        async def reply_later():
+            await asyncio.sleep(STATE.kbd_delay)
+            log(f"-> reply id={mid} after {STATE.kbd_delay * 1000:.0f} ms")
+            try:
+                await ws.send(json.dumps({"type": "response", "id": mid, "payload": resp_payload}))
+            except websockets.ConnectionClosed:
+                pass
+        asyncio.create_task(reply_later())
+        return
+
     # WebOsClient.kt:187,199-200: both plain responses and the first subscribe
     # reply are type "response" carrying the same "id" the request/subscribe used.
     await ws.send(json.dumps({"type": "response", "id": mid, "payload": resp_payload}))
@@ -1169,6 +1237,12 @@ def main():
     parser.add_argument("--sw-minor", default="40.43", help="minor_ver in getCurrentSWInformation")
     parser.add_argument("--kbd-focus", choices=["none", "field", "cycle"], default="field",
                          help="registerRemoteKeyboard state: a text field focused (default), none, or flipping every 5 s")
+    parser.add_argument("--kbd-delay", type=float, default=0, metavar="MS",
+                        help="answer insertText / deleteCharacters / sendEnterKey this many ms late, like a slow TV")
+    parser.add_argument("--kbd-out", default="", metavar="PATH",
+                        help="write the focused field's text to this file after every change")
+    parser.add_argument("--kbd-control", default="", metavar="PATH",
+                        help="when this file appears, apply its deny= / focus= / delay= / text= lines and remove it")
     parser.add_argument("--factory", choices=["ok", "deny", "ignore"], default="ok",
                          help="launching com.webos.app.factorywin: ok opens it (foreground app changes), "
                               "deny answers with an error, ignore answers success but never opens it")
@@ -1209,6 +1283,8 @@ def main():
     STATE.sw_minor = args.sw_minor
     STATE.factory = args.factory
     STATE.kbd_focus = args.kbd_focus != "none"
+    STATE.kbd_delay = args.kbd_delay / 1000.0
+    STATE.kbd_out = args.kbd_out
     STATE.sound_output = args.sound_output
     STATE.webos1 = args.webos1
     STATE.model = "55UB850V-ZA" if args.webos1 and args.model == parser.get_default("model") else args.model
@@ -1249,6 +1325,8 @@ def main():
                 asyncio.create_task(_app_file_loop(args.app_file))
             if args.drop_cmd_every > 0:
                 asyncio.create_task(_drop_cmd_loop(args.drop_cmd_every))
+            if args.kbd_control:
+                asyncio.create_task(_kbd_control_loop(args.kbd_control))
             if args.kbd_focus == "cycle":
                 asyncio.create_task(_kbd_focus_cycle())
             log(f"faketv listening wss://{args.bind}:{CONFIG.port} "

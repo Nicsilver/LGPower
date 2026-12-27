@@ -1,0 +1,133 @@
+package com.nic.lgpower
+
+import com.nic.lgpower.WebOsClient.TypeResult
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class KeyboardLogicTest {
+    @Test fun diffIsBackspacesToTheSharedStartThenAnInsert() {
+        assertEquals(TextEdit(0, "c"), TextDiff.between("ab", "abc"))
+        assertEquals(TextEdit(1, ""), TextDiff.between("abc", "ab"))
+        assertEquals(TextEdit(2, "he "), TextDiff.between("teh", "the "))
+        assertEquals(TextEdit(0, "pasted text"), TextDiff.between("", "pasted text"))
+        assertEquals(TextEdit(0, ""), TextDiff.between("same", "same"))
+        // Editing in the middle retypes the tail, since the TV only deletes backwards
+        assertEquals(TextEdit(4, "Xllo"), TextDiff.between("hello", "hXllo"))
+    }
+
+    @Test fun diffCountsAnEmojiAsOneBackspaceAndNeverSplitsIt() {
+        assertEquals(TextEdit(1, ""), TextDiff.between("a😀", "a"))
+        assertEquals(TextEdit(1, "😁"), TextDiff.between("a😀", "a😁"))
+    }
+
+    @Test fun composingLatinGoesAtOnce() {
+        assertEquals("hel", ComposingText.ready("hel", 0, 3, ""))
+        assertEquals("go straße", ComposingText.ready("go straße", 3, 9, "go "))
+    }
+
+    @Test fun composingKoreanJapaneseAndChineseWaitsForTheCommit() {
+        assertEquals("", ComposingText.ready("ㅎ", 0, 1, ""))
+        assertEquals("안", ComposingText.ready("안녕", 1, 2, "안"))
+        assertEquals("go ", ComposingText.ready("go にほ", 3, 5, "go "))
+        assertEquals("", ComposingText.ready("ｋ", 0, 1, ""))
+        assertEquals("你", ComposingText.ready("你好", 1, 2, "你"))
+        assertEquals("안녕", ComposingText.ready("안녕", -1, -1, "안"))
+        // The span can be reported backwards
+        assertEquals("a", ComposingText.ready("a한", 2, 1, "a"))
+    }
+
+    @Test fun aReopenedSyllableTheTvHasIsNotDeleted() {
+        assertEquals("하", ComposingText.ready("하", 0, 1, "하"))
+        assertEquals("", ComposingText.ready("한", 0, 1, "하"))
+    }
+
+    @Test fun onePressReportedTwiceCountsOnce() {
+        val b = EmptyBackspace()
+        assertTrue(b.press(BackspaceSource.IME, 1_000))
+        assertFalse(b.press(BackspaceSource.KEY, 1_010))
+        assertTrue(b.press(BackspaceSource.KEY, 1_200))
+        // The same source twice in a hurry is two presses
+        assertTrue(b.press(BackspaceSource.KEY, 1_220))
+    }
+
+    @Test fun aHeldBackspaceThatEmptiedThePhoneStopsThere() {
+        val b = EmptyBackspace()
+        b.phoneEmptied(1_000)
+        assertFalse(b.press(BackspaceSource.KEY, 1_400))
+        var t = 1_400L
+        repeat(40) { t += 50; assertFalse(b.press(BackspaceSource.KEY, t)) }
+        // Letting go and pressing again is meant for the TV
+        assertTrue(b.press(BackspaceSource.KEY, t + 200))
+    }
+
+    @Test fun tapsAfterTheLastLetterReachTheTvOnceTheHoldWindowIsOver() {
+        val b = EmptyBackspace()
+        b.phoneEmptied(1_000)
+        assertFalse(b.press(BackspaceSource.IME, 1_200))
+        assertFalse(b.press(BackspaceSource.IME, 1_400))
+        assertTrue(b.press(BackspaceSource.IME, 1_600))
+    }
+
+    /** Runs nothing by itself: each test answers the call in flight when it likes. */
+    private class Calls {
+        val sent = mutableListOf<TypeOp>()
+        val failures = mutableListOf<TypeResult>()
+        private var done: ((TypeResult) -> Unit)? = null
+        val queue = TypeQueue({ op, d -> sent.add(op); done = d }, { _, r -> if (r !== TypeResult.Typed) failures.add(r) })
+        fun answer(result: TypeResult = TypeResult.Typed) {
+            val d = done!!
+            done = null
+            d(result)
+        }
+        val inFlight get() = done != null
+    }
+
+    @Test fun queueKeepsOrderWithOneCallInFlightAndMergesWhatWaits() {
+        val c = Calls()
+        c.queue.add(TypeOp.Insert("a"))
+        c.queue.add(TypeOp.Insert("b"))
+        c.queue.add(TypeOp.Insert("c"))
+        c.queue.add(TypeOp.Delete(1))
+        c.queue.add(TypeOp.Delete(2))
+        c.queue.add(TypeOp.Insert("d"))
+        c.queue.add(TypeOp.Enter)
+        c.queue.add(TypeOp.Enter)
+        assertEquals(1, c.sent.size)
+        while (c.inFlight) c.answer()
+        assertEquals(listOf(TypeOp.Insert("a"), TypeOp.Insert("bc"), TypeOp.Delete(3), TypeOp.Insert("d"),
+            TypeOp.Enter, TypeOp.Enter), c.sent)
+    }
+
+    @Test fun aWrittenDraftIsNeverMergedWithLetters() {
+        val c = Calls()
+        c.queue.add(TypeOp.Enter)
+        c.queue.add(TypeOp.Insert("a"))
+        c.queue.add(TypeOp.SendDraft("b"))
+        c.queue.add(TypeOp.Insert("c"))
+        while (c.inFlight) c.answer()
+        assertEquals(listOf(TypeOp.Enter, TypeOp.Insert("a"), TypeOp.SendDraft("b"), TypeOp.Insert("c")), c.sent)
+    }
+
+    @Test fun aFailureDropsWhatWaitsAndTheQueueStaysUsable() {
+        val c = Calls()
+        c.queue.add(TypeOp.Insert("a"))
+        c.queue.add(TypeOp.Insert("b"))
+        c.queue.add(TypeOp.Enter)
+        c.answer(TypeResult.Failed("gone"))
+        assertFalse(c.inFlight)
+        assertEquals(listOf<TypeResult>(TypeResult.Failed("gone")), c.failures)
+        c.queue.add(TypeOp.Insert("c"))
+        assertEquals(listOf(TypeOp.Insert("a"), TypeOp.Insert("c")), c.sent)
+    }
+
+    @Test fun theModeIsRememberedAndStartsAsTypeAndSend() {
+        val prefs = MemPrefs()
+        assertEquals(KeyboardMode.SEND, KeyboardMode.load(prefs))
+        KeyboardMode.save(prefs, KeyboardMode.DIRECT)
+        assertEquals(KeyboardMode.DIRECT, KeyboardMode.load(prefs))
+        KeyboardMode.save(prefs, KeyboardMode.SEND)
+        assertEquals(KeyboardMode.SEND, KeyboardMode.load(prefs))
+    }
+}

@@ -94,6 +94,14 @@ makes `getCurrentSWInformation` answer the 401 frame, `--sw-minor` changes the v
 (restart the fake to simulate a firmware update). `system.launcher/open` logs `OPEN target=...`
 and puts the browser in front.
 
+The focused field is real: `insertText` appends to it, `deleteCharacters` takes `count`
+characters off its end, `sendEnterKey` logs `SUBMIT '<text>'`, every change logs
+`FIELD '<text>'` and pushes a focus frame with the new length. `--kbd-out <file>` also writes
+the text to a file, so a test can compare it with what was typed. `--kbd-delay <ms>` answers
+the three calls late, like a slow TV. `--kbd-control <file>` changes things while running:
+write lines to that file (it is removed once read): `deny=write` (refuses typing) or
+`deny=none`, `focus=none` or `focus=field`, `hidden=1` (a password field: no text length), `delay=300`, `text=<field contents>`.
+
 ### Touchpad timing flags
 
 `--timeline <file>` appends one line per pointer frame and SSAP request with a millisecond
@@ -169,8 +177,8 @@ three-phone row). `python _frame.py <raw_dir> <out_dir>`.
 - The touchpad locks when the Touchpad button is held still for 1 s. A swipe with the
   same start and end point and a 1400 ms duration does it. Moving cancels the lock and the
   overlay closes on release.
-- The keyboard's send button and a picker selection close their own sheets. An extra
-  BACK after either one quits the app.
+- A picker selection closes its own sheet, so an extra BACK after it quits the app. The
+  keyboard sheet stays open after Send; BACK hides the keyboard and a second BACK closes it.
 - The numpad and colour row close with the same button that opened them, or a tap
   outside; give them 2 s.
 - Record video with `scrcpy -s <serial> --no-playback --record=out.mp4 --time-limit=34`.

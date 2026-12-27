@@ -53,7 +53,7 @@ object Tour {
             Step(R.id.btn_touchpad, "Touchpad",
                 "Tap and drag straight from this button to move the pointer. Hold it for a moment to lock the touchpad open; Back closes it."),
         Step(R.id.btn_keyboard, "Keyboard",
-            "Type on the phone, send to the TV. Works in the TV's search and browser; YouTube and Netflix only accept their own on-screen keyboard."),
+            "Type on the phone and send, or pick Direct to type straight on the TV. Works in the TV's search and browser; YouTube and Netflix only accept their own on-screen keyboard."),
         Step(R.id.volume_pill, "Volume",
             "Tap the ends to step, or drag anywhere on the pill to slide. The phone's volume keys work here too."),
         Step(R.id.btn_media, "Media keys",

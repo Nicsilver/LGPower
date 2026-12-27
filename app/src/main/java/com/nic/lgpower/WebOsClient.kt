@@ -1521,8 +1521,31 @@ class WebOsClient(appContext: Context) {
             is Result.NeedsPairing -> TypeResult.NeedsPairing
             is Result.Error ->
                 if (!isPermissionError(r.message)) TypeResult.Failed(r.message)
-                else if (typeThroughNotification(text)) TypeResult.Typed
-                else TypeResult.Refused
+                else if (typeThroughNotification(text)) {
+                    typedThroughNotification = true
+                    TypeResult.Typed
+                } else TypeResult.Refused
+        }
+    }
+
+    fun deleteCharacters(count: Int): TypeResult = editKey(
+        "ssap://com.webos.service.ime/deleteCharacters", JSONObject().put("count", count))
+
+    fun sendEnterKey(): TypeResult = editKey("ssap://com.webos.service.ime/sendEnterKey", JSONObject())
+
+    @Volatile private var typedThroughNotification = false
+
+    // No notification route for these: nothing the TV reports would show that an Enter arrived
+    private fun editKey(uri: String, payload: JSONObject): TypeResult {
+        return when (val r = execute(uri, payload)) {
+            is Result.Success -> TypeResult.Typed
+            is Result.NeedsPairing -> TypeResult.NeedsPairing
+            is Result.Error -> when {
+                !isPermissionError(r.message) -> TypeResult.Failed(r.message)
+                // Text still gets in the other way, so the TV is not marked as refusing typing
+                typedThroughNotification -> TypeResult.Failed("This TV only takes text, not Backspace or Enter")
+                else -> TypeResult.Refused
+            }
         }
     }
 
@@ -1551,11 +1574,16 @@ class WebOsClient(appContext: Context) {
     @Volatile private var kbdFocus = KeyboardFocus.UNKNOWN
     @Volatile private var kbdTextLength = -1
 
+    /** Length of the focused field's text as the TV last reported it, null when it reported none. */
+    val keyboardTextLength: Int? get() = kbdTextLength.takeIf { it >= 0 }
+
     private fun noteKeyboardFrame(frame: JSONObject) {
         val focus = keyboardFocusOf(frame)
         if (focus != KeyboardFocus.UNKNOWN) kbdFocus = focus
-        if (focus == KeyboardFocus.NO_FIELD) kbdTextLength = -1
-        keyboardTextLengthOf(frame)?.let { kbdTextLength = it }
+        val length = keyboardTextLengthOf(frame)
+        // A focused field without a length is a hidden one; the last field's length is not its own
+        if (length != null) kbdTextLength = length
+        else if (focus != KeyboardFocus.UNKNOWN) kbdTextLength = -1
     }
 
     @Volatile private var versionReadFor: CommandSession? = null
