@@ -1104,6 +1104,18 @@ class WebOsClient(appContext: Context) {
         return presence
     }
 
+    /**
+     * True when the TV was last reported off and still says so itself. The report alone can be out of
+     * date: a TV without a power service only counts as off because of our own turnOff, and one just
+     * switched on may not have told us yet. Blocks for the question; call off the main thread.
+     */
+    fun confirmedOff(): Boolean {
+        if (!presence.knownOff) return false
+        resumeGate.await(RESUME_GATE_MAX_MS)
+        val reply = commandSession().send(POWER_STATE_URI, JSONObject(), 3)
+        return reply is CmdReply.Ok && reportsOff(reply.payload)
+    }
+
     /** The TV is registered or still registering on the shared command session. */
     fun commandMaybeUp() = sharedCommandSession?.maybeUp == true
 
@@ -1632,9 +1644,11 @@ class WebOsClient(appContext: Context) {
                     // and pairing backoff must stay the only thing that reconnects, or a refused
                     // pairing would put the TV's prompt back up every couple of seconds
                     val session = sharedCommandSession?.takeIf { it.state == CmdState.READY && it.ip == tvIp }
+                    // The first answer says where the focus is, not that it moved, whatever it claims
+                    val answered = AtomicBoolean(false)
                     val id = session?.exchange("subscribe", KEYBOARD_URI, JSONObject().put("subscribe", true)) { frame, _ ->
                         noteKeyboardFrame(frame)
-                        listener(keyboardFocusOf(frame), keyboardFocusMoved(frame))
+                        listener(keyboardFocusOf(frame), answered.getAndSet(true) && keyboardFocusMoved(frame))
                     }
                     if (session == null || id == null) {
                         if (!idle) { idle = true; listener(KeyboardFocus.UNKNOWN, false) }

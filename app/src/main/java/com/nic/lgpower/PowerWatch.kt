@@ -102,6 +102,10 @@ internal fun powerPresence(frame: JSONObject): WebOsClient.Presence? {
     return WebOsClient.Presence.Reported(state, payload.optString("processing").ifEmpty { null })
 }
 
+/** True only when a getPowerState answer names an off state. */
+internal fun reportsOff(payload: JSONObject?) = payload != null && WebOsClient.Presence.Reported(
+    payload.optString("state"), payload.optString("processing").ifEmpty { null }).knownOff
+
 /**
  * Follows the TV's power state on one registered session and returns once that session is gone.
  *

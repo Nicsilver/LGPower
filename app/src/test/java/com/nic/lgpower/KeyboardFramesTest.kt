@@ -64,6 +64,15 @@ class KeyboardFramesTest {
         assertFalse(WebOsClient.Presence.Unreachable.knownOff)
     }
 
+    @Test fun onlyAnAnswerThatNamesAnOffStateConfirmsOff() {
+        assertTrue(reportsOff(JSONObject("""{"returnValue":true,"state":"Active Standby"}""")))
+        assertTrue(reportsOff(JSONObject("""{"state":"Active","processing":"Request Power Off"}""")))
+        assertFalse(reportsOff(JSONObject("""{"state":"Active"}""")))
+        assertFalse(reportsOff(JSONObject("""{"state":"Screen Off"}""")))
+        assertFalse(reportsOff(JSONObject("""{"returnValue":true}""")))
+        assertFalse(reportsOff(null))
+    }
+
     @Test fun strayErrorOnAGoodResponseIsNotAFailure() {
         fun failed(json: String) = responseFailed(JSONObject(json))
         assertFalse(failed("""{"type":"response","error":"500 stray","payload":{"returnValue":true}}"""))

@@ -39,6 +39,19 @@ class KeyboardLogicTest {
         assertEquals(TextEdit(0, "‍👧"), TextDiff.between("a👨‍👩", "a👨‍👩‍👧"))
     }
 
+    @Test fun addingToOrTakingFromASentEmojiLeavesTheSameTextOnTheTv() {
+        val steps = listOf("ab", "ab👍", "ab👍🏽", "ab👍", "ab👍🏿x", "ab👍x", "ab👨", "ab👨\u200D", "ab👨‍👩", "ab👨‍👩‍👧", "ab👨‍👩",
+            "ab👨🏻‍🤝‍👨🏿", "ab👨🏻", "ab❤", "ab❤️", "ab❤️‍🔥", "ab❤", "ab1", "ab1️⃣", "ab1", "ab🇩", "ab🇩🇰", "ab🇩🇰🇸",
+            "ab🇩🇰", "ab🇩🇪", "abe", "abe\u0301", "abe", "ab")
+        for (old in steps) for (new in steps) {
+            val edit = TextDiff.between(old, new)
+            var end = old.length
+            repeat(edit.deletes) { assertTrue("$old to $new", end > 0); end = TvBackspace.from(old, end) }
+            assertEquals("$old to $new", new, old.substring(0, end) + edit.insert)
+            assertTrue("$old to $new", end >= 2 || !new.startsWith("ab"))
+        }
+    }
+
     @Test fun composingLatinGoesAtOnce() {
         assertEquals("hel", ComposingText.ready("hel", 0, 3, ""))
         assertEquals("go straße", ComposingText.ready("go straße", 3, 9, "go "))

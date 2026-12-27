@@ -154,7 +154,7 @@ class KeyboardSheet(
                 // Work left from a closed sheet must not reach a TV picked since
                 TvStore.activeId(prefs) != tv -> TypeResult.Failed("Typing stopped, you switched TV")
                 // In standby a TV can keep the socket open and answer every call with success
-                client.presence.knownOff -> TypeResult.Failed("The TV is off")
+                client.confirmedOff() -> TypeResult.Failed("The TV is off")
                 else -> when (op) {
                     is TypeOp.Insert -> client.typeText(op.text)
                     is TypeOp.SendDraft -> client.typeText(op.text)
