@@ -94,7 +94,10 @@ class WebOsClient(appContext: Context) {
     sealed class Result {
         object Success : Result()
         object NeedsPairing : Result()
-        data class Error(val message: String) : Result()
+        /** [unreachable]: no answer from the TV; the message is then a raw connection error. */
+        data class Error(val message: String, val unreachable: Boolean = false) : Result() {
+            val shown get() = if (unreachable) "Can't reach the TV" else message
+        }
     }
 
     private fun buildClient(pingIntervalSecs: Long = 0): OkHttpClient {
@@ -171,7 +174,7 @@ class WebOsClient(appContext: Context) {
     private sealed class CmdReply {
         data class Ok(val payload: JSONObject?) : CmdReply()
         object NeedsPairing : CmdReply()
-        data class Err(val msg: String) : CmdReply()
+        data class Err(val msg: String, val unreachable: Boolean = false) : CmdReply()
     }
 
     private enum class CmdState { CONNECTING, READY, NEEDS_PAIRING, DEAD }
@@ -185,6 +188,8 @@ class WebOsClient(appContext: Context) {
         @Volatile var state = CmdState.CONNECTING
             private set
         @Volatile private var deadReason: String? = null
+        // The TV answered and said no, so its reason is worth showing
+        @Volatile private var registrationRefused = false
         val createdAt = System.currentTimeMillis()
         @Volatile private var lastActiveAt = createdAt
         // lastActiveAt also counts our own sends, which would hide a TV that went quiet
@@ -216,7 +221,7 @@ class WebOsClient(appContext: Context) {
         fun connect() {
             try { open() } catch (e: Exception) {
                 deadReason = e.message
-                die(CmdReply.Err(e.message ?: "Connection failed"), "open threw ${e.javaClass.simpleName}: ${scrubAddresses(e.message)}")
+                die(CmdReply.Err(e.message ?: "Connection failed", unreachable = true), "open threw ${e.javaClass.simpleName}: ${scrubAddresses(e.message)}")
             }
         }
 
@@ -280,6 +285,7 @@ class WebOsClient(appContext: Context) {
                                 // The prompt was denied or timed out; the socket is no use any more
                                 pairingRejected = state == CmdState.NEEDS_PAIRING
                                 deadReason = json.optString("error").ifEmpty { null }
+                                registrationRefused = true
                                 die(CmdReply.Err(deadReason ?: "Pairing failed"), "registration error: ${scrubAddresses(deadReason)}")
                                 ws.close(1000, null)
                             }
@@ -311,7 +317,7 @@ class WebOsClient(appContext: Context) {
                     override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
                         TestLog.sock("cmd", sid, "fail", reason = t.message)
                         deadReason = t.message
-                        die(CmdReply.Err(t.message ?: "Connection failed"), "failure ${t.javaClass.simpleName}: ${scrubAddresses(t.message)}")
+                        die(CmdReply.Err(t.message ?: "Connection failed", unreachable = true), "failure ${t.javaClass.simpleName}: ${scrubAddresses(t.message)}")
                     }
                     override fun onClosing(ws: WebSocket, code: Int, reason: String) {
                         TestLog.sock("cmd", sid, "closing", code, reason.ifEmpty { null })
@@ -323,7 +329,7 @@ class WebOsClient(appContext: Context) {
                     }
                     override fun onClosed(ws: WebSocket, code: Int, reason: String) {
                         TestLog.sock("cmd", sid, "close", code, reason.ifEmpty { null })
-                        die(CmdReply.Err("Connection closed"), peerClose ?: "closed code=$code reason=${reason.ifEmpty { "none" }}")
+                        die(CmdReply.Err("Connection closed", unreachable = true), peerClose ?: "closed code=$code reason=${reason.ifEmpty { "none" }}")
                     }
                 })
                 if (state == CmdState.DEAD) socket?.cancel()
@@ -368,12 +374,12 @@ class WebOsClient(appContext: Context) {
             readyLatch.await(minOf(8_000L, createdAt + CONNECT_GRACE_MS - System.currentTimeMillis()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
             if (state != CmdState.READY) return when (state) {
                 CmdState.NEEDS_PAIRING -> CmdReply.NeedsPairing
-                CmdState.DEAD -> CmdReply.Err("Can't connect to TV" + (deadReason?.let { " ($it)" } ?: ""))
-                else -> CmdReply.Err("Timeout. Is the TV on and reachable?")
+                CmdState.DEAD -> CmdReply.Err("Can't connect to TV" + (deadReason?.let { " ($it)" } ?: ""), unreachable = !registrationRefused)
+                else -> CmdReply.Err("Timeout. Is the TV on and reachable?", unreachable = true)
             }
             lastActiveAt = System.currentTimeMillis()
             val id = "c${seq.incrementAndGet()}"
-            val resultRef = AtomicReference<CmdReply>(CmdReply.Err("Timeout. Is the TV on and reachable?"))
+            val resultRef = AtomicReference<CmdReply>(CmdReply.Err("Timeout. Is the TV on and reachable?", unreachable = true))
             val latch = CountDownLatch(1)
             pending[id] = Pair(resultRef, latch)
             val currentWs = ws
@@ -382,14 +388,14 @@ class WebOsClient(appContext: Context) {
             }.toString()
             if (currentWs == null || state != CmdState.READY) {
                 pending.remove(id)
-                return CmdReply.Err("Not connected")
+                return CmdReply.Err("Not connected", unreachable = true)
             }
             // Logged before the send so the reply, which arrives on another thread, can never be logged first.
             TestLog.req(sid, id, uri)
             if (!currentWs.send(msg)) {
                 pending.remove(id)
                 TestLog.res(sid, id, false, "send failed")
-                return CmdReply.Err("Not connected")
+                return CmdReply.Err("Not connected", unreachable = true)
             }
             if (!latch.await(timeoutSecs, TimeUnit.SECONDS)) pending.remove(id)
             return resultRef.get()
@@ -492,7 +498,7 @@ class WebOsClient(appContext: Context) {
 
         fun close(why: String = "own close") {
             val open = ws
-            die(CmdReply.Err("Session closed"), why)
+            die(CmdReply.Err("Session closed", unreachable = true), why)
             if (open != null) open.close(1000, null) else socket?.cancel()
             http?.dispatcher?.executorService?.shutdown()
         }
@@ -532,7 +538,7 @@ class WebOsClient(appContext: Context) {
     private fun resultOf(reply: CmdReply): Result = when (reply) {
         is CmdReply.Ok           -> Result.Success
         is CmdReply.NeedsPairing -> Result.NeedsPairing
-        is CmdReply.Err          -> Result.Error(reply.msg)
+        is CmdReply.Err          -> Result.Error(reply.msg, reply.unreachable)
     }
 
     // ── Pointer socket session ────────────────────────────────────────────────
@@ -1054,6 +1060,7 @@ class WebOsClient(appContext: Context) {
         object Unknown : Presence() { override fun toString() = "Unknown" }
         object Unreachable : Presence() { override fun toString() = "Unreachable" }
         object NeedsPairing : Presence() { override fun toString() = "NeedsPairing" }
+        val knownOff get() = this is Reported && !isOn
         data class Reported(val state: String, val processing: String?) : Presence() {
             // "Screen Off" still counts as on: webOS runs and takes commands, only the panel is dark
             val isOn get() = state !in OFF_STATES && OFF_TRANSITIONS.none { processing?.contains(it) == true }
@@ -1520,7 +1527,7 @@ class WebOsClient(appContext: Context) {
             is Result.Success -> TypeResult.Typed
             is Result.NeedsPairing -> TypeResult.NeedsPairing
             is Result.Error ->
-                if (!isPermissionError(r.message)) TypeResult.Failed(r.message)
+                if (!isPermissionError(r.message)) TypeResult.Failed(r.shown)
                 else if (typeThroughNotification(text)) {
                     typedThroughNotification = true
                     TypeResult.Typed
@@ -1541,7 +1548,7 @@ class WebOsClient(appContext: Context) {
             is Result.Success -> TypeResult.Typed
             is Result.NeedsPairing -> TypeResult.NeedsPairing
             is Result.Error -> when {
-                !isPermissionError(r.message) -> TypeResult.Failed(r.message)
+                !isPermissionError(r.message) -> TypeResult.Failed(r.shown)
                 // Text still gets in the other way, so the TV is not marked as refusing typing
                 typedThroughNotification -> TypeResult.Failed("This TV only takes text, not Backspace or Enter")
                 else -> TypeResult.Refused
@@ -1614,9 +1621,9 @@ class WebOsClient(appContext: Context) {
 
     /**
      * Holds a registerRemoteKeyboard subscription on the shared command session and reports
-     * whether the TV has a text field focused. Returns a stop function that unsubscribes.
+     * whether the TV has a text field focused, and whether the focus moved. Returns a stop function that unsubscribes.
      */
-    fun watchKeyboardFocus(listener: (KeyboardFocus) -> Unit): () -> Unit {
+    fun watchKeyboardFocus(listener: (KeyboardFocus, Boolean) -> Unit): () -> Unit {
         val thread = Thread {
             var idle = false
             try {
@@ -1627,10 +1634,10 @@ class WebOsClient(appContext: Context) {
                     val session = sharedCommandSession?.takeIf { it.state == CmdState.READY && it.ip == tvIp }
                     val id = session?.exchange("subscribe", KEYBOARD_URI, JSONObject().put("subscribe", true)) { frame, _ ->
                         noteKeyboardFrame(frame)
-                        listener(keyboardFocusOf(frame))
+                        listener(keyboardFocusOf(frame), keyboardFocusMoved(frame))
                     }
                     if (session == null || id == null) {
-                        if (!idle) { idle = true; listener(KeyboardFocus.UNKNOWN) }
+                        if (!idle) { idle = true; listener(KeyboardFocus.UNKNOWN, false) }
                         Thread.sleep(1_000)
                         continue
                     }
@@ -1640,7 +1647,7 @@ class WebOsClient(appContext: Context) {
                         // Also on stop: a stale length from the last sheet would make the next typing check misread
                         kbdFocus = KeyboardFocus.UNKNOWN; kbdTextLength = -1
                     }
-                    listener(KeyboardFocus.UNKNOWN)
+                    listener(KeyboardFocus.UNKNOWN, false)
                 }
             } catch (_: InterruptedException) { }
         }

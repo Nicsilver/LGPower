@@ -17,8 +17,81 @@ enum class KeyboardMode(val pref: String) {
 /** [deletes] backspaces from the end of the old text, then [insert]. */
 data class TextEdit(val deletes: Int, val insert: String)
 
+/**
+ * What one backspace takes on the TV. Its fields are Chromium's, which delete a flag or a joined emoji
+ * in one press but letters with loose accents mark by mark (measured on webOS 24). A press too many
+ * would eat the text before the emoji.
+ */
+object TvBackspace {
+    private const val ZWJ = 0x200D
+    private const val KEYCAP = 0x20E3
+    private val VARIATION = listOf(0xFE00..0xFE0F, 0xE0100..0xE01EF)
+    private val SKIN_TONE = 0x1F3FB..0x1F3FF
+    private val REGIONAL = 0x1F1E6..0x1F1FF
+    private val KEYCAP_BASE = "0123456789#*".map { it.code }
+    // Only looked at next to a joiner, so blocks that also hold other symbols do no harm
+    private val EMOJI = listOf(0x2190..0x2BFF, 0x3030..0x303D, 0x3297..0x3299, 0x1F000..0x1FAFF)
+    // Unicode's Emoji_Modifier_Base; Android only has it from API 28
+    private val TAKES_SKIN_TONE = listOf(
+        0x261D..0x261D, 0x26F9..0x26F9, 0x270A..0x270D, 0x1F385..0x1F385, 0x1F3C2..0x1F3C4, 0x1F3C7..0x1F3C7,
+        0x1F3CA..0x1F3CC, 0x1F442..0x1F443, 0x1F446..0x1F450, 0x1F466..0x1F478, 0x1F47C..0x1F47C,
+        0x1F481..0x1F483, 0x1F485..0x1F487, 0x1F48F..0x1F48F, 0x1F491..0x1F491, 0x1F4AA..0x1F4AA,
+        0x1F574..0x1F575, 0x1F57A..0x1F57A, 0x1F590..0x1F590, 0x1F595..0x1F596, 0x1F645..0x1F647,
+        0x1F64B..0x1F64F, 0x1F6A3..0x1F6A3, 0x1F6B4..0x1F6B6, 0x1F6C0..0x1F6C0, 0x1F6CC..0x1F6CC,
+        0x1F90C..0x1F90C, 0x1F90F..0x1F90F, 0x1F918..0x1F91F, 0x1F926..0x1F926, 0x1F930..0x1F939,
+        0x1F93C..0x1F93E, 0x1F977..0x1F977, 0x1F9B5..0x1F9B6, 0x1F9B8..0x1F9B9, 0x1F9BB..0x1F9BB,
+        0x1F9CD..0x1F9CF, 0x1F9D1..0x1F9DD, 0x1FAC3..0x1FAC5, 0x1FAF0..0x1FAF8)
+
+    private fun List<IntRange>.has(c: Int) = any { c in it }
+
+    /** Where the text ends after one backspace at [end]. */
+    fun from(text: String, end: Int): Int {
+        if (end <= 0) return 0
+        fun at(i: Int) = if (i > 0) text.codePointBefore(i) else -1
+        fun prev(i: Int) = i - Character.charCount(text.codePointBefore(i))
+        fun skipVariation(i: Int) = if (VARIATION.has(at(i))) prev(i) else i
+
+        val last = at(end)
+        val start = prev(end)
+        if (last in REGIONAL) {
+            var i = start
+            var before = 0
+            while (at(i) in REGIONAL) { i = prev(i); before++ }
+            return if (before % 2 == 1) prev(start) else start
+        }
+        if (last == KEYCAP) {
+            val base = skipVariation(start)
+            return if (at(base) in KEYCAP_BASE) prev(base) else start
+        }
+        // With a skin tone the press ends there, even when the emoji is joined to one before it
+        if (last in SKIN_TONE) {
+            val base = skipVariation(start)
+            return if (TAKES_SKIN_TONE.has(at(base))) prev(base) else start
+        }
+        var i = when {
+            VARIATION.has(last) -> {
+                if (start == 0 || VARIATION.has(at(start))) return start
+                val base = prev(start)
+                if (!EMOJI.has(at(start))) return base
+                base
+            }
+            EMOJI.has(last) -> start
+            else -> return start
+        }
+        while (at(i) == ZWJ) {
+            var j = skipVariation(prev(i))
+            if (at(j) in SKIN_TONE) {
+                val base = skipVariation(prev(j))
+                return if (TAKES_SKIN_TONE.has(at(base))) prev(base) else prev(j)
+            }
+            if (!EMOJI.has(at(j))) break
+            i = prev(j)
+        }
+        return i
+    }
+}
+
 object TextDiff {
-    // Counted in code points: the TV's backspace takes a whole surrogate pair at once
     fun between(old: String, new: String): TextEdit {
         var same = 0
         while (same < old.length && same < new.length) {
@@ -26,7 +99,14 @@ object TextDiff {
             if (c != new.codePointAt(same)) break
             same += Character.charCount(c)
         }
-        return TextEdit(old.codePointCount(same, old.length), new.substring(same))
+        // A press can take more than what differs, and the rest of that emoji is then typed again
+        var end = old.length
+        var deletes = 0
+        while (end > same) {
+            end = TvBackspace.from(old, end)
+            deletes++
+        }
+        return TextEdit(deletes, new.substring(end))
     }
 }
 

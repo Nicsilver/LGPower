@@ -91,9 +91,11 @@ class KeyboardInput @JvmOverloads constructor(context: Context, attrs: Attribute
             if (event.repeatCount == 0) host?.enter()
             return true
         }
-        // The event's own time: a stutter here would otherwise look like a held key let go
+        // The event's own time: a stutter here would otherwise look like a held key let go. Some
+        // keyboards leave it at 0
+        val at = if (event.eventTime > 0) event.eventTime else SystemClock.uptimeMillis()
         if (keyCode == KeyEvent.KEYCODE_DEL && text.isNullOrEmpty() &&
-            host?.emptyBackspace(BackspaceSource.KEY, event.eventTime) == true) return true
+            host?.emptyBackspace(BackspaceSource.KEY, at) == true) return true
         return super.onKeyDown(keyCode, event)
     }
 

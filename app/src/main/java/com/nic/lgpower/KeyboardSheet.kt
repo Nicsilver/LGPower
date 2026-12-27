@@ -107,8 +107,8 @@ class KeyboardSheet(
             if (event != null) false else { tick(input); session.action(); true }
         }
 
-        val stopFocusWatch = client.watchKeyboardFocus { focus ->
-            activity.runOnUiThread { if (dialog.isShowing) session.focusChanged(focus) }
+        val stopFocusWatch = client.watchKeyboardFocus { focus, moved ->
+            activity.runOnUiThread { if (dialog.isShowing) session.focusChanged(focus, moved) }
         }
         activity.window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
         dialog.setOnDismissListener {
@@ -150,13 +150,18 @@ class KeyboardSheet(
 
     private fun run(op: TypeOp, done: (TypeResult) -> Unit) {
         Thread {
-            // Work left from a closed sheet must not reach a TV picked since
-            val result = if (TvStore.activeId(prefs) != tv) TypeResult.Failed("Typing stopped, you switched TV") else when (op) {
-                is TypeOp.Insert -> client.typeText(op.text)
-                is TypeOp.SendDraft -> client.typeText(op.text)
-                is TypeOp.Delete -> client.deleteCharacters(op.count)
-                TypeOp.Enter -> client.sendEnterKey()
-                is TypeOp.Search -> search(op.text)
+            val result = when {
+                // Work left from a closed sheet must not reach a TV picked since
+                TvStore.activeId(prefs) != tv -> TypeResult.Failed("Typing stopped, you switched TV")
+                // In standby a TV can keep the socket open and answer every call with success
+                client.presence.knownOff -> TypeResult.Failed("The TV is off")
+                else -> when (op) {
+                    is TypeOp.Insert -> client.typeText(op.text)
+                    is TypeOp.SendDraft -> client.typeText(op.text)
+                    is TypeOp.Delete -> client.deleteCharacters(op.count)
+                    TypeOp.Enter -> client.sendEnterKey()
+                    is TypeOp.Search -> search(op.text)
+                }
             }
             if (result === TypeResult.Refused) TypingSupport.markRefused(prefs)
             handler.post { done(result) }
@@ -167,7 +172,7 @@ class KeyboardSheet(
         is WebOsClient.Result.Success -> TypeResult.Typed
         is WebOsClient.Result.NeedsPairing -> TypeResult.NeedsPairing
         is WebOsClient.Result.Error -> TypeResult.Failed(
-            if (isPermissionError(r.message)) "This TV won't open links from this app" else r.message)
+            if (isPermissionError(r.message)) "This TV won't open links from this app" else r.shown)
     }
 
     // ── KeyboardField ─────────────────────────────────────────────────────────

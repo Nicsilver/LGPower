@@ -43,7 +43,18 @@ class KeyboardSession(
     private var fieldSeen = false
     private var noFieldSettled = false
     private var error: String? = null
-    private val queue = TypeQueue(run, ::finished)
+    private val queue = TypeQueue({ op, done ->
+        if (op is TypeOp.Delete) deleting = true
+        run(op) { result ->
+            if (op is TypeOp.Delete) {
+                deleting = false
+                deletedAt = now()
+            }
+            done(result)
+        }
+    }, ::finished)
+    private var deleting = false
+    private var deletedAt = Long.MIN_VALUE / 2
     private val backspace = EmptyBackspace()
     private var draft = ""
     // What the TV has been given of the Direct echo, waiting calls included
@@ -124,7 +135,7 @@ class KeyboardSession(
         val text = field.text
         if (direct && text.isNotEmpty()) {
             error = null
-            show(text.substring(0, text.offsetByCodePoints(text.length, -1)))
+            show(text.substring(0, TvBackspace.from(text, text.length)))
             sync(-1, -1)
             field.render()
         } else delete(1)
@@ -136,7 +147,8 @@ class KeyboardSession(
      */
     fun clearField(tvLength: Int?): Boolean {
         if (searchOnly || tvLength == null || tvLength <= 0) return false
-        // Letters still waiting are not in the TV's count yet, and a backspace too many does nothing
+        // Letters still waiting are not in the TV's count yet, and a backspace too many does nothing.
+        // The count is in UTF-16 units, so emoji only make it larger than needed
         val count = tvLength + if (direct) sent.codePointCount(0, sent.length) else 0
         if (direct) {
             sent = ""
@@ -158,7 +170,8 @@ class KeyboardSession(
         field.render()
     }
 
-    fun focusChanged(value: KeyboardFocus) {
+    /** [moved]: the TV says another field took over, which it reports without a "no field" in between. */
+    fun focusChanged(value: KeyboardFocus, moved: Boolean = false) {
         if (value != focus) {
             focus = value
             val change = ++focusChanges
@@ -173,6 +186,8 @@ class KeyboardSession(
                 if (change == focusChanges) fieldGone()
             }
         }
+        // The browser's address bar also claims a move after a backspace of ours
+        if (moved && value == KeyboardFocus.FIELD && !deleting && now() - deletedAt >= DELETE_ECHO_MS) dropEcho()
         field.render()
     }
 
@@ -281,6 +296,7 @@ class KeyboardSession(
         // A focus report can flicker while the TV redraws or its keyboard opens
         const val FIELD_GONE_MS = 700L
         const val DOUBLE_TAP_MS = 300L
+        const val DELETE_ECHO_MS = 500L
         const val SEARCH_ONLY_MESSAGE =
             "Newer LG TVs (webOS 25 and 26) block typing from apps. Send searches the web on the TV instead."
         private val LINE_BREAKS = Regex("\r\n|\r|\n")

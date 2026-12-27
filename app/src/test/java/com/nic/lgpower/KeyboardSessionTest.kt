@@ -61,7 +61,7 @@ private class Sheet(mode: KeyboardMode = KeyboardMode.SEND, searchOnly: Boolean 
         for (op in sent) tv = when (op) {
             is TypeOp.Insert -> tv + op.text
             is TypeOp.SendDraft -> tv + op.text
-            is TypeOp.Delete -> tv.substring(0, tv.offsetByCodePoints(tv.length, -minOf(op.count, tv.codePointCount(0, tv.length))))
+            is TypeOp.Delete -> (1..op.count).fold(tv) { t, _ -> t.substring(0, TvBackspace.from(t, t.length)) }
             else -> tv
         }
         return tv
@@ -161,6 +161,43 @@ class KeyboardSessionTest {
         s.type("d")
         s.drain()
         assertEquals(listOf<TypeOp>(TypeOp.Insert("abc"), TypeOp.Insert("d")), s.sent)
+    }
+
+    @Test fun movingStraightToAnotherFieldClearsTheEchoAndDeletesNothingThere() {
+        val s = Sheet(KeyboardMode.DIRECT)
+        s.session.focusChanged(KeyboardFocus.FIELD)
+        s.type("abc")
+        s.drain()
+        s.session.focusChanged(KeyboardFocus.FIELD, moved = true)
+        assertEquals("", s.field.text)
+        s.type("d")
+        s.drain()
+        assertEquals(listOf<TypeOp>(TypeOp.Insert("abc"), TypeOp.Insert("d")), s.sent)
+    }
+
+    @Test fun aMoveReportedAfterOurOwnBackspaceKeepsTheEcho() {
+        val s = Sheet(KeyboardMode.DIRECT)
+        s.session.focusChanged(KeyboardFocus.FIELD)
+        s.type("abc")
+        s.drain()
+        s.type("ab")
+        s.session.focusChanged(KeyboardFocus.FIELD, moved = true)
+        assertEquals("ab", s.field.text)
+        s.drain()
+        s.time += 200
+        s.session.focusChanged(KeyboardFocus.FIELD, moved = true)
+        assertEquals("ab", s.field.text)
+        s.time += 1_000
+        s.session.focusChanged(KeyboardFocus.FIELD, moved = true)
+        assertEquals("", s.field.text)
+    }
+
+    @Test fun movingToAnotherFieldKeepsADraft() {
+        val s = Sheet()
+        s.session.focusChanged(KeyboardFocus.FIELD)
+        s.type("draft")
+        s.session.focusChanged(KeyboardFocus.FIELD, moved = true)
+        assertEquals("draft", s.field.text)
     }
 
     @Test fun losingTheTvFieldKeepsADraft() {
@@ -363,6 +400,15 @@ class KeyboardSessionTest {
         s.session.backspaceButton()
         s.drain()
         assertEquals("ke", s.tv("key"))
+    }
+
+    @Test fun backspaceButtonTakesAWholeEmojiLikeTheTv() {
+        val s = Sheet(KeyboardMode.DIRECT)
+        s.type("abc👨‍👩‍👧‍👦")
+        s.session.backspaceButton()
+        assertEquals("abc", s.field.text)
+        s.drain()
+        assertEquals("abc", s.tv())
     }
 
     @Test fun holdClearsWhatTheTvReportsAndSaysWhenItCannot() {

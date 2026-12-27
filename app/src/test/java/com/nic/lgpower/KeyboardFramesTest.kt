@@ -42,6 +42,28 @@ class KeyboardFramesTest {
         assertEquals(KeyboardFocus.UNKNOWN, focus("""{"type":"response","payload":{"returnValue":false}}"""))
     }
 
+    @Test fun aMoveIsOnlyWhatTheTvCallsOne() {
+        fun moved(json: String) = keyboardFocusMoved(JSONObject(json))
+        assertTrue(moved("""{"payload":{"currentWidget":{"focus":true},"focusChanged":true}}"""))
+        assertFalse(moved("""{"payload":{"currentWidget":{"focus":true},"focusChanged":false}}"""))
+        assertFalse(moved("""{"payload":{"subscribed":true,"currentWidget":{"focus":true}}}"""))
+        assertFalse(moved("""{"type":"error","error":"500"}"""))
+    }
+
+    @Test fun aConnectionErrorIsShownInPlainWordsAndAnAnswerIsKept() {
+        assertEquals("Can't reach the TV", WebOsClient.Result.Error(
+            "failed to connect to /192.168.1.157 (port 3001) from /10.0.2.16 (port 40000) after 3000ms", unreachable = true).shown)
+        assertEquals("500 Application error", WebOsClient.Result.Error("500 Application error").shown)
+    }
+
+    @Test fun onlyAReportedOffStateCountsAsOff() {
+        assertTrue(WebOsClient.Presence.Reported("Active Standby", null).knownOff)
+        assertFalse(WebOsClient.Presence.Reported("Active", null).knownOff)
+        assertFalse(WebOsClient.Presence.Reported("Screen Off", null).knownOff)
+        assertFalse(WebOsClient.Presence.Unknown.knownOff)
+        assertFalse(WebOsClient.Presence.Unreachable.knownOff)
+    }
+
     @Test fun strayErrorOnAGoodResponseIsNotAFailure() {
         fun failed(json: String) = responseFailed(JSONObject(json))
         assertFalse(failed("""{"type":"response","error":"500 stray","payload":{"returnValue":true}}"""))

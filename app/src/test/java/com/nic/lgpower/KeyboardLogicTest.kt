@@ -22,6 +22,23 @@ class KeyboardLogicTest {
         assertEquals(TextEdit(1, "😁"), TextDiff.between("a😀", "a😁"))
     }
 
+    /** Counted on an LG C4 (webOS 24): backspaces until only the text before is left. */
+    @Test fun backspacesPerEmojiMatchTheTv() {
+        val presses = mapOf(
+            "😀" to 1, "❤️" to 1, "👍🏽" to 1, "🇩🇰" to 1, "🇩🇰🇸🇪" to 2, "👨‍👩‍👧‍👦" to 1, "👩🏽‍💻" to 1, "1️⃣" to 1,
+            "🏳️‍🌈" to 1, "❤️‍🔥" to 1, "😀🏽" to 2, "👨🏻‍🤝‍👨🏿" to 3, "🫱🏻‍🫲🏿" to 3,
+            "å" to 1, "한" to 1, "e\u0301" to 2, "कि" to 2, "กำ" to 2,
+            "🏴\uDB40\uDC67\uDB40\uDC62\uDB40\uDC65\uDB40\uDC6E\uDB40\uDC67\uDB40\uDC7F" to 7)
+        for ((emoji, count) in presses)
+            assertEquals(emoji, TextEdit(count, ""), TextDiff.between("abc$emoji", "abc"))
+    }
+
+    @Test fun changingPartOfAnEmojiTypesAllOfItAgain() {
+        assertEquals(TextEdit(1, "👨‍👩‍👦"), TextDiff.between("a👨‍👩‍👧", "a👨‍👩‍👦"))
+        assertEquals(TextEdit(1, "👍🏿"), TextDiff.between("a👍🏽", "a👍🏿"))
+        assertEquals(TextEdit(0, "‍👧"), TextDiff.between("a👨‍👩", "a👨‍👩‍👧"))
+    }
+
     @Test fun composingLatinGoesAtOnce() {
         assertEquals("hel", ComposingText.ready("hel", 0, 3, ""))
         assertEquals("go straße", ComposingText.ready("go straße", 3, 9, "go "))

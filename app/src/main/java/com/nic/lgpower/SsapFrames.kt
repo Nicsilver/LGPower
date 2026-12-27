@@ -44,6 +44,9 @@ fun keyboardFocusOf(frame: JSONObject): KeyboardFocus {
     return if (widget.optBoolean("focus")) KeyboardFocus.FIELD else KeyboardFocus.NO_FIELD
 }
 
+/** True when the frame says the focus moved. From one field straight to another, focus stays true throughout. */
+fun keyboardFocusMoved(frame: JSONObject) = frame.optJSONObject("payload")?.optBoolean("focusChanged") == true
+
 /** The text length the TV reports for the focused field, null when the frame has none (hidden fields omit it). */
 fun keyboardTextLengthOf(frame: JSONObject): Int? {
     if (frame.optString("type") == "error") return null
