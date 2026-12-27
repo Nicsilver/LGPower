@@ -95,12 +95,17 @@ makes `getCurrentSWInformation` answer the 401 frame, `--sw-minor` changes the v
 and puts the browser in front.
 
 The focused field is real: `insertText` appends to it, `deleteCharacters` takes `count`
-characters off its end, `sendEnterKey` logs `SUBMIT '<text>'`, every change logs
+backspaces off its end the way the C4 does (a flag, a skin-toned or a joined emoji goes in one,
+loose accents one by one), the reported length counts UTF-16 units like the C4's, `sendEnterKey` logs `SUBMIT '<text>'`, every change logs
 `FIELD '<text>'` and pushes a focus frame with the new length. `--kbd-out <file>` also writes
 the text to a file, so a test can compare it with what was typed. `--kbd-delay <ms>` answers
 the three calls late, like a slow TV. `--kbd-control <file>` changes things while running:
 write lines to that file (it is removed once read): `deny=write` (refuses typing) or
-`deny=none`, `focus=none` or `focus=field`, `hidden=1` (a password field: no text length), `delay=300`, `text=<field contents>`.
+`deny=none`, `focus=none` or `focus=field`, `hidden=1` (a password field: no text length), `delay=300`, `text=<field contents>`,
+`move=<contents>` (focus goes straight to another field: the C4 repeats the old field with
+`focusChanged:true`, then reports the new one, with no `focus:false` between), `max=5` (a field
+with a maxlength) or `url=1` (the browser's address bar, which also claims `focusChanged:true`
+after every backspace).
 
 ### Touchpad timing flags
 

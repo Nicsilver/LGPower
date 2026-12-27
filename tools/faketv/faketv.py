@@ -112,6 +112,10 @@ class TvState:
         self.kbd_delay = 0.0
         # a password field: the frames carry no text length
         self.kbd_hidden = False
+        # the focused field's maxlength, 0 for none
+        self.kbd_max = 0
+        # the browser's address bar rather than a field in a page
+        self.kbd_url = False
         # where the focused field's text is written after every change, when --kbd-out is given
         self.kbd_out = ""
         # none: the IME service answers everything; write: insertText / deleteCharacters /
@@ -623,28 +627,100 @@ class SsapDenied(Exception):
     carries the text in a top-level `error` field and an empty payload (not payload.errorText)."""
 
 
+_TAKES_SKIN_TONE = [
+    (0x261D, 0x261D), (0x26F9, 0x26F9), (0x270A, 0x270D), (0x1F385, 0x1F385), (0x1F3C2, 0x1F3C4), (0x1F3C7, 0x1F3C7),
+    (0x1F3CA, 0x1F3CC), (0x1F442, 0x1F443), (0x1F446, 0x1F450), (0x1F466, 0x1F478), (0x1F47C, 0x1F47C),
+    (0x1F481, 0x1F483), (0x1F485, 0x1F487), (0x1F48F, 0x1F48F), (0x1F491, 0x1F491), (0x1F4AA, 0x1F4AA),
+    (0x1F574, 0x1F575), (0x1F57A, 0x1F57A), (0x1F590, 0x1F590), (0x1F595, 0x1F596), (0x1F645, 0x1F647),
+    (0x1F64B, 0x1F64F), (0x1F6A3, 0x1F6A3), (0x1F6B4, 0x1F6B6), (0x1F6C0, 0x1F6C0), (0x1F6CC, 0x1F6CC),
+    (0x1F90C, 0x1F90C), (0x1F90F, 0x1F90F), (0x1F918, 0x1F91F), (0x1F926, 0x1F926), (0x1F930, 0x1F939),
+    (0x1F93C, 0x1F93E), (0x1F977, 0x1F977), (0x1F9B5, 0x1F9B6), (0x1F9B8, 0x1F9B9), (0x1F9BB, 0x1F9BB),
+    (0x1F9CD, 0x1F9CF), (0x1F9D1, 0x1F9DD), (0x1FAC3, 0x1FAC5), (0x1FAF0, 0x1FAF8)]
+_EMOJI = [(0x2190, 0x2BFF), (0x3030, 0x303D), (0x3297, 0x3299), (0x1F000, 0x1FAFF)]
+_VARIATION = [(0xFE00, 0xFE0F), (0xE0100, 0xE01EF)]
+_SKIN_TONE = [(0x1F3FB, 0x1F3FF)]
+_REGIONAL = [(0x1F1E6, 0x1F1FF)]
+
+
+def tv_backspace(text):
+    """The text after one backspace in a field of the C4: a flag, a skin-toned or a joined emoji goes in
+    one press, loose accents one by one (Chromium's rules, compared with the TV)."""
+    def at(i, ranges):
+        return i > 0 and any(a <= ord(text[i - 1]) <= b for a, b in ranges)
+
+    def skip_variation(i):
+        return i - 1 if at(i, _VARIATION) else i
+
+    n = len(text)
+    if n == 0:
+        return ""
+    i = n - 1
+    if at(n, _REGIONAL):
+        run = 0
+        while at(n - run, _REGIONAL):
+            run += 1
+        return text[:n - 2] if run % 2 == 0 else text[:n - 1]
+    if text[-1] == "\u20e3":
+        base = skip_variation(i)
+        return text[:base - 1] if base > 0 and text[base - 1] in "0123456789#*" else text[:i]
+    if at(n, _SKIN_TONE):
+        base = skip_variation(i)
+        return text[:base - 1] if at(base, _TAKES_SKIN_TONE) else text[:i]
+    elif at(n, _VARIATION):
+        if i == 0 or at(i, _VARIATION):
+            return text[:i]
+        if not at(i, _EMOJI):
+            return text[:i - 1]
+        i -= 1
+    elif not at(n, _EMOJI):
+        return text[:i]
+    while i > 0 and text[i - 1] == "\u200d":
+        j = skip_variation(i - 1)
+        if at(j, _SKIN_TONE):
+            base = skip_variation(j - 1)
+            return text[:base - 1] if at(base, _TAKES_SKIN_TONE) else text[:j - 1]
+        if not at(j, _EMOJI):
+            break
+        i = j - 1
+    return text[:i]
+
+
 def _kbd_widget():
     if not STATE.kbd_focus:
         return {"focus": False}
-    n = len(STATE.kbd_text)
+    # The C4 counts UTF-16 units, so an emoji is 2 or more
+    n = len(STATE.kbd_text.encode("utf-16-le")) // 2
     if STATE.kbd_hidden:
         return {"focus": True, "contentType": "text", "hiddenText": True}
-    return {"focus": True, "contentType": "text", "hasSurroundingText": n > 0, "cursorPosition": n,
+    return {"focus": True, "contentType": "url" if STATE.kbd_url else "text", "hasSurroundingText": n > 0, "cursorPosition": n,
             "surroundingTextLength": n, "hasSelection": False, "enterKeyType": 6,
             "predictionEnabled": False, "correctionEnabled": False}
 
 
-def _kbd_set(text):
+def _kbd_set(text, moved=False):
+    changed = text != STATE.kbd_text
     STATE.kbd_text = text
     log(f"FIELD {text!r}")
     if STATE.kbd_out:
         with open(STATE.kbd_out, "w", encoding="utf-8", newline="") as f:
             f.write(text)
+    # The TV reports nothing when the text stayed the same
+    if changed or moved:
+        _kbd_changed(moved)
+
+
+def _kbd_move(text):
+    """Focus goes straight to another field holding [text]: the C4 first repeats the old field with
+    focusChanged:true, then reports the new one with focusChanged:false."""
+    _kbd_changed(True)
+    STATE.kbd_text = text
+    log(f"FIELD {text!r} (another field)")
     _kbd_changed()
 
 
 def apply_kbd_control(spec: str):
-    """Lines of key=value: deny=none|write|all, focus=field|none, hidden=0|1, delay=<ms>, text=<field contents>."""
+    """Lines of key=value: deny=none|write|all, focus=field|none, hidden=0|1, delay=<ms>, text=<field contents>,
+    move=<contents of the field the focus jumps to>, max=<maxlength, 0 = none>, url=0|1 (the browser's address bar)."""
     for line in spec.splitlines():
         key, _, value = line.partition("=")
         key = key.strip()
@@ -652,7 +728,7 @@ def apply_kbd_control(spec: str):
             STATE.kbd_deny = value.strip()
         elif key == "focus":
             STATE.kbd_focus = value.strip() == "field"
-            _kbd_changed()
+            _kbd_changed(True)
         elif key == "hidden":
             STATE.kbd_hidden = value.strip() == "1"
             _kbd_changed()
@@ -660,6 +736,12 @@ def apply_kbd_control(spec: str):
             STATE.kbd_delay = float(value) / 1000.0
         elif key == "text":
             _kbd_set(value)
+        elif key == "move":
+            _kbd_move(value)
+        elif key == "max":
+            STATE.kbd_max = int(value)
+        elif key == "url":
+            STATE.kbd_url = value.strip() == "1"
         elif key:
             log(f"[kbd] unknown control line {line!r}")
             continue
@@ -680,8 +762,12 @@ async def _kbd_control_loop(path: str):
         apply_kbd_control(spec)
 
 
-def _kbd_changed():
-    asyncio.create_task(push_subscribers(KBD_URI))
+def _kbd_frame(moved):
+    return {"subscribed": True, "currentWidget": _kbd_widget(), "focusChanged": bool(moved)}
+
+
+def _kbd_changed(moved=False):
+    asyncio.create_task(push_subscribers(KBD_URI, _kbd_frame(moved)))
 
 
 def _kbd_write_gate():
@@ -705,7 +791,8 @@ def _kbd_type(text):
         log(f"TEXT IGNORED by the TV: {text!r}")
         return
     log(f"TEXT LANDED: {text!r}")
-    _kbd_set(STATE.kbd_text + str(text))
+    new = STATE.kbd_text + str(text)
+    _kbd_set(new[:STATE.kbd_max] if STATE.kbd_max else new)
 
 
 def h_insert_text(payload, ws):
@@ -730,7 +817,11 @@ def h_delete_characters(payload, ws):
     count = int(payload.get("count", 1))
     log(f"DELETE CHARACTERS count={count}")
     if STATE.kbd_focus:
-        _kbd_set(STATE.kbd_text[:max(0, len(STATE.kbd_text) - count)])
+        text = STATE.kbd_text
+        for _ in range(count):
+            text = tv_backspace(text)
+        # The C4's address bar claims a focus change after a backspace; page fields do not
+        _kbd_set(text, moved=STATE.kbd_url)
     return {}
 
 
@@ -919,11 +1010,11 @@ WEBOS1_MISSING = {
 }
 
 
-async def push_subscribers(uri: str):
+async def push_subscribers(uri: str, payload=None):
     handler = HANDLERS.get(uri)
     if handler is None:
         return
-    resp_payload = {"returnValue": True, **(handler({}, None) or {})}
+    resp_payload = {"returnValue": True, **((handler({}, None) if payload is None else payload) or {})}
     dead = []
     for entry in list(SUBSCRIPTIONS.get(uri, ())):
         ws, sub_id = entry
@@ -1196,6 +1287,8 @@ async def router(ws):
 
 def main():
     global UDN
+    # A Windows console or a redirected log may not take the emoji that gets typed
+    sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description="Fake LG webOS TV for LGPower app testing")
     parser.add_argument("--host", default="10.0.2.2",
                          help="host baked into icon URLs (emulator reaches the host machine at 10.0.2.2)")
