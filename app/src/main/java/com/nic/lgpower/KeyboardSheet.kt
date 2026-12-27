@@ -42,6 +42,7 @@ class KeyboardSheet(
     private val input: KeyboardInput
     private val session: KeyboardSession
     private var inputKind = -1
+    private val tv = TvStore.activeId(prefs)
 
     init {
         dialog.setContentView(R.layout.dialog_keyboard_input)
@@ -56,7 +57,8 @@ class KeyboardSheet(
         }
         input = view(R.id.keyboard_input)
         session = KeyboardSession(KeyboardMode.load(prefs), TypingSupport.isRefused(prefs), this, ::run,
-            { KeyboardMode.save(prefs, it) }, SystemClock::uptimeMillis)
+            { KeyboardMode.save(prefs, it) }, SystemClock::uptimeMillis,
+            { delay, action -> handler.postDelayed(action, delay) })
     }
 
     private fun <T : View> view(id: Int): T = dialog.findViewById(id)
@@ -68,7 +70,7 @@ class KeyboardSheet(
         cornerRadius = dp(radius)
     }
 
-    /** Opens the sheet and returns what stops its TV subscription. */
+    /** Opens the sheet and returns what closes it and stops its TV subscription. */
     fun show(): () -> Unit {
         view<View>(R.id.keyboard_card).background = rounded(theme.circleBtnBg, 23)
         view<View>(R.id.keyboard_modes).background = rounded(theme.windowBg, 17)
@@ -127,7 +129,10 @@ class KeyboardSheet(
                 if (dialog.isShowing && !TypingSupport.isRefused(prefs)) session.refusalLifted()
             }
         }.start()
-        return stopFocusWatch
+        return {
+            stopFocusWatch()
+            close()
+        }
     }
 
     private fun tick(v: View) {
@@ -145,7 +150,8 @@ class KeyboardSheet(
 
     private fun run(op: TypeOp, done: (TypeResult) -> Unit) {
         Thread {
-            val result = when (op) {
+            // Work left from a closed sheet must not reach a TV picked since
+            val result = if (TvStore.activeId(prefs) != tv) TypeResult.Failed("Typing stopped, you switched TV") else when (op) {
                 is TypeOp.Insert -> client.typeText(op.text)
                 is TypeOp.SendDraft -> client.typeText(op.text)
                 is TypeOp.Delete -> client.deleteCharacters(op.count)
@@ -191,7 +197,7 @@ class KeyboardSheet(
             visibility = shownIf(session.direct)
             imageTintList = ColorStateList.valueOf(if (text.isEmpty()) theme.secondaryText else theme.primaryText)
         }
-        input.hint = session.placeholder
+        input.showHint(session.placeholder)
 
         val buttons = session.buttons
         view<View>(R.id.keyboard_backspace).visibility = shownIf(buttons == FieldButtons.KEYS)
@@ -250,7 +256,7 @@ class KeyboardSheet(
     // ── KeyboardInput.Host ────────────────────────────────────────────────────
 
     override fun changed() = session.textChanged()
-    override fun emptyBackspace(source: BackspaceSource) = session.emptyBackspace(source)
+    override fun emptyBackspace(source: BackspaceSource, at: Long) = session.emptyBackspace(source, at)
     override fun enter() = session.action()
     override val pinCaret get() = session.direct
 

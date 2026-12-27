@@ -30,6 +30,7 @@ class KeyboardSession(
     run: (TypeOp, (TypeResult) -> Unit) -> Unit,
     private val saveMode: (KeyboardMode) -> Unit,
     private val now: () -> Long,
+    private val later: (Long, () -> Unit) -> Unit,
 ) {
     var mode = mode
         private set
@@ -38,6 +39,9 @@ class KeyboardSession(
     var sending = false
         private set
     private var focus = KeyboardFocus.UNKNOWN
+    private var focusChanges = 0
+    private var fieldSeen = false
+    private var noFieldSettled = false
     private var error: String? = null
     private val queue = TypeQueue(run, ::finished)
     private val backspace = EmptyBackspace()
@@ -45,6 +49,7 @@ class KeyboardSession(
     // What the TV has been given of the Direct echo, waiting calls included
     private var sent = ""
     private var lastText = ""
+    private var draftSentAt = Long.MIN_VALUE / 2
 
     val direct get() = mode == KeyboardMode.DIRECT && !searchOnly
 
@@ -75,7 +80,7 @@ class KeyboardSession(
         val text = field.text
         if (text != lastText) {
             error = null
-            if (!direct && !searchOnly && text.isEmpty()) backspace.phoneEmptied(now())
+            if (text.isEmpty()) phoneEmptied()
             lastText = text
         }
         if (direct) sync(field.composingStart, field.composingEnd)
@@ -93,6 +98,8 @@ class KeyboardSession(
 
     fun enter() {
         if (searchOnly) return
+        // The second tap of a double tap on Send lands here, on a field that was just cleared
+        if (!direct && now() - draftSentAt < DOUBLE_TAP_MS) return
         error = null
         if (direct) {
             sync(-1, -1)
@@ -103,10 +110,12 @@ class KeyboardSession(
         field.render()
     }
 
-    /** Backspace from the phone's keyboard. False leaves it to the field. */
-    fun emptyBackspace(source: BackspaceSource): Boolean {
+    /** Backspace from the phone's keyboard, pressed [at]. False leaves it to the field. */
+    fun emptyBackspace(source: BackspaceSource, at: Long = now()): Boolean {
         if (searchOnly || field.text.isNotEmpty()) return false
-        if (backspace.press(source, now())) delete(1)
+        // Emptied in a keyboard batch that is still open, so textChanged has not run yet
+        if (lastText.isNotEmpty()) phoneEmptied()
+        if (backspace.press(source, at)) delete(1)
         return true
     }
 
@@ -143,15 +152,48 @@ class KeyboardSession(
         mode = to
         sent = ""
         error = null
-        backspace.reset()
         show(if (to == KeyboardMode.DIRECT) "" else draft)
+        backspace.reset()
         saveMode(to)
         field.render()
     }
 
     fun focusChanged(value: KeyboardFocus) {
-        focus = value
+        if (value != focus) {
+            focus = value
+            val change = ++focusChanges
+            if (value == KeyboardFocus.FIELD) {
+                fieldSeen = true
+                // Letters typed with no field on the TV are not in the one that opened now, and
+                // deleting them would eat into what it holds
+                if (noFieldSettled) dropEcho()
+                noFieldSettled = false
+            }
+            if (value == KeyboardFocus.NO_FIELD) later(FIELD_GONE_MS) {
+                if (change == focusChanges) fieldGone()
+            }
+        }
         field.render()
+    }
+
+    private fun fieldGone() {
+        noFieldSettled = true
+        if (fieldSeen) dropEcho()
+        fieldSeen = false
+        field.render()
+    }
+
+    private fun dropEcho() {
+        if (!direct) return
+        sent = ""
+        if (field.text.isNotEmpty()) show("")
+    }
+
+    // Direct only skips the press that emptied the echo and a held key's repeats: a new press is
+    // meant for the TV right away
+    private fun phoneEmptied() {
+        if (searchOnly) return
+        backspace.phoneEmptied(now(), if (direct) EmptyBackspace.REPEAT_GAP_MS else EmptyBackspace.AFTER_EMPTY_MS)
     }
 
     fun refusalLifted() {
@@ -166,6 +208,8 @@ class KeyboardSession(
     }
 
     private fun show(text: String) {
+        // Backspace may be held down while the sheet clears the field
+        if (text.isEmpty() && lastText.isNotEmpty()) backspace.phoneEmptied(now(), EmptyBackspace.REPEAT_GAP_MS)
         lastText = text
         field.replace(text)
     }
@@ -228,11 +272,15 @@ class KeyboardSession(
 
     // More may have been typed while the text was on its way
     private fun clearSent(text: String) {
+        draftSentAt = now()
         if (direct) draft = draft.removePrefix(text)
         else if (field.text.startsWith(text)) show(field.text.substring(text.length))
     }
 
     companion object {
+        // A focus report can flicker while the TV redraws or its keyboard opens
+        const val FIELD_GONE_MS = 700L
+        const val DOUBLE_TAP_MS = 300L
         const val SEARCH_ONLY_MESSAGE =
             "Newer LG TVs (webOS 25 and 26) block typing from apps. Send searches the web on the TV instead."
         private val LINE_BREAKS = Regex("\r\n|\r|\n")

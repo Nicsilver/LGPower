@@ -43,6 +43,13 @@ class KeyboardLogicTest {
         assertEquals("", ComposingText.ready("한", 0, 1, "하"))
     }
 
+    @Test fun enterCommittedTogetherWithTheWordIsAPressButAPasteIsNot() {
+        assertTrue(commitIsEnter("\n", ""))
+        assertTrue(commitIsEnter("ok\n", "ok"))
+        assertFalse(commitIsEnter("ok\n", ""))
+        assertFalse(commitIsEnter("ok", "ok"))
+    }
+
     @Test fun onePressReportedTwiceCountsOnce() {
         val b = EmptyBackspace()
         assertTrue(b.press(BackspaceSource.IME, 1_000))

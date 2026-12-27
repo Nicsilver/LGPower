@@ -29,13 +29,22 @@ private class Sheet(mode: KeyboardMode = KeyboardMode.SEND, searchOnly: Boolean 
     val saved = mutableListOf<KeyboardMode>()
     var time = 10_000L
     private var done: ((TypeResult) -> Unit)? = null
-    val session = KeyboardSession(mode, searchOnly, field, { op, d -> sent.add(op); done = d }, { saved.add(it) }, { time })
+    private val timers = mutableListOf<Pair<Long, () -> Unit>>()
+    val session = KeyboardSession(mode, searchOnly, field, { op, d -> sent.add(op); done = d }, { saved.add(it) }, { time },
+        { delay, action -> timers.add(time + delay to action) })
 
     fun type(text: String, composingFrom: Int = -1) {
         field.text = text
         field.composingStart = composingFrom
         field.composingEnd = if (composingFrom < 0) -1 else text.length
         session.textChanged()
+    }
+
+    fun pass(ms: Long) {
+        time += ms
+        val due = timers.filter { it.first <= time }
+        timers.removeAll(due)
+        due.forEach { it.second() }
     }
 
     fun answer(result: TypeResult = TypeResult.Typed) {
@@ -72,6 +81,108 @@ class KeyboardSessionTest {
         assertTrue(s.session.emptyBackspace(BackspaceSource.IME))
         s.drain()
         assertEquals(listOf<TypeOp>(TypeOp.Delete(1)), s.sent)
+    }
+
+    @Test fun directEmptyingTheEchoDoesNotDeleteFurtherOnTheTv() {
+        val s = Sheet(KeyboardMode.DIRECT)
+        s.type("a")
+        s.type("")
+        // The same press reported again, then the held key's repeats
+        s.session.emptyBackspace(BackspaceSource.KEY)
+        repeat(30) { s.time += 50; s.session.emptyBackspace(BackspaceSource.KEY) }
+        s.drain()
+        assertEquals("movie", s.tv("movie"))
+        s.time += 200
+        s.session.emptyBackspace(BackspaceSource.KEY)
+        s.drain()
+        assertEquals("movi", s.tv("movie"))
+    }
+
+    @Test fun repeatsThatArriveLateStillCountAsHeld() {
+        val s = Sheet(KeyboardMode.DIRECT)
+        s.type("a")
+        s.type("")
+        val emptied = s.time
+        s.time += 900
+        s.session.emptyBackspace(BackspaceSource.KEY, emptied + 50)
+        s.session.emptyBackspace(BackspaceSource.KEY, emptied + 100)
+        s.drain()
+        assertEquals("movie", s.tv("movie"))
+    }
+
+    @Test fun aSecondDeleteInsideTheBatchThatEmptiedTheFieldStaysOffTheTv() {
+        for (mode in KeyboardMode.entries) {
+            val s = Sheet(mode)
+            s.type("a")
+            s.field.text = ""
+            s.session.emptyBackspace(BackspaceSource.KEY)
+            s.session.textChanged()
+            s.drain()
+            assertEquals("movie", s.tv("movie"))
+        }
+    }
+
+    @Test fun aHeldBackspaceStopsWhenAFailureClearsTheEcho() {
+        val s = Sheet(KeyboardMode.DIRECT)
+        s.type("abc")
+        s.answer(TypeResult.Failed("gone"))
+        repeat(10) { s.time += 50; s.session.emptyBackspace(BackspaceSource.KEY) }
+        assertEquals(1, s.sent.size)
+    }
+
+    @Test fun losingTheTvFieldClearsTheEchoButAFlickerDoesNot() {
+        val s = Sheet(KeyboardMode.DIRECT)
+        s.session.focusChanged(KeyboardFocus.FIELD)
+        s.type("abc")
+        s.session.focusChanged(KeyboardFocus.NO_FIELD)
+        s.pass(300)
+        s.session.focusChanged(KeyboardFocus.FIELD)
+        s.pass(2_000)
+        assertEquals("abc", s.field.text)
+        s.session.focusChanged(KeyboardFocus.NO_FIELD)
+        s.pass(300)
+        // The TV repeating itself does not start the wait over
+        s.session.focusChanged(KeyboardFocus.NO_FIELD)
+        s.pass(500)
+        assertEquals("", s.field.text)
+        s.type("x")
+        s.pass(2_000)
+        assertEquals("x", s.field.text)
+    }
+
+    @Test fun lettersTypedWithNoFieldAreNotDeletedFromTheFieldThatOpens() {
+        val s = Sheet(KeyboardMode.DIRECT)
+        s.session.focusChanged(KeyboardFocus.NO_FIELD)
+        s.type("abc")
+        s.pass(2_000)
+        assertEquals("abc", s.field.text)
+        s.session.focusChanged(KeyboardFocus.FIELD)
+        assertEquals("", s.field.text)
+        s.type("d")
+        s.drain()
+        assertEquals(listOf<TypeOp>(TypeOp.Insert("abc"), TypeOp.Insert("d")), s.sent)
+    }
+
+    @Test fun losingTheTvFieldKeepsADraft() {
+        val s = Sheet()
+        s.session.focusChanged(KeyboardFocus.FIELD)
+        s.type("draft")
+        s.session.focusChanged(KeyboardFocus.NO_FIELD)
+        s.pass(2_000)
+        assertEquals("draft", s.field.text)
+    }
+
+    @Test fun aDoubleTapOnSendDoesNotPressEnter() {
+        val s = Sheet()
+        s.type("abc")
+        s.session.action()
+        s.answer()
+        s.time += 200
+        s.session.enter()
+        assertEquals(1, s.sent.size)
+        s.time += 200
+        s.session.enter()
+        assertEquals(TypeOp.Enter, s.sent.last())
     }
 
     @Test fun directEnterSendsWhatIsPendingThenEnterAndClearsTheEcho() {
@@ -205,6 +316,23 @@ class KeyboardSessionTest {
         assertEquals(TypeOp.Search("cats and dogs"), s.sent.last())
         s.answer()
         assertTrue(s.field.closed)
+    }
+
+    @Test fun refusedBackspaceInDirectBringsTheDraftBack() {
+        val s = Sheet()
+        s.type("draft")
+        s.session.switchMode(KeyboardMode.DIRECT)
+        s.session.backspaceButton()
+        s.answer(TypeResult.Refused)
+        assertEquals("draft", s.field.text)
+    }
+
+    @Test fun backspaceReachesTheTvRightAfterSwitchingMode() {
+        val s = Sheet()
+        s.type("draft")
+        s.session.switchMode(KeyboardMode.DIRECT)
+        s.session.emptyBackspace(BackspaceSource.KEY)
+        assertEquals(listOf<TypeOp>(TypeOp.Delete(1)), s.sent)
     }
 
     @Test fun liftingTheRefusalBringsTheModesBackWithoutClaimingAnEcho() {

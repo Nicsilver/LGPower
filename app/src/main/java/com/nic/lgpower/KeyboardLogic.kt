@@ -56,32 +56,39 @@ object ComposingText {
     }
 }
 
+/**
+ * A keyboard whose Enter ends a composed word can commit the two as one string ("ok" and a line
+ * break). A pasted text that ends in a line break is not a press.
+ */
+fun commitIsEnter(commit: String, composing: String) =
+    commit.endsWith("\n") && commit.dropLast(1).let { it.isEmpty() || it == composing }
+
 enum class BackspaceSource { IME, KEY }
 
 /**
  * Which Backspace presses on an empty phone field belong to the TV. A keyboard can report one press
  * twice (a delete call and a DEL key), and a held Backspace that just cleared the phone's text must
- * not run on into the TV's.
+ * not run on into what was on the TV before.
  */
 class EmptyBackspace {
-    private var emptiedAt = NEVER
+    private var ignoreUntil = NEVER
     private var swallowedAt = NEVER
     private var countedAt = NEVER
     private var countedFrom: BackspaceSource? = null
 
-    fun phoneEmptied(now: Long) {
-        emptiedAt = now
+    fun phoneEmptied(now: Long, ignoreMs: Long = AFTER_EMPTY_MS) {
+        ignoreUntil = now + ignoreMs
     }
 
     fun reset() {
-        emptiedAt = NEVER
+        ignoreUntil = NEVER
         swallowedAt = NEVER
     }
 
     /** True when this press should delete on the TV. */
     fun press(source: BackspaceSource, now: Long): Boolean {
         if (source != countedFrom && now - countedAt < SAME_PRESS_MS) return false
-        if (now - emptiedAt < AFTER_EMPTY_MS || now - swallowedAt < REPEAT_GAP_MS) {
+        if (now < ignoreUntil || now - swallowedAt < REPEAT_GAP_MS) {
             swallowedAt = now
             return false
         }
@@ -95,7 +102,7 @@ class EmptyBackspace {
         // Longer than the delay before a held key starts to repeat
         const val AFTER_EMPTY_MS = 500L
         // Longer than the gap between two repeats
-        const val REPEAT_GAP_MS = 150L
+        const val REPEAT_GAP_MS = 200L
         private const val NEVER = Long.MIN_VALUE / 2
     }
 }
