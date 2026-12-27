@@ -14,7 +14,7 @@ const val HOME_APP = "com.webos.app.home"
 fun appName(appId: String, known: Map<String, String>, inputs: List<WebOsClient.InputSource>): String? {
     if (appId == HOME_APP) return "Home screen"
     known[appId]?.let { return it }
-    if (appId == "com.webos.app.livetv") return "Live TV"
+    if (appId == LIVE_TV_APP) return "Live TV"
     val port = Regex("com\\.webos\\.app\\.hdmi(\\d)").matchEntire(appId)?.groupValues?.get(1) ?: return null
     return inputs.firstOrNull { it.id == "HDMI_$port" }?.label ?: "HDMI $port"
 }

@@ -305,7 +305,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btn_np_cc).setOnClickListener    { sendKeyCommand { client.pressKey("CC") } }
         findViewById<View>(R.id.btn_np_exit).setOnClickListener  { sendKeyCommand { client.pressKey("EXIT") } }
         findViewById<View>(R.id.btn_np_enter).setOnClickListener { sendKeyCommand { client.pressEnter() } }
-        findViewById<View>(R.id.btn_np_tv).setOnClickListener { sendCommand { client.launchApp("com.webos.app.livetv") } }
+        findViewById<View>(R.id.btn_np_tv).setOnClickListener { sendCommand { client.launchApp(LIVE_TV_APP) } }
 
         // App settings
         findViewById<View>(R.id.btn_app_settings).setOnClickListener {
@@ -1728,8 +1728,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showInputPicker(inputs: List<WebOsClient.InputSource>) {
-        showPickerSheet("Input Source", inputs.map { Triple(it.id, it.label, false) }) { id ->
-            sendCommand { client.switchInput(id) }
+        showPickerSheet("Input Source", inputChoices(inputs).map { Triple(it.id, it.label, false) }) { id ->
+            sendCommand { if (id == LIVE_TV_APP) client.launchApp(id) else client.switchInput(id) }
         }
     }
 

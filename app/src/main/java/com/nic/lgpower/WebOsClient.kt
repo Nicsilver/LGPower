@@ -1310,7 +1310,7 @@ class WebOsClient(appContext: Context) {
         else TvState(brightness, volume?.volume, volume?.muted ?: false)
     }
 
-    data class InputSource(val id: String, val label: String)
+    data class InputSource(val id: String, val label: String, val appId: String = "")
 
     fun getExternalInputList(): Pair<List<InputSource>, String?> {
         if (buildWsRequest() == null) return Pair(emptyList(), "No TV IP configured")
@@ -1324,7 +1324,7 @@ class WebOsClient(appContext: Context) {
                 for (i in 0 until devices.length()) {
                     val d = devices.getJSONObject(i)
                     val id = d.optString("id").takeIf { it.isNotEmpty() } ?: continue
-                    list.add(InputSource(id, d.optString("label").ifEmpty { id }))
+                    list.add(InputSource(id, d.optString("label").ifEmpty { id }, d.optString("appId")))
                 }
                 if (list.isNotEmpty()) prefs.edit().putString(inputsCacheKey(), JSONArray().also { arr ->
                     list.forEach { arr.put(JSONObject().put("id", it.id).put("label", it.label)) }
