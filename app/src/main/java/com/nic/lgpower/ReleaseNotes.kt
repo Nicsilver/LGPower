@@ -13,6 +13,10 @@ object ReleaseNotes {
     fun since(lastSeenCode: Int) = all.filter { it.code > lastSeenCode }
 
     val all = listOf(
+        Release(57, "1.44.2", "2026-12-30", listOf(
+            "Hold Backspace in the keyboard to keep deleting, one letter at a time, until you let go",
+            "Old LG TVs (2014, webOS 1.x): cutting text in Direct now removes all of it on the TV",
+        )),
         Release(56, "1.44.1", "2026-12-27", listOf(
             "Volume and brightness now follow the TV, also when you use its own remote or change the picture mode",
             "Dragging a slider always ends on the level you let go at",
