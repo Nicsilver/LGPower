@@ -435,6 +435,8 @@ class KeyboardSessionTest {
             { it.answer(TypeResult.Failed("Can't reach the TV")) },
             { it.session.focusChanged(KeyboardFocus.FIELD, moved = true) },
             { it.session.focusChanged(KeyboardFocus.NO_FIELD) },
+            // The connection dropped
+            { it.session.focusChanged(KeyboardFocus.FIELD); it.session.focusChanged(KeyboardFocus.UNKNOWN) },
         )
         for (end in ends) {
             val s = Sheet()

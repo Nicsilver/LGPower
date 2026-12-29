@@ -155,7 +155,8 @@ class KeyboardSession(
 
     /** [moved]: the TV says another field took over, which it reports without a "no field" in between. */
     fun focusChanged(value: KeyboardFocus, moved: Boolean = false) {
-        if (moved || value == KeyboardFocus.NO_FIELD) hold++
+        // Unknown after a known state: the connection is gone, and the next delete would open a new one
+        if (moved || value == KeyboardFocus.NO_FIELD || (value == KeyboardFocus.UNKNOWN && value != focus)) hold++
         if (value != focus) {
             focus = value
             val change = ++focusChanges

@@ -1,6 +1,7 @@
 package com.nic.lgpower
 
 import android.content.Context
+import android.os.SystemClock
 import kotlin.math.abs
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -1524,7 +1525,8 @@ class WebOsClient(appContext: Context) {
 
     /** Types into the TV's focused field. A permission refusal is retried through the notification route when its effect can be seen. */
     fun typeText(text: String): TypeResult {
-        return when (val r = sendText(text)) {
+        fieldWatch.inserting()
+        return when (val r = sendText(text).also { fieldWatch.inserting() }) {
             is Result.Success -> TypeResult.Typed
             is Result.NeedsPairing -> TypeResult.NeedsPairing
             is Result.Error ->
@@ -1538,14 +1540,15 @@ class WebOsClient(appContext: Context) {
 
     /** [closed]: the keyboard is gone, and with it the reports that would show a move to another field. */
     fun deleteCharacters(count: Int, closed: () -> Boolean): TypeResult {
-        val changes = kbdFieldChanges
+        val changes = fieldWatch.changes
         resumeGate.await(RESUME_GATE_MAX_MS)
         // A run stays on one connection, so that losing it ends the run
         val session = commandSession()
         val stopReason = {
-            if (closed()) DELETE_KEYBOARD_CLOSED else if (kbdFieldChanges != changes) DELETE_FIELD_CHANGED else null
+            if (closed()) DELETE_KEYBOARD_CLOSED else if (fieldWatch.changes != changes) DELETE_FIELD_CHANGED else null
         }
         return deleteOnTv(count, stopReason) { n ->
+            fieldWatch.deleting()
             editResult(resultOf(session.send("ssap://com.webos.service.ime/deleteCharacters", JSONObject().put("count", n))))
         }
     }
@@ -1573,13 +1576,13 @@ class WebOsClient(appContext: Context) {
     // 401 on webOS 26. Whether the IME honours it is unknown, so it only counts when the keyboard
     // subscription shows the text length grow; without that the answer is "no" rather than a guess.
     private fun typeThroughNotification(text: String): Boolean {
-        val before = kbdTextLength
-        if (kbdFocus != KeyboardFocus.FIELD || before < 0) return false
+        val before = fieldWatch.length
+        if (fieldWatch.focus != KeyboardFocus.FIELD || before == null) return false
         if (lunaRequest("com.webos.service.ime/insertText",
                 JSONObject().put("text", text).put("replace", false)) !is Result.Success) return false
         val until = System.currentTimeMillis() + 2_000
         while (System.currentTimeMillis() < until) {
-            if (kbdTextLength > before) return true
+            if ((fieldWatch.length ?: 0) > before) return true
             Thread.sleep(100)
         }
         return false
@@ -1591,22 +1594,7 @@ class WebOsClient(appContext: Context) {
         JSONObject().put("target", TypingSupport.browserTarget(text))
     )
 
-    @Volatile private var kbdFocus = KeyboardFocus.UNKNOWN
-    @Volatile private var kbdTextLength = -1
-    @Volatile private var kbdFieldChanges = 0
-
-    /** True when typing no longer goes to the field it went to before [frame]. */
-    private fun noteKeyboardFrame(frame: JSONObject, moved: Boolean): Boolean {
-        val changed = keyboardFieldChanged(frame, moved, kbdTextLength.takeIf { it >= 0 })
-        if (changed) kbdFieldChanges++
-        val focus = keyboardFocusOf(frame)
-        if (focus != KeyboardFocus.UNKNOWN) kbdFocus = focus
-        val length = keyboardTextLengthOf(frame)
-        // A focused field without a length is a hidden one; the last field's length is not its own
-        if (length != null) kbdTextLength = length
-        else if (focus != KeyboardFocus.UNKNOWN) kbdTextLength = -1
-        return changed
-    }
+    private val fieldWatch = FieldWatch(SystemClock::elapsedRealtime)
 
     @Volatile private var versionReadFor: CommandSession? = null
 
@@ -1651,8 +1639,8 @@ class WebOsClient(appContext: Context) {
                     val answered = AtomicBoolean(false)
                     val id = session?.exchange("subscribe", KEYBOARD_URI, JSONObject().put("subscribe", true)) { frame, _ ->
                         val moved = answered.getAndSet(true) && keyboardFocusMoved(frame)
-                        val changed = noteKeyboardFrame(frame, moved)
-                        listener(keyboardFocusOf(frame), moved && changed)
+                        val changed = fieldWatch.report(frame, moved)
+                        listener(keyboardFocusOf(frame), changed)
                     }
                     if (session == null || id == null) {
                         if (!idle) { idle = true; listener(KeyboardFocus.UNKNOWN, false) }
@@ -1663,7 +1651,7 @@ class WebOsClient(appContext: Context) {
                     try { session.awaitDeath() } finally {
                         session.endExchange(id, true)
                         // Also on stop: a stale length from the last sheet would make the next typing check misread
-                        kbdFocus = KeyboardFocus.UNKNOWN; kbdTextLength = -1
+                        fieldWatch.reset()
                     }
                     listener(KeyboardFocus.UNKNOWN, false)
                 }
