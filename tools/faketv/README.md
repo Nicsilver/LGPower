@@ -75,7 +75,8 @@ an app that does not send them one at a time can end a drag on an older level.
 `--webos1` behaves like a 2014 set on webOS 1.4: `getPowerState`, `turnOffScreen`, `turnOnScreen`,
 `getSystemSettings`, `setSystemSettings`, `createAlert` and `closeAlert` answer
 `{"type":"error","error":"404 no such service or method","payload":{}}`, and `getSystemInfo` reports
-a 55UB850V-ZA. `system/turnOff` pushes nothing: a second later the open command sockets stop
+a 55UB850V-ZA. `deleteCharacters` takes one character per call whatever `count` says, and the
+greeting names webOS 1.4.0 unless `--os-release` is given. `system/turnOff` pushes nothing: a second later the open command sockets stop
 answering and new ones are refused. Restart the fake to turn that TV back on, or run it with
 `--wake-delays` and wake it from the app.
 

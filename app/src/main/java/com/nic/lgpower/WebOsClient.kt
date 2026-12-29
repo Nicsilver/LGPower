@@ -194,6 +194,7 @@ class WebOsClient(appContext: Context) {
         @Volatile private var lastActiveAt = createdAt
         // lastActiveAt also counts our own sends, which would hide a TV that went quiet
         @Volatile private var lastRxAt = 0L
+        @Volatile var ignoresDeleteCount: Boolean? = null
         private val deathLogged = AtomicBoolean(false)
         // What the TV said when it closed its side; onClosed alone only knows our echo of it
         @Volatile private var peerClose: String? = null
@@ -1536,16 +1537,49 @@ class WebOsClient(appContext: Context) {
         }
     }
 
-    fun deleteCharacters(count: Int): TypeResult = editKey(
-        "ssap://com.webos.service.ime/deleteCharacters", JSONObject().put("count", count))
+    fun deleteCharacters(count: Int): TypeResult {
+        val oneByOne = count > 1 && ignoresDeleteCount()
+        // A run of single deletes stays on one connection, so that losing it ends the run
+        val run = if (oneByOne) commandSession() else null
+        val changes = kbdFieldChanges
+        return deleteOnTv(count, oneByOne, { kbdFieldChanges != changes }) { n ->
+            val uri = "ssap://com.webos.service.ime/deleteCharacters"
+            val payload = JSONObject().put("count", n)
+            editResult(run?.let { resultOf(it.send(uri, payload)) } ?: execute(uri, payload))
+        }
+    }
 
-    fun sendEnterKey(): TypeResult = editKey("ssap://com.webos.service.ime/sendEnterKey", JSONObject())
+    /**
+     * Whether this TV takes one delete per call, asked once per connection. A greeting without a
+     * webOS version falls back to the missing power service of the 2014 sets. A wrong yes only makes
+     * a delete slower. Blocks.
+     */
+    private fun ignoresDeleteCount(): Boolean {
+        if (buildWsRequest() == null) return false
+        resumeGate.await(RESUME_GATE_MAX_MS)
+        val session = commandSession()
+        session.ignoresDeleteCount?.let { return it }
+        session.awaitSettled()
+        if (session.state != CmdState.READY) return false
+        val release = readOsRelease(session.ip)
+        val answer = if (release != null) releaseIgnoresDeleteCount(release)
+        else when (val reply = session.send(POWER_STATE_URI, JSONObject(), 3)) {
+            is CmdReply.Ok -> false
+            is CmdReply.Err -> if (isMissingService(reply.msg)) true else return false
+            CmdReply.NeedsPairing -> return false
+        }
+        session.ignoresDeleteCount = answer
+        return answer
+    }
+
+    fun sendEnterKey(): TypeResult =
+        editResult(execute("ssap://com.webos.service.ime/sendEnterKey", JSONObject()))
 
     @Volatile private var typedThroughNotification = false
 
     // No notification route for these: nothing the TV reports would show that an Enter arrived
-    private fun editKey(uri: String, payload: JSONObject): TypeResult {
-        return when (val r = execute(uri, payload)) {
+    private fun editResult(r: Result): TypeResult {
+        return when (r) {
             is Result.Success -> TypeResult.Typed
             is Result.NeedsPairing -> TypeResult.NeedsPairing
             is Result.Error -> when {
@@ -1581,11 +1615,13 @@ class WebOsClient(appContext: Context) {
 
     @Volatile private var kbdFocus = KeyboardFocus.UNKNOWN
     @Volatile private var kbdTextLength = -1
+    @Volatile private var kbdFieldChanges = 0
 
     /** Length of the focused field's text as the TV last reported it, null when it reported none. */
     val keyboardTextLength: Int? get() = kbdTextLength.takeIf { it >= 0 }
 
-    private fun noteKeyboardFrame(frame: JSONObject) {
+    private fun noteKeyboardFrame(frame: JSONObject, moved: Boolean) {
+        if (keyboardFieldChanged(frame, moved, keyboardTextLength)) kbdFieldChanges++
         val focus = keyboardFocusOf(frame)
         if (focus != KeyboardFocus.UNKNOWN) kbdFocus = focus
         val length = keyboardTextLengthOf(frame)
@@ -1617,6 +1653,8 @@ class WebOsClient(appContext: Context) {
                 ?: TypingSupport.versionOf(payloadOf("ssap://com.webos.service.tv.systemproperty/getSystemInfo",
                     JSONObject().put("keys", JSONArray().put("firmwareVersion").put("sdkVersion"))))
             if (version != null && session.ip == tvIp) TypingSupport.noteVersion(prefs, version)
+            // Ahead of the first delete, which would otherwise wait for it
+            ignoresDeleteCount()
         }
     }
 
@@ -1636,8 +1674,9 @@ class WebOsClient(appContext: Context) {
                     // The first answer says where the focus is, not that it moved, whatever it claims
                     val answered = AtomicBoolean(false)
                     val id = session?.exchange("subscribe", KEYBOARD_URI, JSONObject().put("subscribe", true)) { frame, _ ->
-                        noteKeyboardFrame(frame)
-                        listener(keyboardFocusOf(frame), answered.getAndSet(true) && keyboardFocusMoved(frame))
+                        val moved = answered.getAndSet(true) && keyboardFocusMoved(frame)
+                        noteKeyboardFrame(frame, moved)
+                        listener(keyboardFocusOf(frame), moved)
                     }
                     if (session == null || id == null) {
                         if (!idle) { idle = true; listener(KeyboardFocus.UNKNOWN, false) }

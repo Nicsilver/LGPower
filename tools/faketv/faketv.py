@@ -912,7 +912,8 @@ def h_delete_characters(payload, ws):
     log(f"DELETE CHARACTERS count={count}")
     if STATE.kbd_focus:
         text = STATE.kbd_text
-        for _ in range(count):
+        # webOS 1.4 deletes one per call, whatever count says
+        for _ in range(min(count, 1) if STATE.webos1 else count):
             text = tv_backspace(text)
         # The C4's address bar claims a focus change after a backspace; page fields do not
         _kbd_set(text, moved=STATE.kbd_url)
@@ -1509,7 +1510,7 @@ def main():
     STATE.sound_output = args.sound_output
     STATE.webos1 = args.webos1
     STATE.model = "55UB850V-ZA" if args.webos1 and args.model == parser.get_default("model") else args.model
-    STATE.os_release = args.os_release
+    STATE.os_release = "1.4.0" if args.webos1 and args.os_release == parser.get_default("os_release") else args.os_release
     STATE.picture_mode = args.picture_mode
     STATE.mode_delay = args.mode_delay / 1000
     STATE.level_push = not args.no_level_push

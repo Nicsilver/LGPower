@@ -187,6 +187,28 @@ class EmptyBackspace {
     }
 }
 
+/** webOS 1.x deletes one character per deleteCharacters call, whatever count says. */
+fun releaseIgnoresDeleteCount(release: String) = release.substringBefore('.') == "1"
+
+/**
+ * [count] deletes as one call, or with [oneByOne] as that many calls of one, each sent once the last
+ * was answered. [fieldChanged] is asked before each, so the rest never reaches another field.
+ */
+fun deleteOnTv(
+    count: Int,
+    oneByOne: Boolean,
+    fieldChanged: () -> Boolean,
+    send: (Int) -> TypeResult,
+): TypeResult {
+    if (!oneByOne) return send(count)
+    repeat(count) {
+        if (fieldChanged()) return TypeResult.Failed("Stopped deleting, the field on the TV changed")
+        val result = send(1)
+        if (result !== TypeResult.Typed) return result
+    }
+    return TypeResult.Typed
+}
+
 sealed class TypeOp {
     data class Insert(val text: String) : TypeOp()
     data class Delete(val count: Int) : TypeOp()

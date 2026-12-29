@@ -47,6 +47,19 @@ fun keyboardFocusOf(frame: JSONObject): KeyboardFocus {
 /** True when the frame says the focus moved. From one field straight to another, focus stays true throughout. */
 fun keyboardFocusMoved(frame: JSONObject) = frame.optJSONObject("payload")?.optBoolean("focusChanged") == true
 
+/**
+ * True when a frame means typing no longer goes to the same field. [before] is the length reported
+ * until now. Our own backspace can claim a focus change too (the browser's address bar), but it
+ * always shortens the text, while a move to another field first repeats the old field's length.
+ */
+fun keyboardFieldChanged(frame: JSONObject, moved: Boolean, before: Int?): Boolean {
+    val focus = keyboardFocusOf(frame)
+    if (focus == KeyboardFocus.NO_FIELD) return true
+    if (focus != KeyboardFocus.FIELD || !moved) return false
+    val length = keyboardTextLengthOf(frame)
+    return length == null || before == null || length >= before
+}
+
 /** The text length the TV reports for the focused field, null when the frame has none (hidden fields omit it). */
 fun keyboardTextLengthOf(frame: JSONObject): Int? {
     if (frame.optString("type") == "error") return null
