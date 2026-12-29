@@ -185,23 +185,6 @@ class KeyboardSessionTest {
         assertEquals(listOf<TypeOp>(TypeOp.Insert("abc"), TypeOp.Insert("d")), s.sent)
     }
 
-    @Test fun aMoveReportedAfterOurOwnBackspaceKeepsTheEcho() {
-        val s = Sheet(KeyboardMode.DIRECT)
-        s.session.focusChanged(KeyboardFocus.FIELD)
-        s.type("abc")
-        s.drain()
-        s.type("ab")
-        s.session.focusChanged(KeyboardFocus.FIELD, moved = true)
-        assertEquals("ab", s.field.text)
-        s.drain()
-        s.time += 200
-        s.session.focusChanged(KeyboardFocus.FIELD, moved = true)
-        assertEquals("ab", s.field.text)
-        s.time += 1_000
-        s.session.focusChanged(KeyboardFocus.FIELD, moved = true)
-        assertEquals("", s.field.text)
-    }
-
     @Test fun movingToAnotherFieldKeepsADraft() {
         val s = Sheet()
         s.session.focusChanged(KeyboardFocus.FIELD)
@@ -421,16 +404,45 @@ class KeyboardSessionTest {
         assertEquals("abc", s.tv())
     }
 
-    @Test fun holdClearsWhatTheTvReportsAndSaysWhenItCannot() {
+    @Test fun aHeldBackspaceRepeatsAndSendsNothingAfterTheRelease() {
         val s = Sheet(KeyboardMode.DIRECT)
-        assertFalse(s.session.clearField(null))
-        assertFalse(s.session.clearField(0))
-        s.type("ab")
-        s.type("abcd")
-        assertTrue(s.session.clearField(9))
+        s.type("abcdef")
         s.drain()
-        assertEquals(TypeOp.Delete(13), s.sent.last())
-        assertEquals("", s.field.text)
-        assertEquals("", s.tv("blueberry"))
+        var held = true
+        s.session.holdBackspace { held }
+        repeat(3) { s.answer(); s.pass(KeyboardSession.REPEAT_MS) }
+        held = false
+        s.answer()
+        repeat(5) { s.pass(KeyboardSession.REPEAT_MS) }
+        assertEquals(List(4) { TypeOp.Delete(1) }, s.sent.drop(1))
+        assertEquals("ab", s.field.text)
+        assertEquals("ab", s.tv())
+    }
+
+    @Test fun aHeldBackspaceSkipsATurnWhileTheLastDeleteIsUnanswered() {
+        val s = Sheet()
+        s.session.holdBackspace { true }
+        repeat(5) { s.pass(KeyboardSession.REPEAT_MS) }
+        assertEquals(1, s.sent.size)
+        s.answer()
+        assertEquals(1, s.sent.size)
+        s.pass(KeyboardSession.REPEAT_MS)
+        assertEquals(2, s.sent.size)
+    }
+
+    @Test fun aHeldBackspaceEndsOnAnErrorOrAChangeOfFieldOnTheTv() {
+        val ends = listOf<(Sheet) -> Unit>(
+            { it.answer(TypeResult.Failed("Can't reach the TV")) },
+            { it.session.focusChanged(KeyboardFocus.FIELD, moved = true) },
+            { it.session.focusChanged(KeyboardFocus.NO_FIELD) },
+        )
+        for (end in ends) {
+            val s = Sheet()
+            s.session.holdBackspace { true }
+            end(s)
+            s.drain()
+            repeat(5) { s.pass(KeyboardSession.REPEAT_MS); s.drain() }
+            assertEquals(1, s.sent.size)
+        }
     }
 }

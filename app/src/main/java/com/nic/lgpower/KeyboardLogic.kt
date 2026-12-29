@@ -187,33 +187,18 @@ class EmptyBackspace {
     }
 }
 
-/** webOS 1.x deletes one character per deleteCharacters call, whatever count says. */
-fun releaseIgnoresDeleteCount(release: String) = release.substringBefore('.') == "1"
-
-/**
- * Whether the TV takes one delete per call. [powerError] is its answer to a power state question,
- * null when it gave a state. Only a TV without that service is asked for its [release], which costs
- * a connection. No release counts as yes: that only makes a delete slower.
- */
-fun ignoresDeleteCount(powerError: String?, release: () -> String?): Boolean =
-    powerError != null && isMissingService(powerError) && release()?.let(::releaseIgnoresDeleteCount) != false
-
 const val DELETE_FIELD_CHANGED = "Stopped deleting, the field on the TV changed"
 const val DELETE_KEYBOARD_CLOSED = "Stopped deleting, the keyboard was closed"
 
 /**
- * [count] deletes as one call, or with [oneByOne] as that many calls of one, each sent once the last
- * was answered. [stopReason] is asked before each, so the rest never reaches another field.
+ * [count] letters as that many deletes of one, each sent once the last was answered: webOS 1.x takes one
+ * per call whatever count says. [stopReason] is asked before each letter of a run, so the rest never
+ * reaches another field.
  */
-fun deleteOnTv(
-    count: Int,
-    oneByOne: Boolean,
-    stopReason: () -> String?,
-    send: (Int) -> TypeResult,
-): TypeResult {
-    if (!oneByOne) return send(count)
+fun deleteOnTv(count: Int, stopReason: () -> String?, send: (Int) -> TypeResult): TypeResult {
     repeat(count) {
-        stopReason()?.let { return TypeResult.Failed(it) }
+        // A lone Backspace still goes out when the sheet is closed right after it
+        if (count > 1) stopReason()?.let { return TypeResult.Failed(it) }
         val result = send(1)
         if (result !== TypeResult.Typed) return result
     }
@@ -238,7 +223,10 @@ class TypeQueue(
     private val finished: (TypeOp, TypeResult) -> Unit,
 ) {
     private val waiting = ArrayDeque<TypeOp>()
-    private var busy = false
+    private var current: TypeOp? = null
+
+    /** A delete the TV has not answered yet, sent or still waiting. */
+    val deletePending get() = current is TypeOp.Delete || waiting.any { it is TypeOp.Delete }
 
     fun add(op: TypeOp) {
         val last = waiting.lastOrNull()
@@ -251,11 +239,11 @@ class TypeQueue(
     }
 
     private fun next() {
-        if (busy) return
+        if (current != null) return
         val op = waiting.removeFirstOrNull() ?: return
-        busy = true
+        current = op
         run(op) { result ->
-            busy = false
+            current = null
             if (result !== TypeResult.Typed) waiting.clear()
             finished(op, result)
             next()

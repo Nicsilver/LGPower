@@ -23,8 +23,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import androidx.core.view.ViewCompat
-import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import com.nic.lgpower.WebOsClient.TypeResult
 
 /** The bottom sheet behind the Keyboard button. What it does is in [KeyboardSession]. */
@@ -96,11 +94,10 @@ class KeyboardSheet(
         listOf(backspace, enter).forEach { it.imageTintList = ColorStateList.valueOf(theme.primaryText) }
         backspace.setOnClickListener { tick(it); session.backspaceButton() }
         backspace.setOnLongClickListener { button ->
-            if (!session.clearField(client.keyboardTextLength)) repeatBackspace(button)
+            // Not pressed once the finger lifts, slides off the button or the touch is cancelled
+            session.holdBackspace { dialog.isShowing && button.isShown && button.isPressed }
             true
         }
-        ViewCompat.replaceAccessibilityAction(backspace,
-            AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_LONG_CLICK, "Clear the TV's field", null)
         enter.setOnClickListener { tick(it); session.enter() }
 
         input.setOnEditorActionListener { _, _, event ->
@@ -139,15 +136,6 @@ class KeyboardSheet(
 
     private fun tick(v: View) {
         v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-    }
-
-    private fun repeatBackspace(button: View) {
-        object : Runnable {
-            override fun run() {
-                session.backspaceButton()
-                if (button.isPressed && dialog.isShowing) handler.postDelayed(this, REPEAT_MS)
-            }
-        }.run()
     }
 
     private fun run(op: TypeOp, done: (TypeResult) -> Unit) {
@@ -266,8 +254,4 @@ class KeyboardSheet(
     override fun emptyBackspace(source: BackspaceSource, at: Long) = session.emptyBackspace(source, at)
     override fun enter() = session.action()
     override val pinCaret get() = session.direct
-
-    private companion object {
-        const val REPEAT_MS = 100L
-    }
 }

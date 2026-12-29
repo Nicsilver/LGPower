@@ -194,7 +194,6 @@ class WebOsClient(appContext: Context) {
         @Volatile private var lastActiveAt = createdAt
         // lastActiveAt also counts our own sends, which would hide a TV that went quiet
         @Volatile private var lastRxAt = 0L
-        @Volatile var ignoresDeleteCount: Boolean? = null
         private val deathLogged = AtomicBoolean(false)
         // What the TV said when it closed its side; onClosed alone only knows our echo of it
         @Volatile private var peerClose: String? = null
@@ -1539,35 +1538,16 @@ class WebOsClient(appContext: Context) {
 
     /** [closed]: the keyboard is gone, and with it the reports that would show a move to another field. */
     fun deleteCharacters(count: Int, closed: () -> Boolean): TypeResult {
-        // Before the question below, which can take long enough for the field to change
         val changes = kbdFieldChanges
-        val oneByOne = count > 1 && ignoresDeleteCount()
-        // A run of single deletes stays on one connection, so that losing it ends the run
-        val run = if (oneByOne) commandSession() else null
+        resumeGate.await(RESUME_GATE_MAX_MS)
+        // A run stays on one connection, so that losing it ends the run
+        val session = commandSession()
         val stopReason = {
             if (closed()) DELETE_KEYBOARD_CLOSED else if (kbdFieldChanges != changes) DELETE_FIELD_CHANGED else null
         }
-        return deleteOnTv(count, oneByOne, stopReason) { n ->
-            val uri = "ssap://com.webos.service.ime/deleteCharacters"
-            val payload = JSONObject().put("count", n)
-            editResult(run?.let { resultOf(it.send(uri, payload)) } ?: execute(uri, payload))
+        return deleteOnTv(count, stopReason) { n ->
+            editResult(resultOf(session.send("ssap://com.webos.service.ime/deleteCharacters", JSONObject().put("count", n))))
         }
-    }
-
-    /** Whether this TV takes one delete per call, asked once per connection. Blocks. */
-    private fun ignoresDeleteCount(): Boolean {
-        if (buildWsRequest() == null) return false
-        resumeGate.await(RESUME_GATE_MAX_MS)
-        val session = commandSession()
-        session.ignoresDeleteCount?.let { return it }
-        session.awaitSettled()
-        if (session.state != CmdState.READY || session.reportsPower) return false
-        val error = when (val reply = session.send(POWER_STATE_URI, JSONObject(), 3)) {
-            is CmdReply.Ok -> null
-            is CmdReply.Err -> if (reply.unreachable) return false else reply.msg
-            CmdReply.NeedsPairing -> return false
-        }
-        return ignoresDeleteCount(error) { readOsRelease(session.ip) }.also { session.ignoresDeleteCount = it }
     }
 
     fun sendEnterKey(): TypeResult =
@@ -1615,17 +1595,17 @@ class WebOsClient(appContext: Context) {
     @Volatile private var kbdTextLength = -1
     @Volatile private var kbdFieldChanges = 0
 
-    /** Length of the focused field's text as the TV last reported it, null when it reported none. */
-    val keyboardTextLength: Int? get() = kbdTextLength.takeIf { it >= 0 }
-
-    private fun noteKeyboardFrame(frame: JSONObject, moved: Boolean) {
-        if (keyboardFieldChanged(frame, moved, keyboardTextLength)) kbdFieldChanges++
+    /** True when typing no longer goes to the field it went to before [frame]. */
+    private fun noteKeyboardFrame(frame: JSONObject, moved: Boolean): Boolean {
+        val changed = keyboardFieldChanged(frame, moved, kbdTextLength.takeIf { it >= 0 })
+        if (changed) kbdFieldChanges++
         val focus = keyboardFocusOf(frame)
         if (focus != KeyboardFocus.UNKNOWN) kbdFocus = focus
         val length = keyboardTextLengthOf(frame)
         // A focused field without a length is a hidden one; the last field's length is not its own
         if (length != null) kbdTextLength = length
         else if (focus != KeyboardFocus.UNKNOWN) kbdTextLength = -1
+        return changed
     }
 
     @Volatile private var versionReadFor: CommandSession? = null
@@ -1651,14 +1631,12 @@ class WebOsClient(appContext: Context) {
                 ?: TypingSupport.versionOf(payloadOf("ssap://com.webos.service.tv.systemproperty/getSystemInfo",
                     JSONObject().put("keys", JSONArray().put("firmwareVersion").put("sdkVersion"))))
             if (version != null && session.ip == tvIp) TypingSupport.noteVersion(prefs, version)
-            // Ahead of the first delete, which would otherwise wait for it
-            ignoresDeleteCount()
         }
     }
 
     /**
      * Holds a registerRemoteKeyboard subscription on the shared command session and reports
-     * whether the TV has a text field focused, and whether the focus moved. Returns a stop function that unsubscribes.
+     * whether the TV has a text field focused, and whether another field took over. Returns a stop function that unsubscribes.
      */
     fun watchKeyboardFocus(listener: (KeyboardFocus, Boolean) -> Unit): () -> Unit {
         val thread = Thread {
@@ -1673,8 +1651,8 @@ class WebOsClient(appContext: Context) {
                     val answered = AtomicBoolean(false)
                     val id = session?.exchange("subscribe", KEYBOARD_URI, JSONObject().put("subscribe", true)) { frame, _ ->
                         val moved = answered.getAndSet(true) && keyboardFocusMoved(frame)
-                        noteKeyboardFrame(frame, moved)
-                        listener(keyboardFocusOf(frame), moved)
+                        val changed = noteKeyboardFrame(frame, moved)
+                        listener(keyboardFocusOf(frame), moved && changed)
                     }
                     if (session == null || id == null) {
                         if (!idle) { idle = true; listener(KeyboardFocus.UNKNOWN, false) }
