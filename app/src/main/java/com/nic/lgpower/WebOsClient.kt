@@ -1537,39 +1537,37 @@ class WebOsClient(appContext: Context) {
         }
     }
 
-    fun deleteCharacters(count: Int): TypeResult {
+    /** [closed]: the keyboard is gone, and with it the reports that would show a move to another field. */
+    fun deleteCharacters(count: Int, closed: () -> Boolean): TypeResult {
+        // Before the question below, which can take long enough for the field to change
+        val changes = kbdFieldChanges
         val oneByOne = count > 1 && ignoresDeleteCount()
         // A run of single deletes stays on one connection, so that losing it ends the run
         val run = if (oneByOne) commandSession() else null
-        val changes = kbdFieldChanges
-        return deleteOnTv(count, oneByOne, { kbdFieldChanges != changes }) { n ->
+        val stopReason = {
+            if (closed()) DELETE_KEYBOARD_CLOSED else if (kbdFieldChanges != changes) DELETE_FIELD_CHANGED else null
+        }
+        return deleteOnTv(count, oneByOne, stopReason) { n ->
             val uri = "ssap://com.webos.service.ime/deleteCharacters"
             val payload = JSONObject().put("count", n)
             editResult(run?.let { resultOf(it.send(uri, payload)) } ?: execute(uri, payload))
         }
     }
 
-    /**
-     * Whether this TV takes one delete per call, asked once per connection. A greeting without a
-     * webOS version falls back to the missing power service of the 2014 sets. A wrong yes only makes
-     * a delete slower. Blocks.
-     */
+    /** Whether this TV takes one delete per call, asked once per connection. Blocks. */
     private fun ignoresDeleteCount(): Boolean {
         if (buildWsRequest() == null) return false
         resumeGate.await(RESUME_GATE_MAX_MS)
         val session = commandSession()
         session.ignoresDeleteCount?.let { return it }
         session.awaitSettled()
-        if (session.state != CmdState.READY) return false
-        val release = readOsRelease(session.ip)
-        val answer = if (release != null) releaseIgnoresDeleteCount(release)
-        else when (val reply = session.send(POWER_STATE_URI, JSONObject(), 3)) {
-            is CmdReply.Ok -> false
-            is CmdReply.Err -> if (isMissingService(reply.msg)) true else return false
+        if (session.state != CmdState.READY || session.reportsPower) return false
+        val error = when (val reply = session.send(POWER_STATE_URI, JSONObject(), 3)) {
+            is CmdReply.Ok -> null
+            is CmdReply.Err -> if (reply.unreachable) return false else reply.msg
             CmdReply.NeedsPairing -> return false
         }
-        session.ignoresDeleteCount = answer
-        return answer
+        return ignoresDeleteCount(error) { readOsRelease(session.ip) }.also { session.ignoresDeleteCount = it }
     }
 
     fun sendEnterKey(): TypeResult =

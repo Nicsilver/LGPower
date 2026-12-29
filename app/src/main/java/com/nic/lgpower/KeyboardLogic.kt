@@ -191,18 +191,29 @@ class EmptyBackspace {
 fun releaseIgnoresDeleteCount(release: String) = release.substringBefore('.') == "1"
 
 /**
+ * Whether the TV takes one delete per call. [powerError] is its answer to a power state question,
+ * null when it gave a state. Only a TV without that service is asked for its [release], which costs
+ * a connection. No release counts as yes: that only makes a delete slower.
+ */
+fun ignoresDeleteCount(powerError: String?, release: () -> String?): Boolean =
+    powerError != null && isMissingService(powerError) && release()?.let(::releaseIgnoresDeleteCount) != false
+
+const val DELETE_FIELD_CHANGED = "Stopped deleting, the field on the TV changed"
+const val DELETE_KEYBOARD_CLOSED = "Stopped deleting, the keyboard was closed"
+
+/**
  * [count] deletes as one call, or with [oneByOne] as that many calls of one, each sent once the last
- * was answered. [fieldChanged] is asked before each, so the rest never reaches another field.
+ * was answered. [stopReason] is asked before each, so the rest never reaches another field.
  */
 fun deleteOnTv(
     count: Int,
     oneByOne: Boolean,
-    fieldChanged: () -> Boolean,
+    stopReason: () -> String?,
     send: (Int) -> TypeResult,
 ): TypeResult {
     if (!oneByOne) return send(count)
     repeat(count) {
-        if (fieldChanged()) return TypeResult.Failed("Stopped deleting, the field on the TV changed")
+        stopReason()?.let { return TypeResult.Failed(it) }
         val result = send(1)
         if (result !== TypeResult.Typed) return result
     }

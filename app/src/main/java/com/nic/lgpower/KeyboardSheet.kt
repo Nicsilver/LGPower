@@ -43,6 +43,7 @@ class KeyboardSheet(
     private val session: KeyboardSession
     private var inputKind = -1
     private val tv = TvStore.activeId(prefs)
+    @Volatile private var closed = false
 
     init {
         dialog.setContentView(R.layout.dialog_keyboard_input)
@@ -112,6 +113,7 @@ class KeyboardSheet(
         }
         activity.window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
         dialog.setOnDismissListener {
+            closed = true
             stopFocusWatch()
             activity.window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED)
             onClosed()
@@ -158,7 +160,7 @@ class KeyboardSheet(
                 else -> when (op) {
                     is TypeOp.Insert -> client.typeText(op.text)
                     is TypeOp.SendDraft -> client.typeText(op.text)
-                    is TypeOp.Delete -> client.deleteCharacters(op.count)
+                    is TypeOp.Delete -> client.deleteCharacters(op.count) { closed }
                     TypeOp.Enter -> client.sendEnterKey()
                     is TypeOp.Search -> search(op.text)
                 }

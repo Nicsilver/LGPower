@@ -24,35 +24,35 @@ private fun frame(focus: Boolean, length: Int? = null) = JSONObject().put("paylo
 class DeleteOnTvTest {
     @Test fun aTvThatHonoursTheCountGetsOneCall() {
         val tv = Tv("abcdef")
-        assertEquals(TypeResult.Typed, deleteOnTv(4, false, { false }, tv::delete))
+        assertEquals(TypeResult.Typed, deleteOnTv(4, false, { null }, tv::delete))
         assertEquals(listOf(4), tv.calls)
         assertEquals("ab", tv.text)
     }
 
     @Test fun aTvThatDeletesOnePerCallGetsAsManyCalls() {
         val tv = Tv("abcdef", onePerCall = true)
-        assertEquals(TypeResult.Typed, deleteOnTv(4, true, { false }, tv::delete))
+        assertEquals(TypeResult.Typed, deleteOnTv(4, true, { null }, tv::delete))
         assertEquals(listOf(1, 1, 1, 1), tv.calls)
         assertEquals("ab", tv.text)
     }
 
     @Test fun singleDeletesTakeNoMoreOnATvThatHonoursTheCount() {
         val tv = Tv("abcdef")
-        deleteOnTv(4, true, { false }, tv::delete)
+        deleteOnTv(4, true, { null }, tv::delete)
         assertEquals("ab", tv.text)
     }
 
     @Test fun anErrorEndsTheRun() {
         var calls = 0
         val lost = TypeResult.Failed("Can't reach the TV")
-        assertEquals(lost, deleteOnTv(5, true, { false }) { if (++calls == 3) lost else TypeResult.Typed })
+        assertEquals(lost, deleteOnTv(5, true, { null }) { if (++calls == 3) lost else TypeResult.Typed })
         assertEquals(3, calls)
     }
 
     @Test fun anotherFieldEndsTheRun() {
         val tv = Tv("abcdef", onePerCall = true)
-        val result = deleteOnTv(5, true, { tv.calls.size == 2 }, tv::delete)
-        assertTrue(result is TypeResult.Failed)
+        val result = deleteOnTv(5, true, { if (tv.calls.size == 2) DELETE_FIELD_CHANGED else null }, tv::delete)
+        assertEquals(TypeResult.Failed(DELETE_FIELD_CHANGED), result)
         assertEquals("abcd", tv.text)
     }
 
@@ -62,7 +62,7 @@ class DeleteOnTvTest {
         val queue = TypeQueue({ op, done ->
             when (op) {
                 is TypeOp.Delete -> finish = {
-                    done(deleteOnTv(op.count, true, { false }) { sent.add("delete"); TypeResult.Typed })
+                    done(deleteOnTv(op.count, true, { null }) { sent.add("delete"); TypeResult.Typed })
                 }
                 is TypeOp.Insert -> { sent.add(op.text); done(TypeResult.Typed) }
                 else -> {}
@@ -77,6 +77,20 @@ class DeleteOnTvTest {
     @Test fun onlyWebOs1IgnoresTheCount() {
         assertTrue(releaseIgnoresDeleteCount("1.4.0"))
         for (release in listOf("3.9.0", "9.2.2", "11.2.0", "10")) assertFalse(releaseIgnoresDeleteCount(release))
+    }
+
+    @Test fun aTvWithAPowerServiceIsNotAskedForItsRelease() {
+        val asked = { throw AssertionError("asked for the release") }
+        assertFalse(ignoresDeleteCount(null, asked))
+        assertFalse(ignoresDeleteCount("401 insufficient permissions", asked))
+    }
+
+    @Test fun withoutAPowerServiceTheReleaseDecides() {
+        val missing = "404 no such service or method"
+        assertTrue(ignoresDeleteCount(missing) { "1.4.0" })
+        assertTrue(ignoresDeleteCount(missing) { null })
+        // A newer TV says the same until its services are up
+        assertFalse(ignoresDeleteCount(missing) { "9.2.2" })
     }
 
     @Test fun aLostFocusOrAnotherFieldIsSeen() {
