@@ -12,7 +12,6 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
-import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -20,6 +19,8 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 
 /**
  * Walkthrough that dims the whole screen except the control being explained, with a
@@ -79,12 +80,18 @@ fun Activity.showSpotlightTour(
     onDone: (() -> Unit)? = null
 ) {
     val decor = window.decorView as ViewGroup
+    var back: OnBackPressedCallback? = null
     val view = SpotlightView(this, steps, lastLabel) { v, completed ->
+        back?.remove()
         decor.removeView(v)
         if (completed) onDone?.invoke() else onSkip?.invoke()
     }
     decor.addView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     view.requestFocus()
+    // A key listener on the view would never hear Back where the system calls back instead (Android 16)
+    back = object : OnBackPressedCallback(true) {
+        override fun handleOnBackPressed() = view.skip()
+    }.also { (this as ComponentActivity).onBackPressedDispatcher.addCallback(it) }
 }
 
 private class SpotlightView(
@@ -289,10 +296,7 @@ private class SpotlightView(
         }
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_BACK) { finish(completed = false); return true }
-        return super.onKeyDown(keyCode, event)
-    }
+    fun skip() = finish(completed = false)
 
     private fun finish(completed: Boolean) {
         animator?.cancel()

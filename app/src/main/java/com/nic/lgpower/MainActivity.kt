@@ -23,6 +23,9 @@ import android.view.WindowManager
 import androidx.appcompat.content.res.AppCompatResources
 import android.graphics.drawable.GradientDrawable
 import android.widget.EditText
+import androidx.activity.OnBackPressedCallback
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -162,6 +165,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         setContentView(R.layout.activity_main)
+        onBackPressedDispatcher.addCallback(this, closeModes)
         SystemBars.applyTo(this, findViewById(R.id.main_root), ThemeManager.getActiveTheme(this).windowBg)
         lastAppliedThemeId = ThemeManager.getActiveThemeId(this)
         buildRemoteButtons()
@@ -279,6 +283,7 @@ class MainActivity : AppCompatActivity() {
             touchpadOverlay.visibility = View.GONE
             btnExit.visibility = View.GONE
             touchpadHint.visibility = View.GONE
+            updateBack()
         }
         exitTouchpadFn = ::exitTouchpad
 
@@ -333,6 +338,7 @@ class MainActivity : AppCompatActivity() {
                     lockHandler.postDelayed({
                         if (!hasMoved) {
                             isLocked = true
+                            updateBack()
                             runOnUiThread {
                                 window.decorView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                                 touchpadHint.visibility = View.GONE
@@ -1020,6 +1026,7 @@ class MainActivity : AppCompatActivity() {
         slideRow().visibility = View.VISIBLE
         hideBottomRowUnderSlide(true)
         if (rowId == R.id.media_buttons_row) styleMediaButton()
+        updateBack()
     }
 
     private fun turnScreenOff() {
@@ -1032,6 +1039,7 @@ class MainActivity : AppCompatActivity() {
         slideRow().visibility = View.GONE
         hideBottomRowUnderSlide(false)
         styleMediaButton()
+        updateBack()
     }
 
     // With more rows than one, only the last makes way and the others stay usable
@@ -1669,26 +1677,47 @@ class MainActivity : AppCompatActivity() {
                     setDpadSwapped(false)
                 }
             }
+            dismissOnUp = false
             if (colorRowOpen) {
                 val colorRow = slideRow()
                 val rect = android.graphics.Rect()
                 colorRow.getGlobalVisibleRect(rect)
                 if (!rect.contains(ev.rawX.toInt(), ev.rawY.toInt())) {
-                    colorRowJustDismissed = true
-                    closeSlideRow()
+                    // A Back swipe starts as a touch here too, and Back must still find the row open
+                    if (inBackSwipeStrip(ev.x)) dismissOnUp = true else dismissSlideRow()
                 }
             }
         }
+        if (ev.action == MotionEvent.ACTION_UP && dismissOnUp && colorRowOpen) dismissSlideRow()
         return super.dispatchTouchEvent(ev)
     }
 
-    @Suppress("OVERRIDE_DEPRECATION")
-    override fun onBackPressed() {
-        when {
-            isLocked   -> exitTouchpadFn?.invoke()
-            numpadOpen -> setNumpadMode(false)
-            else       -> super.onBackPressed()
+    private var dismissOnUp = false
+
+    private fun dismissSlideRow() {
+        colorRowJustDismissed = true
+        closeSlideRow()
+    }
+
+    private fun inBackSwipeStrip(x: Float): Boolean {
+        val insets = ViewCompat.getRootWindowInsets(window.decorView) ?: return false
+        val strips = insets.getInsets(WindowInsetsCompat.Type.systemGestures())
+        return x < strips.left || x > window.decorView.width - strips.right
+    }
+
+    // Enabled only while something is open, so Back on the plain remote stays the system's, preview and all
+    private val closeModes = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            when {
+                isLocked     -> exitTouchpadFn?.invoke()
+                numpadOpen   -> setNumpadMode(false)
+                colorRowOpen -> closeSlideRow()
+            }
         }
+    }
+
+    private fun updateBack() {
+        closeModes.isEnabled = isLocked || numpadOpen || colorRowOpen
     }
 
     private fun setDpadSwapped(on: Boolean) {
@@ -1700,6 +1729,7 @@ class MainActivity : AppCompatActivity() {
         numpadOpen = open
         findViewById<View>(R.id.numpad_scroll).visibility = if (open) View.VISIBLE else View.GONE
         findViewById<View>(R.id.main_scroll).visibility   = if (open) View.GONE else View.VISIBLE
+        updateBack()
     }
 
     // Ghost readout: echo typed digits like the TV's own channel display, then fade out
