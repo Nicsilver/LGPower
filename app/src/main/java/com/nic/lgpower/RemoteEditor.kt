@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.SystemClock
+import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -20,6 +21,7 @@ import android.widget.TextView
 import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.widget.TextViewCompat
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -49,7 +51,6 @@ private const val RISE_DP = 12f
 private const val FLING_CAP_DP = 3000f
 private const val HOLD_TO_DRAG_MS = 150L
 private const val TICK_GAP_MS = 80L
-private const val WARNING_DP = 28f
 
 /**
  * Changes the full remote where it stands. A [BoardView] is laid over it inside its scroll and draws
@@ -266,7 +267,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
 
     private fun slotsFor(layout: ButtonLayout, hold: Pair<Zone, Int>? = null): Board {
         val editing = mode == Mode.EDITING || mode == Mode.CLOSED
-        val extra = if (editing && moreRows) spec.px(WARNING_DP) else 0
+        val extra = footer?.takeIf { editing }?.let { max(0, footerHeight(it) - spec.px(48f)) } ?: 0
         return slots(layout, spec.copy(extraBottom = extra), ::nameUnder, measure, moreRows && mode != Mode.CHANGING, hold)
     }
 
@@ -504,8 +505,8 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         }.pressable { done(keep = false) }
         bar.addView(cancel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, dp(48f).toInt(),
             Gravity.START or Gravity.CENTER_VERTICAL).apply { leftMargin = side - dp(8f).toInt() })
-        bar.addView(text("Edit remote", 18f, theme.primaryText, bold = true),
-            FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        val heading = text("Edit remote", 18f, theme.primaryText, bold = true).apply { ellipsize = android.text.TextUtils.TruncateAt.END }
+        TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(heading, 12, 18, 1, TypedValue.COMPLEX_UNIT_SP)
         // A 36 dp pill inside a 48 dp tap area
         val pill = text("Done", 15f, theme.btnAccentText, bold = true).apply {
             background = GradientDrawable().apply { setColor(theme.btnAccentBg); cornerRadius = dp(18f) }
@@ -527,6 +528,12 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         }
         bar.addView(doneArea, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, dp(48f).toInt(),
             Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = side })
+        // Centred on the screen, and no wider than what the wider of the two buttons leaves on both sides
+        val unbounded = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        cancel.measure(unbounded, unbounded)
+        doneArea.measure(unbounded, unbounded)
+        val beside = max(cancel.measuredWidth, doneArea.measuredWidth) + side
+        bar.addView(heading, FrameLayout.LayoutParams(max(0, scroll.width - 2 * beside), dp(32f).toInt(), Gravity.CENTER))
         root.addView(bar, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, strip))
         header = bar
     }
@@ -548,8 +555,6 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
                 remember(before, "Back to default")
             }
         }
-        line.addView(reset)
-        line.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
         @SuppressLint("UseSwitchCompatOrMaterialCode")
         val more = Switch(activity).apply {
             text = "More rows"
@@ -565,7 +570,21 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
                 setMoreRows(on)
             }
         }
-        line.addView(more)
+        // Side by side where they fit, else one under the other
+        val unbounded = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        reset.measure(unbounded, unbounded)
+        more.measure(unbounded, unbounded)
+        if (line.paddingLeft + reset.measuredWidth + dp(8f) + more.measuredWidth + line.paddingRight <= scroll.width) {
+            line.addView(reset)
+            line.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
+            line.addView(more)
+        } else {
+            line.orientation = LinearLayout.VERTICAL
+            line.gravity = Gravity.START
+            line.addView(reset, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            line.addView(more, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { leftMargin = dp(8f).toInt() })
+        }
         box.addView(line)
         warning = text("This can get messy. Reset puts everything back.", 12f, theme.secondaryText).apply {
             maxLines = 2
@@ -579,6 +598,14 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         placeFooter(view.board!!, false)
     }
 
+    // The warning under it takes room only while it is on
+    private fun footerHeight(box: View): Int {
+        warning?.visibility = if (moreRows) View.VISIBLE else View.GONE
+        box.measure(View.MeasureSpec.makeMeasureSpec(scroll.width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        return box.measuredHeight
+    }
+
     private fun placeFooter(places: Board, animate: Boolean) {
         val box = footer ?: return
         if (animate && BoardMotion.moves()) shifted(box).to(places.footerTop, BoardMotion.SETTLE)
@@ -587,8 +614,9 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
 
     private fun setMoreRows(on: Boolean) {
         moreRows = on
-        warning?.fadeTo(if (on) 1f else 0f)
         val places = slotsFor(layout)
+        warning?.alpha = 0f
+        if (on) warning?.fadeTo(1f)
         show(places, layout, BoardChange(popDelay = { 80 }))
         // The switch stays under the finger: the page goes with its end as that moves down
         if (on && places.contentHeight > scroll.height) scroll.post {

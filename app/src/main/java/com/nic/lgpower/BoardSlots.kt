@@ -74,7 +74,7 @@ data class BoardSpec(
     val titleHeight: Int,
     val shortcutsHeight: Int,
     val pillLabelHeight: Int,
-    /** Room under the usual bottom padding, for the editor's warning about more rows. */
+    /** Room under the usual bottom padding, where the editor's footer is taller than that. */
     val extraBottom: Int = 0
 ) {
     fun px(dp: Float) = (dp * density + 0.5f).toInt()
@@ -163,9 +163,8 @@ fun slots(
     // not count: the remote it goes back to has none
     val tall = Zone.values().filter { it != Zone.DIAL && layout.rows(it).size > 1 }.toSet()
     if (tall.isEmpty()) return named
-    val real = if (moreRows || spec.extraBottom > 0)
-        build(layout, spec.copy(extraBottom = 0), name, measure, false, emptySet(), holdRow) else named
-    return if (real.contentHeight > spec.height) build(layout, spec, name, measure, moreRows, tall, holdRow) else named
+    val real = if (moreRows) build(layout, spec, name, measure, false, emptySet(), holdRow) else named
+    return if (real.contentHeight - spec.extraBottom > spec.height) build(layout, spec, name, measure, moreRows, tall, holdRow) else named
 }
 
 private fun build(
@@ -286,7 +285,7 @@ private fun build(
     fun heightOf(lines: List<Line>) = lines.sumOf { it.height } + px(ROW_GAP) * (lines.size - 1)
 
     val padTop = px(16f)
-    val padBottom = px(48f) + spec.extraBottom
+    val padBottom = px(48f)
     val fixed = padTop + spec.titleHeight + spec.shortcutsHeight + heightOf(topShown) + dialHeight +
         heightOf(bottomShown) + padBottom
     var spare = max(0, spec.height - fixed)
@@ -344,6 +343,6 @@ private fun build(
     y = rows(Zone.BOTTOM, bottomShown, y)
 
     return Board(spots, rows, ringLeft + ringWidth / 2f, ringY + spec.dpad / 2f, dialTop.toFloat(),
-        (dialTop + dialHeight).toFloat(), fixed + spacers.sum(),
+        (dialTop + dialHeight).toFloat(), fixed + spacers.sum() + spec.extraBottom,
         (padTop + spec.titleHeight + spacers[0]).toFloat(), y.toFloat(), bare)
 }
