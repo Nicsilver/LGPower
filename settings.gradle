@@ -14,3 +14,7 @@ dependencyResolutionManagement {
 }
 rootProject.name = "LGPowerWidget"
 include ':app'
+include ':airplay'
+include ':capture'
+include ':chromecast'
+include ':connectsdk'

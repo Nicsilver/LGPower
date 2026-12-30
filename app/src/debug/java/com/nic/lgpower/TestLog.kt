@@ -22,7 +22,7 @@ object TestLog {
     private var activity: WeakReference<Activity>? = null
 
     init {
-        emit("start", arrayOf("wall", System.currentTimeMillis(), "pid", Process.myPid(), "build", "debug"))
+        emit("start", arrayOf<Any?>("wall", System.currentTimeMillis(), "pid", Process.myPid(), "build", "debug"))
     }
 
     private fun emit(ev: String, kv: Array<out Any?>) {
@@ -38,44 +38,44 @@ object TestLog {
             MotionEvent.ACTION_CANCEL -> "cancel"
             else -> return
         }
-        emit("touch", arrayOf("a", a, "x", e.rawX.toInt(), "y", e.rawY.toInt(), "et", e.eventTime))
+        emit("touch", arrayOf<Any?>("a", a, "x", e.rawX.toInt(), "y", e.rawY.toInt(), "et", e.eventTime))
     }
 
     fun key(sid: String, n: Int, st: String, name: String) =
-        emit("key", arrayOf("sid", sid, "n", n, "st", st, "name", name))
+        emit("key", arrayOf<Any?>("sid", sid, "n", n, "st", st, "name", name))
 
     fun move(kind: String, sid: String, n: Int, st: String, dx: Int, dy: Int) =
-        emit(kind, arrayOf("sid", sid, "n", n, "st", st, "dx", dx, "dy", dy))
+        emit(kind, arrayOf<Any?>("sid", sid, "n", n, "st", st, "dx", dx, "dy", dy))
 
-    fun click(sid: String, n: Int, st: String) = emit("click", arrayOf("sid", sid, "n", n, "st", st))
+    fun click(sid: String, n: Int, st: String) = emit("click", arrayOf<Any?>("sid", sid, "n", n, "st", st))
 
     fun flush(sid: String, queued: Int, written: Int) =
-        emit("flush", arrayOf("sid", sid, "q", queued, "w", written))
+        emit("flush", arrayOf<Any?>("sid", sid, "q", queued, "w", written))
 
-    fun req(sid: String, id: String, uri: String) = emit("req", arrayOf("sid", sid, "id", id, "uri", uri))
+    fun req(sid: String, id: String, uri: String) = emit("req", arrayOf<Any?>("sid", sid, "id", id, "uri", uri))
 
     fun res(sid: String, id: String, ok: Boolean, err: String?) =
-        emit("res", arrayOf("sid", sid, "id", id, "ok", ok, "err", TestLogJson.short(err)))
+        emit("res", arrayOf<Any?>("sid", sid, "id", id, "ok", ok, "err", TestLogJson.short(err)))
 
     fun sock(
         role: String, sid: String, st: String,
         code: Int? = null, reason: String? = null, deliberate: Boolean? = null,
     ) = emit(
         "sock",
-        arrayOf("role", role, "sid", sid, "st", st, "code", code, "reason", TestLogJson.short(reason?.let(::scrubAddresses)), "deliberate", deliberate),
+        arrayOf<Any?>("role", role, "sid", sid, "st", st, "code", code, "reason", TestLogJson.short(reason?.let(::scrubAddresses)), "deliberate", deliberate),
     )
 
     fun resumed(a: Activity) {
         activity = WeakReference(a)
-        emit("life", arrayOf("st", "resume"))
+        emit("life", arrayOf<Any?>("st", "resume"))
     }
 
     fun paused(a: Activity) {
         if (activity?.get() === a) activity = null
-        emit("life", arrayOf("st", "pause"))
+        emit("life", arrayOf<Any?>("st", "pause"))
     }
 
-    fun mark(id: String) = emit("mark", arrayOf("id", id, "wall", System.currentTimeMillis()))
+    fun mark(id: String) = emit("mark", arrayOf<Any?>("id", id, "wall", System.currentTimeMillis()))
 
     /** Runs on the main thread (the receiver's), where the view tree may be read. */
     fun widgets(): String {

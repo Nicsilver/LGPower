@@ -1,0 +1,12 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application android:usesCleartextTraffic="true">
+        <!-- LGPower declares LG's MirroringService (foregroundServiceType=mediaProjection),
+             its permissions and org.apache.http.legacy explicitly in app/src/main/AndroidManifest.xml.
+             Keeping them in one place avoids a merged "mediaProjection|mediaProjection" value. -->
+    </application>
+</manifest>

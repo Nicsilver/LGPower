@@ -1,5 +1,8 @@
+# Gradle / Android build output
 .gradle/
+.kotlin/
 build/
+.cxx/
 *.apk
 *.aab
 local.properties
@@ -7,10 +10,21 @@ local.properties
 *.iml
 .DS_Store
 CLAUDE.md
+
+# Signing material and secrets — never commit these
 *.keystore
 *.keystore.old
-store/screenshots/old_*/
-store/video/old_*/
-store/listing-v2.md
-store/reddit_post_staged.txt
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+sshkeys/
+tv_access_id_rsa
+.env
+.env.*
+keys.properties
+secrets.properties
+
+# Local notes
 WISHLIST.md

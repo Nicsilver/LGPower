@@ -265,6 +265,11 @@ class MainActivity : AppCompatActivity(), EditorScreen {
             startActivity(android.content.Intent(this, SettingsActivity::class.java))
         }
 
+        // Cast screen to the TV (AirPlay, LG Cast or Chromecast)
+        findViewById<View>(R.id.btn_cast).setOnClickListener {
+            startActivity(android.content.Intent(this, CastActivity::class.java))
+        }
+
         // Touchpad
         val touchpadOverlay  = findViewById<View>(R.id.touchpad_overlay)
         val touchpadHint     = findViewById<View>(R.id.touchpad_hint)

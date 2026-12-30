@@ -1,0 +1,354 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/logs_root"
+    android:tag="window_bg"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:paddingHorizontal="16dp"
+    android:paddingTop="12dp"
+    android:paddingBottom="14dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageButton
+            android:id="@+id/logs_back"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="@android:color/transparent"
+            android:contentDescription="Back"
+            android:src="@drawable/ic_arrow_left" />
+
+        <TextView
+            android:tag="title"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:text="Logs &amp; diagnostics"
+            android:textSize="24sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/logs_refresh"
+            android:tag="section_label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="?attr/selectableItemBackground"
+            android:clickable="true"
+            android:focusable="true"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="10dp"
+            android:text="Refresh"
+            android:textSize="13sp" />
+
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/logs_summary"
+        android:tag="row_value"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="6dp"
+        android:layout_marginTop="2dp"
+        android:lineSpacingMultiplier="1.1"
+        android:text="Starting log capture…"
+        android:textSize="13sp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/logs_copy"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_marginEnd="10dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_btn_ghost"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="Copy logs"
+            android:textColor="#E6E6E6"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/logs_share"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_btn_accent"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="Share ZIP"
+            android:textColor="#FFFFFF"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/logs_status"
+        android:tag="row_value"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="6dp"
+        android:layout_marginTop="8dp"
+        android:lineSpacingMultiplier="1.1"
+        android:minHeight="18dp"
+        android:text=""
+        android:textSize="13sp" />
+
+    <!-- Optional system-wide logs via Shizuku (default off). The whole row is the touch
+         target (makeRowToggle), and the Switch only draws state. Own-process capture above
+         is unchanged; this adds full system logcat + ADB-only diagnostics to Share ZIP. -->
+    <LinearLayout
+        android:tag="surface_bg"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:clipToOutline="true"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:id="@+id/logs_shizuku_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:minHeight="56dp"
+            android:orientation="horizontal"
+            android:paddingStart="12dp"
+            android:paddingEnd="10dp"
+            android:paddingVertical="7dp">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:tag="row_label"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="System logs (Shizuku)"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:tag="row_value"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:lineSpacingMultiplier="1.1"
+                    android:text="Full system logcat (all processes: codec/audio daemons, Wi-Fi) + ADB diagnostics in Share ZIP. Requires the Shizuku app running with permission."
+                    android:textSize="11.5sp" />
+
+            </LinearLayout>
+
+            <Switch
+                android:id="@+id/switch_shizuku_logs"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:scaleX="1.15"
+                android:scaleY="1.15" />
+
+        </LinearLayout>
+
+    </LinearLayout>
+
+    <!-- Optional TV-side logs (default on): detects root SSH (22) / Developer Mode SSH (9922)
+         on the saved TV and adds /var/log/legacy-log + messages to Share ZIP. The whole row
+         is the touch target (makeRowToggle); the status line and "How to set up TV logs" link
+         are separate click targets that open the password dialog / setup-help sheet. The
+         status line stays clickable for help even when no access is detected. The second row
+         controls the root-only cleanup of the fetched TV logs after capture (default on). -->
+    <LinearLayout
+        android:tag="surface_bg"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:clipToOutline="true"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:id="@+id/logs_tv_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:minHeight="56dp"
+            android:orientation="horizontal"
+            android:paddingStart="12dp"
+            android:paddingEnd="10dp"
+            android:paddingVertical="7dp">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:tag="row_label"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="TV logs (root / Dev mode)"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:tag="row_value"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:lineSpacingMultiplier="1.1"
+                    android:text="Optional: reads the TV's /var/log/legacy-log + messages over SSH (root SSH 22 with this phone's per-install LGPower key, or Developer Mode 9922) and adds them to Share ZIP. Needs TV-side setup; casting and app-side logs need none."
+                    android:textSize="11.5sp" />
+
+                <TextView
+                    android:id="@+id/tv_logs_status"
+                    android:tag="row_value"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:lineSpacingMultiplier="1.1"
+                    android:paddingVertical="2dp"
+                    android:text="Checking TV access…"
+                    android:textSize="11.5sp" />
+
+                <TextView
+                    android:id="@+id/tv_logs_setup"
+                    android:tag="section_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:minHeight="40dp"
+                    android:paddingEnd="10dp"
+                    android:text="How to set up TV logs  ›"
+                    android:textSize="12sp" />
+
+            </LinearLayout>
+
+            <Switch
+                android:id="@+id/switch_tv_logs"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:scaleX="1.15"
+                android:scaleY="1.15" />
+
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginStart="16dp"
+            android:background="#242424"
+            android:tag="divider" />
+
+        <LinearLayout
+            android:id="@+id/logs_tv_clear_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:minHeight="56dp"
+            android:orientation="horizontal"
+            android:paddingStart="12dp"
+            android:paddingEnd="10dp"
+            android:paddingVertical="7dp">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:tag="row_label"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Clear TV logs after fetching"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:tag="row_value"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:lineSpacingMultiplier="1.1"
+                    android:text="After Share ZIP fetches TV logs, clear them on the TV (root SSH only) so they don't build up. Nothing else on the TV is written."
+                    android:textSize="11.5sp" />
+
+            </LinearLayout>
+
+            <Switch
+                android:id="@+id/switch_tv_clear_logs"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:scaleX="1.15"
+                android:scaleY="1.15" />
+
+        </LinearLayout>
+
+    </LinearLayout>
+
+    <LinearLayout
+        android:tag="surface_bg"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="8dp"
+        android:layout_weight="1"
+        android:clipToOutline="true"
+        android:orientation="vertical"
+        android:padding="12dp">
+
+        <ScrollView
+            android:id="@+id/logs_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:fillViewport="false"
+            android:scrollbars="vertical">
+
+            <TextView
+                android:id="@+id/logs_text"
+                android:tag="row_label"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:lineSpacingMultiplier="1.05"
+                android:text="Waiting for log lines…"
+                android:textIsSelectable="true"
+                android:textSize="10.5sp" />
+
+        </ScrollView>
+
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/logs_footer"
+        android:tag="row_value"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="6dp"
+        android:layout_marginTop="10dp"
+        android:lineSpacingMultiplier="1.1"
+        android:text="Copy logs copies the key sections; Share ZIP adds device info, settings, TV status, complete audio/video/cast logs and (optionally) TV /var/log files. Secrets are redacted. Own-process logs need no root or ADB. TV logs are optional and need TV-side SSH (Developer Mode or root); on rooted TVs fetched TV logs are cleared after capture by default. Tap 'How to set up TV logs' for setup."
+        android:textSize="12sp" />
+
+</LinearLayout>

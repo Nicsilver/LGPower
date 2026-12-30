@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Paths exposed through androidx.core FileProvider (authority ${applicationId}.fileprovider).
+     Only the app-private logs & diagnostics folder is shared, and only as a read grant. -->
+<paths>
+    <files-path
+        name="diag"
+        path="diag/" />
+</paths>

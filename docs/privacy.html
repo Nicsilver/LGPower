@@ -28,58 +28,133 @@
 </head>
 <body>
 <h1>LG Power — Privacy Policy</h1>
-<p class="updated">Last updated: 19 October 2026</p>
+<p class="updated">Last updated: 30 December 2026</p>
 
 <p>LG Power is an Android app that turns your phone into a remote control for LG
-webOS TVs. This policy explains what data the app handles. In short: <strong>LG
-Power does not collect, transmit, or share any personal data.</strong> It has no
-accounts, no analytics, no advertising, and no servers.</p>
+webOS TVs, with optional screen mirroring using the TV's built-in AirPlay, webOS
+Screen Share (LG Cast) or Chromecast receiver. This repository is the public fork
+<strong>tirth0jain/LGPower</strong> of Nicsilver/LGPower. This policy explains what data
+the app handles. In short: <strong>LG Power does not collect, transmit, or share any
+personal data.</strong> It has no accounts, analytics, advertising, tips, purchases or
+servers. Data stays on your phone and goes only to your own TV over your local network.</p>
 
 <h2>What the app stores</h2>
-<p>All data stays on your device, in the app's private storage. Specifically:</p>
+<p>All data stays on your device, in the app's private storage:</p>
 <ul>
-  <li><strong>Your TV's IP address</strong> — so the app can reconnect without re-scanning your network.</li>
-  <li><strong>Your TV's MAC address</strong> — so the app can wake the TV over the network (Wake-on-LAN).</li>
+  <li><strong>Your TV's IP and MAC address</strong> — so the app can reconnect and wake the TV (Wake-on-LAN) without re-scanning.</li>
   <li><strong>A webOS pairing key</strong> — issued by your TV the first time you pair, so it doesn't prompt you again.</li>
-  <li><strong>Your preferences</strong> — such as configured app shortcuts, cached TV app icons and theme.</li>
+  <li><strong>AirPlay and LG Cast pairing credentials</strong> — created only if you pair with those modes, so later casts skip the TV prompt.</li>
+  <li><strong>A per-install TV SSH key</strong> — generated on your phone the first time you open the optional TV logs feature. The private key stays in app-private storage; only its public half is shown, so you can add it to your TV's <code>/home/root/.ssh/authorized_keys</code>. It is never shown, logged or included in a shared ZIP. This fork ships <strong>no shared or embedded TV SSH key</strong>.</li>
+  <li><strong>An optional Developer Mode passphrase</strong> — only if you choose the Developer Mode TV-logs path. The <code>prisoner</code> passphrase you enter is kept in app-private settings (unencrypted), used only to authenticate to your TV over SSH, redacted from logs and ZIPs, and can be cleared in its dialog.</li>
+  <li><strong>Your preferences</strong> — such as app shortcuts, cached TV app icons, theme, casting connection, video quality, volume-link and phone-mute options, and the TV-log switches.</li>
+  <li><strong>Diagnostic logs</strong> — a bounded rolling log kept only on your phone in app-private storage. See below.</li>
 </ul>
-<p>None of this is ever sent to the developer or to any third party. Uninstalling
-the app removes it.</p>
+
+<h2>Diagnostic logs and TV logs</h2>
+<p><strong>Logs &amp; diagnostics</strong> shows app logs, copies them, or hands a ZIP to your
+phone's share sheet. The ZIP includes device/display/audio-encoder info, your settings
+(pairing keys, client keys and passwords are redacted), TV status such as volume,
+Wi-Fi link details and a local ping to your TV, and app/audio/video/cast logs. App-side
+logs need no root, ADB or TV setup. Nothing is uploaded by LG Power; sharing is always
+started by you.</p>
+<p>Two optional switches add more to the ZIP:</p>
+<ul>
+  <li><strong>System logs (Shizuku)</strong> (off by default) — adds a system-wide logcat
+  (all processes, which may include logs from other apps) and read-only ADB-shell
+  diagnostics through the separately installed Shizuku app. It asks for Shizuku
+  permission when enabled and falls back to own-process logs if Shizuku is not running.</li>
+  <li><strong>TV logs (root / Dev mode)</strong> (default on, optional) — detects root SSH
+  (port 22) and Developer Mode SSH (port 9922) on your saved TV. Over that encrypted SSH
+  connection it runs a fixed set of bounded log commands (read-only except for the optional
+  clearing described below) with timeouts and size limits to
+  copy bounded tails of the TV's <code>/var/log/legacy-log</code> (current and rotated)
+  and <code>/var/log/messages</code>, plus access and system checks, into
+  <code>logs/tv-legacy-log.txt</code>, <code>logs/tv-messages.txt</code> and
+  <code>logs/tv-diagnostics.txt</code>; matching lines are merged into the audio/video/cast
+  views. The app cannot enable Developer Mode or root for you. If SSH is unreachable it
+  puts only a metadata-only detection report in the ZIP and reads no TV log content.</li>
+</ul>
+<p><strong>Clear TV logs after fetching</strong> (default on) keeps TV storage from filling
+up. After a successful <strong>root SSH</strong> fetch returned content from a legacy-log or
+messages section (at least one log line), the app truncates <code>/var/log/legacy-log</code> and
+<code>/var/log/messages</code> and removes their rotated copies. It never clears when the
+switch is off, over the Developer Mode password path or other non-root access, on a failed
+or empty fetch, if the SSH session closes first, or when the capture has run out of time;
+it writes or deletes nothing else on the TV. Turn the switch off if you want the TV's logs
+left in place. TV logs may
+include LAN IPs, MACs, SSIDs and TV state; they are redacted and bounded, but review the
+ZIP before sharing.</p>
+
+<h2>Casting data</h2>
+<p>Screen frames and captured audio are sent directly to your TV over your local network
+while casting. They are never stored by LG Power, sent to the developer, or uploaded
+anywhere. The app does not record your microphone: audio capture only covers media/game
+playback that Android's <code>AudioPlaybackCapture</code> allows, and calls, alarms and
+DRM-protected audio are not captured. The live audio indicator is computed on the phone
+from the captured PCM level and is not stored or transmitted elsewhere.</p>
+<p>While casting, the phone can link its volume keys to the TV and mute its own media
+stream; these are local actions and send nothing beyond TV volume commands. If Android
+blocks background volume/mute writes, the app can use the separately installed Shizuku app
+(when running and permitted) to set the phone's media stream volume or inject volume-key
+events locally; no data leaves the phone. The <strong>System screen mirroring</strong> row
+only opens your phone's built-in Cast/Miracast screen; any session you start there is run
+by the phone, not by LG Power.</p>
 
 <h2>Network access</h2>
-<p>LG Power communicates only with your own TV over your local Wi-Fi network,
-using the webOS control protocol. Text you type in the keyboard sheet is sent to
-the TV's active text field and is not stored. The Power button, the OK widget and
-the service remote can additionally use your phone's infrared (IR) blaster to reach
-the TV; IR codes go from the phone to the TV and nowhere else. The app makes no
-connections to the internet or to any external service, other than the store's
-own purchase service (Google Play or the App Store). The Settings screen asks it for
-the tip prices, and it handles the payment if you choose to leave a tip.</p>
+<p>LG Power communicates only with your own TV over your local network: the webOS control
+protocol (SSAP), Chromecast (TCP port 8009 and the TV-negotiated local UDP ports), AirPlay
+(TCP port 7000 and local UDP ports), and LG Cast / Screen Share (SSAP TCP port 3001 plus
+the TV-negotiated media ports; no SSDP/mDNS discovery is needed for LG Cast). The app makes
+no internet connections and sends nothing to the developer or any third party. The LG Cast
+stack includes LG's proprietary appcasting library and a bundled Fraunhofer FDK AAC
+software encoder; both run locally on the phone, talk only to your TV (the encoder writes no
+network data) and collect no data. See <code>THIRD_PARTY_NOTICES.md</code> for their terms.</p>
+<p>There are no tips, purchases or billing in this fork, and no billing permission. Support
+is handled through GitHub Issues: the Contact option opens a pre-filled new issue on the
+project's issue tracker in your browser (the draft includes the app version, Android
+version and phone model), and the app itself sends nothing. You choose whether to submit
+it; anything you post on GitHub is handled by GitHub under its own privacy policy.</p>
 
 <h2>Permissions</h2>
 <ul>
-  <li><code>TRANSMIT_IR</code> — send infrared codes (power, OK, service remote) to the TV.</li>
-  <li><code>INTERNET</code> — open a local WebSocket connection to your TV (LAN only).</li>
+  <li><code>TRANSMIT_IR</code> — send infrared codes (power fallback, OK widget, service remote) to the TV.</li>
+  <li><code>INTERNET</code> — open local connections to your TV over your network.</li>
   <li><code>ACCESS_WIFI_STATE</code> / <code>ACCESS_NETWORK_STATE</code> / <code>CHANGE_WIFI_MULTICAST_STATE</code> — discover the TV on your network and keep TV traffic on Wi-Fi rather than mobile data.</li>
-  <li><code>com.android.vending.BILLING</code>: show tip prices and let Google Play handle a tip.</li>
-  <li><code>VIBRATE</code> — provide haptic feedback on button presses.</li>
+  <li><code>CHANGE_NETWORK_STATE</code> — ask Android to bind casting sockets to the local Wi-Fi/Ethernet network when the TV is reachable there (Android/netd refuses this behind a non-bypassable VPN).</li>
+  <li><code>RECORD_AUDIO</code> — required by Android to capture media/game audio playback for casting (including LG's Screen Share capture). It does not record from the microphone; if you deny it, casting still works without sound.</li>
+  <li><code>FOREGROUND_SERVICE</code> / <code>FOREGROUND_SERVICE_MEDIA_PROJECTION</code> / <code>FOREGROUND_SERVICE_MICROPHONE</code> — keep a casting session running while you use other apps, with an ongoing notification you can stop at any time.</li>
+  <li><code>POST_NOTIFICATIONS</code> — show the ongoing casting notification and its Stop button on Android 13+.</li>
+  <li><code>MODIFY_AUDIO_SETTINGS</code> — route audio capture and link/mute the phone's media stream while its volume keys control the TV.</li>
+  <li><code>WAKE_LOCK</code> — keep the CPU and Wi-Fi awake while mirroring.</li>
+  <li><code>VIBRATE</code> — haptic feedback on button presses.</li>
+  <li><code>moe.shizuku.manager.permission.API_V23</code> — requested only when you turn on <strong>System logs (Shizuku)</strong> or use the Shizuku mute fallback; it lets the separately installed Shizuku app (ADB-shell, not root) read diagnostics for this app and set the phone's media volume or inject volume-key events. You can deny or revoke it.</li>
+  <li>Screen capture uses Android's <code>MediaProjection</code> consent prompt each time you start casting. You can stop sharing from the system prompt, the in-app button, or the notification.</li>
 </ul>
+<p>No storage permission or phone root access is used. The app reads only its own process's
+logcat lines, writes diagnostic files in private storage, and hands a ZIP to the share sheet
+through a scoped <code>FileProvider</code>. TV access is optional, initiated by you, and
+limited to reading bounded TV logs plus the optional log-clearing switch described above;
+nothing else on the TV is written.</p>
 
-<h2>Tips</h2>
-<p>The app has an optional tip button. Tips are processed by Google Play or the App Store, so LG Power never sees your payment details or any personal data about you.</p>
-
-<h2>Emailing me</h2>
-<p>The Contact option in Settings opens a draft in your own mail app. The app itself sends nothing. If you send that email, I receive your email address and what you write, including the info block in the draft (app version, phone OS version and phone model), and I use it only to reply.</p>
+<h2>Retention and deletion</h2>
+<p>All app data — settings, pairing keys, the per-install SSH key, the Developer Mode
+passphrase and diagnostic logs — stays in the app's private storage and is removed when you
+uninstall the app. Shared ZIPs are created only when you choose to share them and are handled
+by the app you share them with. Revoke TV access by deleting the <code>lgpower-app@android</code>
+line from the TV's <code>/home/root/.ssh/authorized_keys</code> and/or turning the TV-logs
+switch off.</p>
 
 <h2>Children's privacy</h2>
-<p>The app is a general-purpose utility and is not directed at children. It
-collects no personal information from anyone.</p>
+<p>The app is a general-purpose utility and is not directed at children. It collects no
+personal information from anyone.</p>
 
 <h2>Changes to this policy</h2>
-<p>If this policy changes, the updated version will be posted at this URL with a
+<p>If this policy changes, the updated version will be posted in this repository with a
 revised date above.</p>
 
 <h2>Contact</h2>
-<p>Questions? Email <a href="mailto:tinyremote@gniststudio.com">tinyremote@gniststudio.com</a>.</p>
+<p>Questions or bug reports: open an issue at
+<a href="https://github.com/tirth0jain/LGPower/issues">github.com/tirth0jain/LGPower/issues</a>.
+Please do not contact the upstream author about this fork.</p>
 </body>
 </html>

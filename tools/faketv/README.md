@@ -189,7 +189,7 @@ adb shell am broadcast -a com.android.systemui.demo -e command network -e mobile
 adb shell am broadcast -a com.android.systemui.demo -e command notifications -e visible false
 ```
 
-`store/screenshots/_frame.py` turns the raw 1080x2400 captures into the 1080x1920 Play
+The upstream Play Store assets under `store/` are not included in this fork. The helper scripts remain for contributors: `store/screenshots/_frame.py` turns raw 1080x2400 captures into 1080x1920 Play
 frames, driven by `store/screenshots/_captions.json` (single phone, three-phone fan, or
 three-phone row). `python _frame.py <raw_dir> <out_dir>`.
 
@@ -210,6 +210,8 @@ three-phone row). `python _frame.py <raw_dir> <out_dir>`.
   (crash on resume). `Theme.Translucent.NoTitleBar` is the one that works.
 
 ## App-tour video
+
+The rendered `store/video/` files are not included in this fork; the recorder and producer scripts remain.
 
 `rec_tour.sh` drives a ~40 s scripted tour (d-pad, sliders, touchpad, keyboard, numpad,
 colour row, pickers, shortcuts, theme switch, screen off) while scrcpy records, and logs

@@ -14,6 +14,9 @@ object ReleaseNotes {
 
     val all = listOf(
         Release(58, "1.45.0", "2026-12-30", listOf(
+            "New: cast your phone screen to the TV with AirPlay (Fastest), LG Cast (Fast) or Chromecast (Decent), with phone audio muted while casting",
+            "New: Logs & diagnostics with app logs and optional TV logs; TV logs fetched into a ZIP are cleared on the TV afterwards so they don't build up",
+            "TV logs now use a per-install SSH key generated on the phone; no SSH key is built into the app",
             "New: make the remote your own. Swap, add, remove and drag buttons, also numbers and TV apps, and every TV can have its own. Turn on Edit buttons under Settings > Advanced > Experimental features",
             "Remote layouts are now for everyone, under Settings > Appearance",
             "Back from the numpad, the locked touchpad and the color and media rows no longer closes the app",
@@ -38,7 +41,7 @@ object ReleaseNotes {
             "The app now says so when a TV can't change picture or sound settings from an app",
         )),
         Release(53, "1.43.1", "2026-12-25", listOf(
-            "Settings > About > Contact now writes to the app's own address, tinyremote@gniststudio.com",
+            "Settings > About > Contact now opens the project's GitHub Issues page",
         )),
         Release(52, "1.43.0", "2026-12-25", listOf(
             "New: remote layouts. Six other remotes, like Big dial, Slabs and Touch, and each TV can have its own. Pick one under Settings > Appearance > Remote layouts",
@@ -75,7 +78,7 @@ object ReleaseNotes {
             "Wake-on-LAN wakes the TV whether it's on Wi-Fi or a network cable, and the TV screen in Settings shows both addresses",
         )),
         Release(44, "1.38.0", "2026-10-04", listOf(
-            "Settings > About shows the app version up top, with an optional tip if you like the app. It doesn't unlock anything",
+            "Settings > About shows the app version up top",
         )),
         Release(43, "1.37.1", "2026-09-18", listOf(
             "Volume slider works with a receiver or soundbar on HDMI ARC or optical, by stepping the volume keys",
@@ -160,7 +163,7 @@ object ReleaseNotes {
             "Targets Android 16",
         )),
         Release(22, "1.22.0", "2026-07-14", listOf(
-            "First Google Play release",
+            "First public release",
             "Theme editor and more built-in themes",
         )),
         Release(1, "1.21.0", "2026-05-11", listOf(
