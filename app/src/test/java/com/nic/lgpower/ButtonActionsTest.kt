@@ -1,6 +1,7 @@
 package com.nic.lgpower
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -44,5 +45,39 @@ class ButtonActionsTest {
         assertEquals(listOf("power", "menu", "back", "up", "down", "left", "right", "touchpad"),
             ButtonActions.fixed.filter { it.hold != null }.map { it.id })
         assertTrue(ButtonActions.find("touchpad")?.hold === ActionHold.Touchpad)
+    }
+
+    @Test fun aStoredIdIsNeverInvisible() {
+        listOf("from_a_newer_version", "app:gone", "input:HDMI_9", "picture_mode:gone", "sound_mode:gone").forEach {
+            val action = ButtonActions.resolve(it, saved = null)
+            assertEquals(it, action.id)
+            assertTrue(it, action.label.isNotEmpty())
+        }
+        assertFalse(ButtonActions.resolve("from_a_newer_version", saved = null).available)
+        assertEquals("Teleport", ButtonActions.resolve("teleport", saved = "Teleport").name)
+    }
+
+    @Test fun anAppTakesTheTvsNameThenTheSavedOneThenTheShortcuts() {
+        fun app(installed: Map<String, String>?, saved: String?) =
+            ButtonActions.resolve("app:a", saved, installed = { installed }, shortcut = { "Shortcut" })
+        assertEquals("On TV", app(mapOf("a" to "On TV"), "Saved").name)
+        assertEquals("Saved", app(null, "Saved").name)
+        assertEquals("Shortcut", app(null, null).name)
+        assertTrue(app(null, "Saved").available)
+        // Gone from the TV: still named, and marked
+        val gone = app(mapOf("b" to "Other"), "Saved")
+        assertEquals("Saved", gone.name)
+        assertFalse(gone.available)
+    }
+
+    @Test fun anInputTheTvNoLongerListsIsMarkedButTheAntennaNever() {
+        fun input(id: String, listed: Map<String, String>) =
+            ButtonActions.resolve("input:$id", saved = null, inputs = { listed })
+        assertEquals("PlayStation", input("HDMI_1", mapOf("HDMI_1" to "PlayStation")).name)
+        assertFalse(input("HDMI_2", mapOf("HDMI_1" to "PlayStation")).available)
+        assertTrue(input("HDMI_2", emptyMap()).available)
+        val antenna = input(LIVE_TV_APP, mapOf("HDMI_1" to "PlayStation"))
+        assertEquals("TV", antenna.name)
+        assertTrue(antenna.available)
     }
 }

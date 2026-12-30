@@ -29,19 +29,17 @@ private val VIEW_IDS = mapOf(
 )
 
 /**
- * Finds the action behind a stored id without asking the TV. Once the TV's own list of apps is
- * [installed], that is what says whether an app is still there; until then the saved names do.
+ * Finds the action behind a stored id without asking the TV. Every id gets one: an app or input
+ * that the TV's last list no longer has is marked unavailable, and so is an id nothing here knows.
  */
-fun actionFinder(prefs: SharedPreferences, client: WebOsClient, tvId: String?, layout: ButtonLayout,
-                 installed: Map<String, String>? = null): (String) -> RemoteAction? {
+fun actionFinder(prefs: SharedPreferences, client: WebOsClient, tvId: String?, layout: ButtonLayout): (String) -> RemoteAction {
+    val installed by lazy { client.cachedApps(tvId) }
     val shortcuts by lazy { client.loadShortcuts(tvId).associate { it.id to it.title } }
-    val inputs by lazy { client.cachedInputs().associate { it.id to it.label } }
+    val inputs by lazy { client.cachedInputs(tvId).associate { it.id to it.label } }
     val pictures by lazy { PictureModes.forSavedTv(prefs, tvId, current = null).toMap() }
     return { id ->
-        ButtonActions.find(id,
-            appTitle = { app -> if (installed != null) installed[app] else layout.names[id] ?: shortcuts[app] },
-            inputLabel = { input -> inputs[input] ?: layout.names[id] },
-            pictureLabel = { mode -> pictures[mode] ?: layout.names[id] })
+        ButtonActions.resolve(id, layout.names[id],
+            installed = { installed }, shortcut = { shortcuts[it] }, inputs = { inputs }, picture = { pictures[it] })
     }
 }
 
@@ -52,20 +50,30 @@ fun actionFinder(prefs: SharedPreferences, client: WebOsClient, tvId: String?, l
 class RemoteButtons(
     private val root: View,
     val layout: ButtonLayout,
-    private val find: (String) -> RemoteAction?,
+    private var find: (String) -> RemoteAction?,
     private val appIcon: (String) -> Bitmap?,
     private val appColor: (String) -> Int?,
     private val screenDp: Float = root.resources.configuration.screenWidthDp.toFloat()
 ) {
-    /** A button on screen and what it does; [icon] is set where the button is not an ImageButton itself. */
-    class Slot(val action: RemoteAction, val button: View, val icon: ImageView? = null)
+    /**
+     * One place on the remote and the cell that fills it; an empty dial place has no [action].
+     * [key] is the button's in [ButtonLayout.keys]. [icon] is set where the button is not an
+     * ImageButton itself.
+     */
+    class Slot(val pos: ButtonPos, val key: Int, val cell: LinearLayout) {
+        var action: RemoteAction? = null
+        var button: View? = null
+        var icon: ImageView? = null
+        internal var look: Look? = null
+    }
+
+    /** What a button shows that can change while it is on screen. */
+    internal data class Look(val label: String, val available: Boolean, val hasIcon: Boolean)
 
     val slots = ArrayList<Slot>()
 
     /** The D-pad buttons, which take the Touchpad buttons' places while the pad replaces the arrows. */
     val dpads = ArrayList<Slot>()
-    private val touchpadCells = ArrayList<View>()
-    private val dpadCells = ArrayList<View>()
 
     private val context = root.context
     private val inflater = LayoutInflater.from(context)
@@ -81,27 +89,61 @@ class RemoteButtons(
         fillBottom()
     }
 
-    fun views(actionId: String): List<View> = slots.filter { it.action.id == actionId }.map { it.button }
+    fun views(actionId: String): List<View> = slots.filter { it.action?.id == actionId }.mapNotNull { it.button }
 
-    fun tint(theme: ThemeConfig) {
+    fun tint(theme: ThemeConfig, only: List<Slot> = slots + dpads) {
         val tint = ColorStateList.valueOf(theme.circleBtnIconTint)
-        (slots + dpads).forEach { slot ->
+        only.forEach { slot ->
             slot.icon?.imageTintList = tint
-            val icon = slot.action.icon
+            val icon = slot.action?.icon
             val button = slot.button
-            if (button is ImageButton && icon is ActionIcon.Image && icon.tinted && slot.action.fill == null)
+            if (button is ImageButton && icon is ActionIcon.Image && icon.tinted && slot.action?.fill == null)
                 button.imageTintList = tint
             if (button is Button && icon is ActionIcon.Word) button.setTextColor(theme.primaryText)
         }
     }
 
     // The Touchpad button answers to the finger moving off it, so a ripple would be left behind
-    fun ripple(color: Int) = (slots.filter { it.action.hold !== ActionHold.Touchpad } + dpads)
-        .forEach { it.button.setForegroundRipple(color) }
+    fun ripple(color: Int, only: List<Slot> = slots + dpads) =
+        only.filter { it.action?.hold !== ActionHold.Touchpad || it in dpads }
+            .forEach { it.button?.setForegroundRipple(color) }
 
     fun showPadMode(pad: Boolean) {
-        touchpadCells.forEach { it.visibility = if (pad) View.GONE else View.VISIBLE }
-        dpadCells.forEach { it.visibility = if (pad) View.VISIBLE else View.GONE }
+        slots.filter { it.action?.hold === ActionHold.Touchpad }.forEach { it.cell.visibility = if (pad) View.GONE else View.VISIBLE }
+        dpads.forEach { it.cell.visibility = if (pad) View.VISIBLE else View.GONE }
+    }
+
+    /**
+     * Redraws the buttons that now look different, say an app whose title arrived or which has
+     * gone, and leaves every other view alone. The caller themes and wires the ones returned.
+     */
+    fun refresh(find: (String) -> RemoteAction?): List<Slot> {
+        this.find = find
+        return slots.filter { slot ->
+            val old = slot.action ?: return@filter false
+            val action = find(old.id) ?: return@filter false
+            slot.action = action
+            if (old.hold === ActionHold.Touchpad || look(action) == slot.look) return@filter false
+            val params = slot.button!!.layoutParams
+            slot.cell.removeViewAt(0)
+            val button = button(slot.cell, action)
+            slot.cell.addView(button, 0, params)
+            slot.button = button
+            slot.cell.findViewById<TextView>(R.id.remote_label).text = action.label
+            show(slot, action)
+            true
+        }
+    }
+
+    private fun look(action: RemoteAction) = Look(action.label, action.available,
+        (action.icon as? ActionIcon.App)?.let { appIcon(it.appId) != null } ?: false)
+
+    // On the button and its name, not on the cell: a group that is see-through costs a layer
+    private fun show(slot: Slot, action: RemoteAction) {
+        slot.look = look(action)
+        val alpha = if (action.available) 1f else 0.4f
+        slot.button?.alpha = alpha
+        slot.cell.findViewById<TextView>(R.id.remote_label).alpha = alpha
     }
 
     private fun px(dp: Float) = (dp * density + 0.5f).toInt()
@@ -115,12 +157,13 @@ class RemoteButtons(
             // Top aligned: a label that wraps at a large font size must not lift its button
             val row = row().apply { isBaselineAligned = false; gravity = Gravity.TOP }
             ids.forEachIndexed { i, id ->
+                val pos = ButtonPos(Zone.TOP, index, i)
                 if (fit == null) {
                     if (i > 0) row.addView(Space(context), LinearLayout.LayoutParams(gap, px(1f)))
-                    add(row, id, Size(68f, 5f)) { wrapped() }
+                    add(row, pos, id, Size(68f, 5f)) { wrapped() }
                 } else {
                     // The gap is part of the cell, which gives the name under the button that much more room
-                    add(row, id, Size(fit.button, 5f, oneLine = true)) {
+                    add(row, pos, id, Size(fit.button, 5f, oneLine = true)) {
                         LinearLayout.LayoutParams(px(fit.button + fit.gap), ViewGroup.LayoutParams.WRAP_CONTENT)
                     }
                 }
@@ -135,7 +178,9 @@ class RemoteButtons(
             place.removeAllViews()
             val width = if (place.layoutParams.width == ViewGroup.LayoutParams.WRAP_CONTENT)
                 ViewGroup.LayoutParams.WRAP_CONTENT else ViewGroup.LayoutParams.MATCH_PARENT
-            add(place, layout.dial[i], Size(52f, 4f)) { FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT) }
+            add(place, ButtonPos(Zone.DIAL, 0, i), layout.dial[i], Size(52f, 4f)) {
+                FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
         }
     }
 
@@ -147,8 +192,8 @@ class RemoteButtons(
             val fit = rowFit(ids.size, usual, screenDp, margin, 56f)
             // A row with fewer keeps the usual spacing and stays together in the middle
             val row = row().apply { weightSum = max(ids.size, usual).toFloat(); gravity = Gravity.CENTER_HORIZONTAL }
-            ids.forEach { id ->
-                add(row, id, Size(fit?.button ?: 56f, 5f)) {
+            ids.forEachIndexed { i, id ->
+                add(row, ButtonPos(Zone.BOTTOM, index, i), id, Size(fit?.button ?: 56f, 5f)) {
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 }
             }
@@ -183,40 +228,50 @@ class RemoteButtons(
         }
     }
 
-    private fun add(parent: ViewGroup, id: String, size: Size, params: () -> ViewGroup.LayoutParams) {
+    private fun add(parent: ViewGroup, pos: ButtonPos, id: String, size: Size, params: () -> ViewGroup.LayoutParams) {
+        val key = layout.keyAt(pos) ?: 0
         val action = if (id.isEmpty()) null else find(id)
         if (action == null) {
             // An empty slot holds its place
-            cell(parent, Space(context), " ", size, params).visibility = View.INVISIBLE
+            val cell = cell(parent, Space(context), " ", size, params)
+            cell.visibility = View.INVISIBLE
+            slots += Slot(pos, key, cell)
             return
         }
         if (action.hold === ActionHold.Touchpad) {
             val (pad, padIcon) = surface(parent, R.drawable.ic_touchpad, action.description)
             claim(pad, VIEW_IDS.getValue(action.id))
             claim(padIcon, R.id.iv_touchpad_icon)
-            slots += Slot(action, pad, padIcon)
-            touchpadCells += cell(parent, pad, action.label, size, params).also { claim(it, R.id.touchpad_col) }
+            val cell = cell(parent, pad, action.label, size, params).also { claim(it, R.id.touchpad_col) }
+            slots += filled(Slot(pos, key, cell), action, pad, padIcon)
             val (dpad, dpadIcon) = surface(parent, R.drawable.ic_dpad, "D-pad")
             claim(dpad, R.id.btn_dpad)
             claim(dpadIcon, R.id.iv_dpad_icon)
-            dpads += Slot(action, dpad, dpadIcon)
-            dpadCells += cell(parent, dpad, "D-pad", size, params).also {
+            val dpadCell = cell(parent, dpad, "D-pad", size, params).also {
                 claim(it, R.id.dpad_btn_col)
                 it.visibility = View.GONE
             }
+            dpads += filled(Slot(pos, key, dpadCell), action, dpad, dpadIcon)
             return
         }
         val button = button(parent, action)
         VIEW_IDS[action.id]?.let { claim(button, it) }
-        slots += Slot(action, button)
-        cell(parent, button, action.label, size, params)
+        val slot = filled(Slot(pos, key, cell(parent, button, action.label, size, params)), action, button, null)
+        show(slot, action)
+        slots += slot
+    }
+
+    private fun filled(slot: Slot, action: RemoteAction, button: View, icon: ImageView?) = slot.also {
+        it.action = action
+        it.button = button
+        it.icon = icon
     }
 
     private fun claim(view: View, id: Int) {
         if (claimed.add(id)) view.id = id
     }
 
-    private fun cell(parent: ViewGroup, button: View, label: String, size: Size, params: () -> ViewGroup.LayoutParams): View {
+    private fun cell(parent: ViewGroup, button: View, label: String, size: Size, params: () -> ViewGroup.LayoutParams): LinearLayout {
         val cell = inflater.inflate(R.layout.remote_cell, parent, false) as LinearLayout
         val side = px(size.button)
         cell.addView(button, 0, LinearLayout.LayoutParams(side, side))

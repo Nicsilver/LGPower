@@ -110,8 +110,10 @@ class MainActivity : AppCompatActivity() {
     private var exitTouchpadFn: (() -> Unit)? = null
     private var touchpadButtonTouch: View.OnTouchListener? = null
     private var remoteButtons: RemoteButtons? = null
-    // The TV's app list, by TV id, once a layout with app buttons has asked for it
-    private var installedApps: Pair<String, Map<String, String>>? = null
+    // Whose buttons those are; another TV means building them again
+    private var builtForTv: String? = null
+    private var fingerDown = false
+    private var refreshPending = false
     private var moveAccumulator = 0f
     private val hapticMovePx = 32f
     private var brightnessDragLevel = 0
@@ -396,7 +398,8 @@ class MainActivity : AppCompatActivity() {
     private fun buildRemoteButtons() {
         val tv = TvStore.activeId(appPrefs)
         val layout = ButtonStore.load(appPrefs, tv)
-        val find = actionFinder(appPrefs, client, tv, layout, installedApps?.takeIf { it.first == tv }?.second)
+        val find = actionFinder(appPrefs, client, tv, layout)
+        builtForTv = tv
         remoteButtons = RemoteButtons(findViewById(R.id.main_root), layout, find, client::loadCachedIcon, client::loadCachedColor)
     }
 
@@ -407,17 +410,51 @@ class MainActivity : AppCompatActivity() {
         applyTheme()
         wireRemoteButtons()
         applyPadMode()
+        paintStates()
+    }
+
+    // Only repaints: saving here would file one TV's mute under the next
+    private fun paintStates() {
         paintScreenOffButton(screenOffButton.lit)
-        currentVolume?.let { setVolumeState(it, currentMuted) }
+        lightButtons("mute", currentMuted)
+    }
+
+    /** Nothing the last TV reported is true of the one just picked. */
+    private fun forgetTvState() {
+        tvConnected = false
+        currentVolume = null
+        currentMuted = false
+        currentBrightness = null
+        screenOffButton.set(false)
+        appPrefs.edit().remove("last_volume").remove("last_muted").remove("last_brightness").apply()
+    }
+
+    /**
+     * Redraws the buttons whose app or input has been renamed, has gone or has arrived. Never while
+     * a finger is down: the button under it would be swapped for another mid-press.
+     */
+    private fun refreshButtons() {
+        val buttons = remoteButtons ?: return
+        if (fingerDown) { refreshPending = true; return }
+        refreshPending = false
+        val changed = buttons.refresh(actionFinder(appPrefs, client, builtForTv, buttons.layout))
+        if (changed.isEmpty()) return
+        val theme = ThemeManager.getActiveTheme(this)
+        changed.forEach { ThemeManager.applyToRoot(it.cell, theme) }
+        buttons.tint(theme, changed)
+        buttons.ripple(rippleColor(theme), changed)
+        changed.forEach { wireButton(it.action!!, it.button!!) }
+        paintStates()
     }
 
     private fun wireRemoteButtons() {
         val buttons = remoteButtons ?: return
-        buttons.slots.forEach { wireButton(it.action, it.button) }
+        buttons.slots.forEach { slot -> slot.action?.let { wireButton(it, slot.button!!) } }
         // Like Colors/Media: the ring stays until a tap lands outside it (dispatchTouchEvent)
         buttons.dpads.forEach { slot ->
-            pressAnimation(slot.button)
-            slot.button.setOnClickListener {
+            val button = slot.button!!
+            pressAnimation(button)
+            button.setOnClickListener {
                 it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 if (!dpadJustDismissed) setDpadSwapped(true)
             }
@@ -461,15 +498,11 @@ class MainActivity : AppCompatActivity() {
     // An app button can only tell that its app has gone from the TV's own list
     private fun fetchInstalledApps() {
         val tv = TvStore.activeId(appPrefs) ?: return
-        if (installedApps?.first == tv) return
         if (remoteButtons?.layout?.ids?.none { it.startsWith(ButtonActions.APP_PREFIX) } != false) return
         Thread {
-            val (apps, error) = client.listApps()
-            runOnUiThread {
-                if (error != null || apps.isEmpty() || TvStore.activeId(appPrefs) != tv || isDestroyed) return@runOnUiThread
-                installedApps = tv to apps.associate { it.id to it.title }
-                rebuildRemoteButtons()
-            }
+            // Saves what it finds, which is where the buttons look
+            val (_, error) = client.listApps()
+            runOnUiThread { if (error == null && !isDestroyed && TvStore.activeId(appPrefs) == tv) refreshButtons() }
         }.start()
     }
 
@@ -521,7 +554,10 @@ class MainActivity : AppCompatActivity() {
         client.resumeConnection()
         TvIpHeal.begin()
         // Settings can have switched TVs, and each has its own buttons
-        if (ButtonStore.load(appPrefs, TvStore.activeId(appPrefs)) != remoteButtons?.layout) rebuildRemoteButtons()
+        val tv = TvStore.activeId(appPrefs)
+        val switched = tv != builtForTv
+        if (switched) forgetTvState()
+        if (switched || ButtonStore.load(appPrefs, tv) != remoteButtons?.layout) rebuildRemoteButtons()
         applyRemoteLayout()
         configureRightPill()
         applyPadMode()
@@ -858,7 +894,10 @@ class MainActivity : AppCompatActivity() {
         levelsPoll.report(tvConnected)
         // Refreshes the cached input list so the after-wake picker has it with the TV off
         if (tvConnected && !wasOn) {
-            Thread { client.getExternalInputList() }.start()
+            Thread {
+                client.getExternalInputList()
+                runOnUiThread { if (!isDestroyed) refreshButtons() }
+            }.start()
             fetchInstalledApps()
         }
     }
@@ -979,7 +1018,7 @@ class MainActivity : AppCompatActivity() {
                         LayoutStore.fullForNow = if (LayoutStore.fullForNow == activeId) null else activeId
                         applyRemoteLayout()
                     }
-                    id != activeId -> { TvStore.switchTo(appPrefs, id); recreate() }
+                    id != activeId -> { TvStore.switchTo(appPrefs, id); forgetTvState(); recreate() }
                 }
             }
         }
@@ -1080,6 +1119,10 @@ class MainActivity : AppCompatActivity() {
         override fun toggleMute() = this@MainActivity.toggleMute()
         override fun channel(up: Boolean) = sendKeyCommand { if (up) client.channelUp() else client.channelDown() }
         override fun launchApp(appId: String) { tick(); launchShortcut(appId) }
+        override fun notOnTv(name: String) {
+            tick()
+            Toast.makeText(this@MainActivity, "$name is not on this TV", Toast.LENGTH_SHORT).show()
+        }
         override fun openInputs() { tick(); this@MainActivity.openInputs() }
         override fun openKeyboard() { tick(); showTextInputDialog() }
         override fun openShortcutSettings() = startActivity(android.content.Intent(this@MainActivity, SettingsActivity::class.java)
@@ -1668,6 +1711,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         TestLog.touch(ev)
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> fingerDown = true
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                fingerDown = false
+                // Posted, so the press that just ended is delivered first
+                if (refreshPending) window.decorView.post { refreshButtons() }
+            }
+        }
         if (ev.action == MotionEvent.ACTION_DOWN) {
             colorRowJustDismissed = false
             dpadJustDismissed = false

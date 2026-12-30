@@ -82,6 +82,7 @@ private object NoActions : RemoteActions {
     override fun toggleMute() {}
     override fun channel(up: Boolean) {}
     override fun launchApp(appId: String) {}
+    override fun notOnTv(name: String) {}
     override fun openInputs() {}
     override fun openKeyboard() {}
     override fun openShortcutSettings() {}

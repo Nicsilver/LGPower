@@ -1336,11 +1336,11 @@ class WebOsClient(appContext: Context) {
         }
     }
 
-    private fun inputsCacheKey() = TvStore.activeId(prefs)?.let { "inputs_cache_$it" } ?: "inputs_cache"
+    private fun inputsCacheKey(tvId: String? = TvStore.activeId(prefs)) = tvId?.let { "inputs_cache_$it" } ?: "inputs_cache"
 
     // Last list the TV gave us, so the wake picker still offers inputs while the TV is off
-    fun cachedInputs(): List<InputSource> {
-        val json = prefs.getString(inputsCacheKey(), null) ?: return emptyList()
+    fun cachedInputs(tvId: String? = TvStore.activeId(prefs)): List<InputSource> {
+        val json = prefs.getString(inputsCacheKey(tvId), null) ?: return emptyList()
         return runCatching {
             val arr = JSONArray(json)
             (0 until arr.length()).map { arr.getJSONObject(it).let { o -> InputSource(o.getString("id"), o.getString("label")) } }
@@ -1847,9 +1847,20 @@ class WebOsClient(appContext: Context) {
                     if (id.isNotEmpty() && title.isNotEmpty() && seen.add(id))
                         list.add(TvApp(id, title, icon))
                 }
+                // Whoever asked, the remote's app buttons go by the latest answer
+                if (list.isNotEmpty()) prefs.edit().putString(appsCacheKey(TvStore.activeId(prefs)),
+                    JSONObject().also { o -> list.forEach { o.put(it.id, it.title) } }.toString()).apply()
                 Pair(list.sortedBy { it.title.lowercase() }, null)
             }
         }
+    }
+
+    private fun appsCacheKey(tvId: String?) = "apps_cache_$tvId"
+
+    /** Titles by id of what [listApps] last found on the saved TV [tvId], or null if it never has. */
+    fun cachedApps(tvId: String?): Map<String, String>? {
+        val json = prefs.getString(appsCacheKey(tvId), null) ?: return null
+        return runCatching { JSONObject(json).let { o -> o.keys().asSequence().associateWith { o.getString(it) } } }.getOrNull()
     }
 
     /**
@@ -1980,10 +1991,13 @@ class WebOsClient(appContext: Context) {
         return bmp
     }
 
+    // The remote asks on every rebuild and redraw, and decoding is the slow part
     fun loadCachedIcon(appId: String): android.graphics.Bitmap? {
         val file = iconFile(appId)
         if (!file.exists()) return null
-        return runCatching { android.graphics.BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+        val key = "${file.absolutePath}@${file.lastModified()}"
+        return iconMemory[key]
+            ?: runCatching { android.graphics.BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()?.also { iconMemory.put(key, it) }
     }
 
     fun loadCachedColor(appId: String): Int? =
@@ -1997,6 +2011,7 @@ class WebOsClient(appContext: Context) {
         private val cmdSids = AtomicInteger()
         private val ptrSids = AtomicInteger()
         private const val CONN_TAG = "LgpConn"
+        private val iconMemory by lazy { android.util.LruCache<String, android.graphics.Bitmap>(48) }
         private const val PROBE_COUNT = 10
         private const val PROBE_CLOSE = "connection report"
         private const val KEYBOARD_URI = "ssap://com.webos.service.ime/registerRemoteKeyboard"

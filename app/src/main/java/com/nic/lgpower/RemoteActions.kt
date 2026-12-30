@@ -34,6 +34,8 @@ interface RemoteActions {
     fun toggleMute()
     fun channel(up: Boolean)
     fun launchApp(appId: String)
+    /** For a button whose app or input this TV no longer has. */
+    fun notOnTv(name: String)
     fun openInputs()
     fun openKeyboard()
     fun openShortcutSettings()

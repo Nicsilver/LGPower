@@ -47,6 +47,8 @@ class RemoteAction(
     val fill: Int? = null,
     val needs: Set<Need> = emptySet(),
     val hold: ActionHold? = null,
+    /** False for something this TV does not have; the button is drawn dimmed and says so. */
+    val available: Boolean = true,
     val tap: RemoteActions.() -> Unit
 )
 
@@ -156,11 +158,49 @@ object ButtonActions {
 
     private val byId = fixed.associateBy { it.id }
 
-    fun app(appId: String, title: String) = RemoteAction(APP_PREFIX + appId, title, ActionGroup.APPS,
-        ActionIcon.App(appId), needs = setOf(Need.APP)) { launchApp(appId) }
+    fun app(appId: String, title: String, available: Boolean = true) = RemoteAction(APP_PREFIX + appId, title,
+        ActionGroup.APPS, ActionIcon.App(appId), needs = setOf(Need.APP), available = available) {
+        if (available) launchApp(appId) else notOnTv(title)
+    }
 
-    fun input(inputId: String, label: String) = RemoteAction(INPUT_PREFIX + inputId, label, ActionGroup.INPUTS,
-        ActionIcon.Image(R.drawable.ic_input), needs = setOf(Need.INPUT)) { switchInput(inputId) }
+    fun input(inputId: String, label: String, available: Boolean = true) = RemoteAction(INPUT_PREFIX + inputId, label,
+        ActionGroup.INPUTS, ActionIcon.Image(R.drawable.ic_input), needs = setOf(Need.INPUT), available = available) {
+        if (available) switchInput(inputId) else notOnTv(label)
+    }
+
+    /** Stands in for an id nothing here can name, so a stored button never turns invisible. */
+    private fun missing(id: String, name: String?) = (name ?: "Unknown").let { shown ->
+        RemoteAction(id, shown, ActionGroup.TV, ActionIcon.Word("?"), available = false) { notOnTv(shown) }
+    }
+
+    /**
+     * The button for a stored [id]. The TV's own lists, where there are any, say what it still has
+     * and what it is called now; [saved] is the name it was added with.
+     */
+    fun resolve(
+        id: String,
+        saved: String?,
+        installed: () -> Map<String, String>? = { null },
+        shortcut: (String) -> String? = { null },
+        inputs: () -> Map<String, String> = { emptyMap() },
+        picture: (String) -> String? = { null }
+    ): RemoteAction {
+        if (id.startsWith(APP_PREFIX)) {
+            val appId = id.removePrefix(APP_PREFIX)
+            val apps = installed()
+            val title = apps?.get(appId) ?: saved ?: shortcut(appId) ?: "App"
+            return app(appId, title, available = apps == null || appId in apps)
+        }
+        if (id.startsWith(INPUT_PREFIX)) {
+            val inputId = id.removePrefix(INPUT_PREFIX)
+            val list = inputs()
+            // The antenna is an app to webOS and never in its input list
+            val tv = inputId == LIVE_TV_APP
+            val label = list[inputId] ?: saved ?: if (tv) "TV" else "Input"
+            return input(inputId, label, available = tv || list.isEmpty() || inputId in list)
+        }
+        return find(id, pictureLabel = { picture(it) ?: saved }) ?: missing(id, saved)
+    }
 
     // Named with their group, since "Standard" alone says nothing on a button
     fun soundMode(mode: String, label: String) = RemoteAction(SOUND_PREFIX + mode, "Sound: $label",
