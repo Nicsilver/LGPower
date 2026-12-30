@@ -13,6 +13,11 @@ object ReleaseNotes {
     fun since(lastSeenCode: Int) = all.filter { it.code > lastSeenCode }
 
     val all = listOf(
+        Release(58, "1.45.0", "2026-12-30", listOf(
+            "New: make the remote your own. Swap, add, remove and drag buttons, also numbers and TV apps, and every TV can have its own. Turn on Edit buttons under Settings > Advanced > Experimental features",
+            "Remote layouts are now for everyone, under Settings > Appearance",
+            "Back from the numpad, the locked touchpad and the color and media rows no longer closes the app",
+        )),
         Release(57, "1.44.2", "2026-12-30", listOf(
             "Hold Backspace in the keyboard to keep deleting, one letter at a time, until you let go",
             "Old LG TVs (2014, webOS 1.x): cutting text in Direct now removes all of it on the TV",
