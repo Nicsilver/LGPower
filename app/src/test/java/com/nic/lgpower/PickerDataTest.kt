@@ -79,9 +79,15 @@ class PickerDataTest {
         assertNull(crowdedNames(names, 40f, width))
     }
 
-    @Test fun modesHaveShortNamesAndDigitsNone() {
+    @Test fun modesHaveShortNamesAndDigitsAreWrittenOut() {
         assertEquals("Standard", ButtonActions.find("sound_mode:standard")?.short)
-        assertEquals("", ButtonActions.find("digit_2")?.label)
+        assertEquals("Two", ButtonActions.find("digit_2")?.label)
         assertEquals("2", ButtonActions.find("digit_2")?.description)
+        assertEquals("Dash", ButtonActions.find("dash")?.label)
+    }
+
+    @Test fun theListKeepsTheDigitItself() {
+        val two = entries.first { it.id == "digit_2" }
+        assertEquals(listOf("2", "2", "Two"), listOf(two.name, two.tile, two.called))
     }
 }

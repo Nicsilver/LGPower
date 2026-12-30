@@ -1325,7 +1325,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
 
     override fun cellDescription(key: Int): String {
         val pos = layout.posOf(key) ?: return ""
-        return "${action(layout.at(pos)!!).name}, ${placeName(pos)}"
+        return "${action(layout.at(pos)!!).spoken}, ${placeName(pos)}"
     }
 
     /** The places a button can step between, top to bottom: each row, and the dial's two arcs. */

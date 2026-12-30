@@ -18,7 +18,9 @@ data class PickerEntry(
     val name: String,
     val tile: String = name,
     val sub: String? = null,
-    val also: List<String> = emptyList()
+    val also: List<String> = emptyList(),
+    /** Its name on the remote, where the list has another. */
+    val called: String = name
 )
 
 /** Everything a button can be, per section. */
@@ -44,8 +46,6 @@ object PickerCatalog {
         "brightness_up" to "Brighter", "brightness_down" to "Darker", "dash" to "–")
 
     private val NAMES = mapOf("dash" to "Dash", "channel_list" to "Channels", "forward" to "Forward")
-
-    private val DIGIT_WORDS = listOf("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
 
     private val ALSO = mapOf(
         "power" to listOf("on off", "standby", "turn off", "turn on"),
@@ -87,10 +87,11 @@ object PickerCatalog {
 
     private fun fixed(group: PickerGroup, id: String): PickerEntry {
         val action = ButtonActions.find(id)!!
-        val name = NAMES[id] ?: action.name
         val digit = id.removePrefix("digit_").toIntOrNull()
-        val also = if (digit != null) listOf(DIGIT_WORDS[digit], "number $digit") else ALSO[id].orEmpty()
-        return PickerEntry(id, group, name, TILES[id] ?: name, also = also)
+        if (digit != null) return PickerEntry(id, group, "$digit", "$digit",
+            also = listOf(action.name.lowercase(), "number $digit"), called = action.name)
+        val name = NAMES[id] ?: action.name
+        return PickerEntry(id, group, name, TILES[id] ?: name, also = ALSO[id].orEmpty())
     }
 
     /**

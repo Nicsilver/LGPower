@@ -38,10 +38,14 @@ class BoardSlotsTest {
         listOf("picture_mode:cinema", "brightness_down", "app:long", "keyboard", "screen_off", "sound_mode:music"),
         listOf(listOf("app:long", "sound_mode:sports", "subtitles", "digit_7")),
         mapOf("app:long" to "Amazon Prime Video", "picture_mode:cinema" to "Cinema"))
+    private val digits = ButtonLayout(
+        listOf(listOf("digit_1", "digit_2", "digit_3", "dash")),
+        listOf("digit_7", "mute", "digit_8", "back", "digit_3", "menu"),
+        listOf(listOf("digit_4", "digit_5", "digit_6", "digit_7", "digit_8", "digit_9")))
     private val emptied = ButtonLayout(listOf(listOf("power", "keyboard")), default.dial, listOf(emptyList()))
 
     private val layouts = mapOf("default" to default, "crowded" to crowded, "two rows" to twoRows,
-        "empty places" to emptyPlaces, "long names" to longNames, "emptied row" to emptied)
+        "empty places" to emptyPlaces, "long names" to longNames, "emptied row" to emptied, "digits" to digits)
 
     @Test fun slotsAreWhereTheRemotePutsItsButtons() {
         val failures = ArrayList<String>()

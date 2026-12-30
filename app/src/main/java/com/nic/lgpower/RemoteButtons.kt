@@ -370,7 +370,11 @@ class RemoteButtons(
         }
         val button = button(parent, action)
         VIEW_IDS[action.id]?.let { claim(button, it) }
-        val slot = filled(Slot(pos, key, cell(parent, button, action.label, size, params)), action, button, null)
+        val cell = cell(parent, button, action.label, size, params)
+        // The button says the number already
+        if (action.group == ActionGroup.NUMBERS)
+            cell.findViewById<View>(R.id.remote_label).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        val slot = filled(Slot(pos, key, cell), action, button, null)
         show(slot, action)
         slots += slot
     }

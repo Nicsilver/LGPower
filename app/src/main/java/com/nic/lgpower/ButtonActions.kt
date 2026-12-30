@@ -52,7 +52,10 @@ class RemoteAction(
     /** False for something this TV does not have; the button is drawn dimmed and says so. */
     val available: Boolean = true,
     val tap: RemoteActions.() -> Unit
-)
+) {
+    /** What a screen reader calls it where [description] is not used: a number by its digit. */
+    val spoken get() = if (group == ActionGroup.NUMBERS) description else name
+}
 
 /** What goes under [this] button, or nothing where the button already says it all. */
 fun RemoteAction.underName(): ButtonName? = if (label.isEmpty()) null else ButtonName(label, short)
@@ -108,7 +111,10 @@ object ButtonActions {
         key("subtitles", "Subtitles", ActionGroup.WATCH, ActionIcon.Image(R.drawable.ic_subtitles), "CC", short = "Subs")
     )
 
-    private val numbers = (0..9).map { key("digit_$it", "$it", ActionGroup.NUMBERS, ActionIcon.Word("$it"), "$it", label = "") } +
+    private val numbers = listOf("Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine")
+        .mapIndexed { i, word ->
+            key("digit_$i", word, ActionGroup.NUMBERS, ActionIcon.Word("$i"), "$i", description = "$i")
+        } +
         key("dash", "Dash", ActionGroup.NUMBERS, ActionIcon.Word("–"), "DASH")
 
     private val playback = listOf(

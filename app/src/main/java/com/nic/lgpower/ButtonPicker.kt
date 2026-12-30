@@ -384,7 +384,7 @@ class ButtonPicker(
                 message.show(null, "Removed", null)
             }
         }
-        message.show(disc(entry), "${entry.name} is on your remote", undo)
+        message.show(disc(entry), "${entry.called} is on your remote", undo)
     }
 
     /** The button that landed, small. */
