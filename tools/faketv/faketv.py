@@ -200,6 +200,27 @@ LAUNCH_POINTS_SRC = [
 ]
 
 
+# Names for --extra-apps: real webOS ids where the app colours them by brand, and icons in colours
+# that are hard to put white text on
+EXTRA_APPS = [
+    ("viaplay.tvapp", "Viaplay", "#E4173E"), ("com.skyshowtime.skyshowtime", "SkyShowtime", "#3D2A8F"),
+    ("com.mb.jellyfin", "Jellyfin", "#00A4DC"), ("crunchyroll.leanback.v4", "Crunchyroll", "#F47521"),
+    ("dk.tv2.play", "TV 2 Play", "#FFDD00"), ("drtv.webos", "DRTV", "#111111"), ("tv.rakuten", "Rakuten TV", "#BF0000"),
+    ("com.example.white", "Arte", "#F5F5F5"), ("com.example.yellow", "Pluto TV", "#FFF200"),
+    ("com.example.cyan", "Amazon Prime Video Kids", "#00E5FF"), ("com.example.lime", "Molotov", "#B6FF00"),
+]
+
+
+def add_extra_apps(count: int):
+    for i in range(count):
+        if i < len(EXTRA_APPS):
+            app_id, title, color = EXTRA_APPS[i]
+        else:
+            app_id, title = f"com.example.app{i}", f"Channel app {i}"
+            color = "#%02X%02X%02X" % ((i * 67) % 256, (i * 131) % 256, (i * 29) % 256)
+        LAUNCH_POINTS_SRC.append((app_id, title, f"extra{i}", title[:2].upper(), color))
+
+
 def icon_url(icon_file: str) -> str:
     return f"http://{CONFIG.host}:{CONFIG.icon_port}/icon/{icon_file}.png"
 
@@ -1429,6 +1450,7 @@ def main():
     parser.add_argument("--webos1", action="store_true",
                         help="behave like a 2014 set on webOS 1.4: the power state, screen off and on, picture and sound "
                              "settings and alerts answer 404, and turnOff leaves the sockets silent without saying so")
+    parser.add_argument("--extra-apps", type=int, default=0, metavar="N", help="report N more apps than the usual 12")
     parser.add_argument("--model", default="OLED65C4PUA", help="modelName in getSystemInfo, which picks the app's picture mode list")
     parser.add_argument("--os-release", default="9.2.2", help="deviceOSReleaseVersion in the hello reply (3.x for a 2016 set, 11.x for a 2026 one)")
     parser.add_argument("--picture-mode", default="expert1", help="picture mode the TV starts in")
@@ -1526,6 +1548,7 @@ def main():
     if args.wake_delays:
         WAKE_DELAYS.extend(float(x) for x in args.wake_delays.split(","))
     global LAUNCH_POINTS
+    add_extra_apps(args.extra_apps)
     LAUNCH_POINTS = build_launch_points()
 
     UDN = args.udn
