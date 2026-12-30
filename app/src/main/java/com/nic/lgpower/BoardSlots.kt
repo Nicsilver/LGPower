@@ -73,7 +73,9 @@ data class BoardSpec(
     val dialBottomGap: Int,
     val titleHeight: Int,
     val shortcutsHeight: Int,
-    val pillLabelHeight: Int
+    val pillLabelHeight: Int,
+    /** Room under the usual bottom padding, for the editor's warning about more rows. */
+    val extraBottom: Int = 0
 ) {
     fun px(dp: Float) = (dp * density + 0.5f).toInt()
 }
@@ -89,7 +91,9 @@ data class Spot(
     val cy: Float,
     val disc: Float,
     val name: NameText,
+    val nameLeft: Float,
     val nameTop: Float,
+    val nameWidth: Int,
     val nameHeight: Float
 )
 
@@ -117,6 +121,8 @@ class Board(
     val dialTop: Float,
     val dialBottom: Float,
     val contentHeight: Int,
+    /** Where the app shortcuts start; the editor moves them with the dial as rows come and go. */
+    val shortcutsTop: Float,
     /** Where the content's own bottom padding starts, which is where the editor's footer lies. */
     val footerTop: Float,
     /** Rows that had to give up their names to fit. */
@@ -127,7 +133,10 @@ class Board(
     fun row(zone: Zone, row: Int) = rows.firstOrNull { it.zone == zone && it.row == row }
 }
 
-private class Cell(val pos: ButtonPos, val width: Int, val button: Int, val name: NameText, val nameHeight: Int, val gapUnder: Int) {
+private class Cell(
+    val pos: ButtonPos, val width: Int, val button: Int, val name: NameText,
+    val nameWidth: Int, val nameHeight: Int, val gapUnder: Int
+) {
     val height get() = button + gapUnder + nameHeight
 }
 
@@ -145,15 +154,17 @@ fun slots(
     spec: BoardSpec,
     name: (String) -> ButtonName?,
     measure: NameMeasure,
-    moreRows: Boolean = false
+    moreRows: Boolean = false,
+    /** A row that keeps its height while empty: where the button in the air came from. */
+    holdRow: Pair<Zone, Int>? = null
 ): Board {
-    val named = build(layout, spec, name, measure, moreRows, emptySet())
+    val named = build(layout, spec, name, measure, moreRows, emptySet(), holdRow)
     // Names give way only where a second row does not fit otherwise, and the editor's empty rows do
     // not count: the remote it goes back to has none
     val tall = Zone.values().filter { it != Zone.DIAL && layout.rows(it).size > 1 }.toSet()
     if (tall.isEmpty()) return named
-    val real = if (moreRows) build(layout, spec, name, measure, false, emptySet()) else named
-    return if (real.contentHeight > spec.height) build(layout, spec, name, measure, moreRows, tall) else named
+    val real = if (moreRows) build(layout, spec, name, measure, false, emptySet(), holdRow) else named
+    return if (real.contentHeight > spec.height) build(layout, spec, name, measure, moreRows, tall, holdRow) else named
 }
 
 private fun build(
@@ -162,7 +173,8 @@ private fun build(
     name: (String) -> ButtonName?,
     measure: NameMeasure,
     moreRows: Boolean,
-    bare: Set<Zone>
+    bare: Set<Zone>,
+    holdRow: Pair<Zone, Int>?
 ): Board {
     val px = spec::px
     val marginDp = spec.marginDp
@@ -172,8 +184,9 @@ private fun build(
     fun lineHeight(text: String, sp: Float, width: Int) = measure.size(text.ifEmpty { " " }, sp, width).second
 
     fun cell(pos: ButtonPos, width: Int, button: Int, name: NameText, gap: Float, zone: Zone, wrap: Int = width): Cell {
-        if (zone in bare) return Cell(pos, width, button, NameText("", name.sp), 0, 0)
-        return Cell(pos, width, button, name, lineHeight(name.text, name.sp, wrap), px(gap))
+        if (zone in bare) return Cell(pos, width, button, NameText("", name.sp), 0, 0, 0)
+        val size = measure.size(name.text.ifEmpty { " " }, name.sp, wrap)
+        return Cell(pos, width, button, name, size.first, size.second, px(gap))
     }
 
     fun topLine(r: Int, ids: List<String>): Line {
@@ -262,12 +275,17 @@ private fun build(
     fun withExtra(lines: List<Line>, base: Float) =
         if (moreRows && lines.size == 1) lines + Line(emptyList(), 0, spec.margin, px(base), emptyRowHeight(base))
         else lines
-    val topShown = withExtra(top, TOP_BUTTON)
-    val bottomShown = withExtra(bottom, BOTTOM_BUTTON)
+    fun held(lines: List<Line>, zone: Zone, base: Float) = lines.mapIndexed { r, line ->
+        if (holdRow == zone to r && line.cells.isEmpty())
+            Line(line.cells, line.space, line.left, line.button, emptyRowHeight(base))
+        else line
+    }
+    val topShown = withExtra(held(top, Zone.TOP, TOP_BUTTON), TOP_BUTTON)
+    val bottomShown = withExtra(held(bottom, Zone.BOTTOM, BOTTOM_BUTTON), BOTTOM_BUTTON)
     fun heightOf(lines: List<Line>) = lines.sumOf { it.height } + px(ROW_GAP) * (lines.size - 1)
 
     val padTop = px(16f)
-    val padBottom = px(48f)
+    val padBottom = px(48f) + spec.extraBottom
     val fixed = padTop + spec.titleHeight + spec.shortcutsHeight + heightOf(topShown) + dialHeight +
         heightOf(bottomShown) + padBottom
     var spare = max(0, spec.height - fixed)
@@ -280,7 +298,8 @@ private fun build(
         val id = layout.at(cell.pos)
         spots += Spot(cell.pos, if (id == null) 0 else layout.keyAt(cell.pos)!!,
             left + (cell.width - cell.button) / 2 + cell.button / 2f, y + cell.button / 2f, cell.button.toFloat(),
-            cell.name, (y + cell.button + cell.gapUnder).toFloat(), cell.nameHeight.toFloat())
+            cell.name, (left + (cell.width - cell.nameWidth) / 2).toFloat(), (y + cell.button + cell.gapUnder).toFloat(),
+            cell.nameWidth, cell.nameHeight.toFloat())
     }
 
     fun rows(zone: Zone, lines: List<Line>, from: Int): Int {
@@ -324,5 +343,6 @@ private fun build(
     y = rows(Zone.BOTTOM, bottomShown, y)
 
     return Board(spots, rows, ringLeft + ringWidth / 2f, ringY + spec.dpad / 2f, dialTop.toFloat(),
-        (dialTop + dialHeight).toFloat(), fixed + spacers.sum(), y.toFloat(), bare)
+        (dialTop + dialHeight).toFloat(), fixed + spacers.sum(),
+        (padTop + spec.titleHeight + spacers[0]).toFloat(), y.toFloat(), bare)
 }

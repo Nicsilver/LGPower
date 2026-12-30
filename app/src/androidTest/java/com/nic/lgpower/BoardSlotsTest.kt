@@ -125,7 +125,9 @@ class BoardSlotsTest {
             near("$what size", button.width.toFloat(), spot.disc)
             val label = slot.cell.findViewById<TextView>(R.id.remote_label)
             if (label.visibility == View.VISIBLE) {
+                near("$what name left", place(label).first.toFloat(), spot.nameLeft)
                 near("$what name top", place(label).second.toFloat(), spot.nameTop)
+                near("$what name width", label.width.toFloat(), spot.nameWidth.toFloat())
                 near("$what name height", label.height.toFloat(), spot.nameHeight)
                 if (spot.name.text != label.text.toString()) failures += "$where: $what name '${label.text}', slots '${spot.name.text}'"
                 if (label.layout.getEllipsisCount(0) > 0) failures += "$where: $what name '${label.text}' is cut off"

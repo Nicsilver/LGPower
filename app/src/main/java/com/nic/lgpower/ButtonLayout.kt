@@ -98,12 +98,14 @@ data class ButtonLayout(
      * Takes the button at [from] to [to]. In a row the others make room and [to] is where it ends
      * up. A dial place and a full row cannot make room, so the button there changes places with it.
      */
-    fun move(from: ButtonPos, to: ButtonPos): Moved {
+    fun move(from: ButtonPos, to: ButtonPos, keepRows: Boolean = false): Moved {
         val stay = Moved(this, from)
         if (at(from) == null) return stay
         val cell = cells(from.zone)[from.row][from.index]
 
-        fun gone() = if (from.zone == Zone.DIAL) set(from, EMPTY) else delete(from).dropIfEmpty(from.zone, from.row)
+        // While a button is in the air its row stays, empty or not, so nothing closes up under the finger
+        fun ButtonLayout.tidied() = if (keepRows || from.zone == Zone.DIAL) this else dropIfEmpty(from.zone, from.row)
+        fun gone() = if (from.zone == Zone.DIAL) set(from, EMPTY) else delete(from).tidied()
         fun traded(with: ButtonPos) = swap(from, with).let { if (it === this) stay else Moved(it, with) }
         fun landed(layout: ButtonLayout) =
             layout.unlessSame(this).let { if (it === this) stay else Moved(it, it.posOf(cell.key)!!) }
@@ -120,7 +122,7 @@ data class ButtonLayout(
         // The source row is dropped only afterwards, or [to] would point somewhere else
         val without = if (from.zone == Zone.DIAL) set(from, EMPTY) else delete(from)
         val moved = without.insert(to.zone, to.row, to.index, cell) ?: return stay
-        return landed(if (from.zone == Zone.DIAL) moved else moved.dropIfEmpty(from.zone, from.row))
+        return landed(moved.tidied())
     }
 
     fun swap(a: ButtonPos, b: ButtonPos): ButtonLayout {
