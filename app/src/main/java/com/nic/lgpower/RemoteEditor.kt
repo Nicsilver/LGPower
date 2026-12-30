@@ -174,6 +174,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         cover {
             mode = Mode.EDITING
             back.isEnabled = true
+            runFast(true)
             val view = board!!
             addHeader()
             addFooter()
@@ -244,6 +245,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         val view = board ?: return
         cancelDrag()
         board = null
+        if (mode != Mode.CHANGING) runFast(false)
         mode = Mode.CLOSED
         back.remove()
         header?.let { root.removeView(it) }
@@ -277,6 +279,26 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
             }
         })
         screen.editorClosed()
+    }
+
+    private var usualMode: Int? = null
+
+    // Up to Android 15 a phone may keep an app it does not know at 60 frames a second, and only a
+    // whole window can ask for more. From 16 the board asks for it by itself while something moves
+    private fun runFast(on: Boolean) {
+        if (Build.VERSION.SDK_INT > 35) return
+        val window = activity.window
+        fun ask(id: Int) { window.attributes = window.attributes.also { it.preferredDisplayModeId = id } }
+        if (!on) {
+            usualMode?.let(::ask)
+            usualMode = null
+            return
+        }
+        fun android.view.Display.Mode.plain() = BoardMotion.ScreenMode(modeId, physicalWidth, physicalHeight, refreshRate)
+        val display = root.display ?: return
+        val fast = BoardMotion.faster(display.supportedModes.map { it.plain() }, display.mode.plain()) ?: return
+        usualMode = window.attributes.preferredDisplayModeId
+        ask(fast.id)
     }
 
     /** Another TV has been picked; what was said about the last one goes too. */
@@ -1148,8 +1170,13 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         if (animate && BoardMotion.moves()) {
             val spring = if (hypot(x - cell.translationX, y - cell.translationY) > dp(250f)) BoardMotion.PAGE else BoardMotion.LAND
             val cap = dp(FLING_CAP_DP)
-            cell.x.to(x, spring, vx.coerceIn(-cap, cap))
-            cell.y.to(y, spring, vy.coerceIn(-cap, cap))
+            val fast = floatArrayOf(vx.coerceIn(-cap, cap), vy.coerceIn(-cap, cap))
+            // A spring spends its first frame standing still, which would show as a hitch
+            val frame = 1f / (view.display?.refreshRate ?: 60f)
+            cell.x.set(cell.translationX + fast[0] * frame)
+            cell.y.set(cell.translationY + fast[1] * frame)
+            cell.x.to(x, spring, fast[0])
+            cell.y.to(y, spring, fast[1])
         } else {
             cell.x.set(x)
             cell.y.set(y)

@@ -674,7 +674,7 @@ class MainActivity : AppCompatActivity(), EditorScreen {
         refreshShortcuts()
         editor?.resume()
         // In case no transition was run to say when it ended
-        if (RemoteEditor.requested) window.decorView.postDelayed(openRequested, 700)
+        if (RemoteEditor.requested) window.decorView.postScaled(700, openRequested)
         // Restore cached values immediately so bars aren't empty while network fetches
         val cachedVolume = appPrefs.getInt("last_volume", -1)
         val cachedMuted  = appPrefs.getBoolean("last_muted", false)

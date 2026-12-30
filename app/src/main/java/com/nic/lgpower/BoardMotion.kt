@@ -34,6 +34,14 @@ object BoardMotion {
 
     const val SCALE_STEP = 0.002f
 
+    /** A way the screen can run: its id, size in px and frames a second. */
+    data class ScreenMode(val id: Int, val width: Int, val height: Int, val rate: Float)
+
+    /** The fastest of [modes] that keeps the resolution of [now], or null where that is no faster. */
+    fun faster(modes: List<ScreenMode>, now: ScreenMode): ScreenMode? =
+        modes.filter { it.width == now.width && it.height == now.height }.maxByOrNull { it.rate }
+            ?.takeIf { it.rate > now.rate + 1f }
+
     /**
      * How long after the list page starts to leave its top edge is about to pass [share] of the
      * screen's height, so that a change low on the remote is not played while still covered.

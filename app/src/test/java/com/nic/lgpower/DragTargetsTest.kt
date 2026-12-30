@@ -49,6 +49,18 @@ class DragTargetsTest {
         assertEquals(Hover.Home, targets.at(first.cx + pitch * 0.3f, first.cy))
     }
 
+    @Test fun aButtonOnItsWayPastDoesNotLightUpToTrade() {
+        val targets = drag(default, top(1))
+        val home = spot(default, place(1))
+        repeat(20) { targets.update(home.cx, home.cy, 400f, now); now += 16 }
+        assertEquals(Hover.Home, targets.hover)
+        // Slower it does, faster again it stops, and letting go counts at any speed
+        assertEquals(Hover.Trade(place(1)), targets.at(home.cx, home.cy))
+        repeat(20) { targets.update(home.cx, home.cy, 400f, now); now += 16 }
+        assertEquals(Hover.Home, targets.hover)
+        assertEquals(Hover.Trade(place(1)), targets.release(home.cx, home.cy))
+    }
+
     @Test fun aFingerShakingOnABorderChangesTheTargetOnce() {
         val targets = drag(default, bottom(0))
         val first = spot(default, bottom(0))

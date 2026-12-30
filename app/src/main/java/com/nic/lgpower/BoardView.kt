@@ -458,7 +458,7 @@ class BoardView(context: Context, val theme: ThemeConfig, private val host: Boar
             val scale = animScale(context).takeIf { it > 0f } ?: 1f
             val passed = if (lastFrame == 0L) 0f else (now - lastFrame) / 1_000_000f / scale
             lastFrame = now
-            val on = wanted && SystemClock.uptimeMillis() - touched < WIGGLE_IDLE_MS
+            val on = wanted && BoardMotion.moves() && SystemClock.uptimeMillis() - touched < WIGGLE_IDLE_MS
             val target = if (on) 1f - previewing else 0f
             val settled = amplitude == target
             // The wiggle alone needs no more than 60 a second
