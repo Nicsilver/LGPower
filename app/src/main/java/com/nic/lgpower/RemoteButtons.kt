@@ -73,7 +73,9 @@ class RemoteButtons(
     private val margin = context.resources.getDimension(R.dimen.main_pad_h) / density
     private val claimed = HashSet<Int>()
 
-    private class Size(val button: Float, val labelGap: Float, val oneLine: Boolean = false)
+    private class Name(val cell: View, val full: String, val short: String)
+
+    private class Size(val button: Float, val labelGap: Float, val oneLine: Boolean = false, val maxName: Float? = null)
 
     init {
         fillTop()
@@ -114,17 +116,20 @@ class RemoteButtons(
             val fit = rowFit(ids.size, ButtonLayout.DEFAULT.top[0].size, screenDp, margin, 68f)
             // Top aligned: a label that wraps at a large font size must not lift its button
             val row = row().apply { isBaselineAligned = false; gravity = Gravity.TOP }
+            val named = ArrayList<Name>()
             ids.forEachIndexed { i, id ->
                 if (fit == null) {
                     if (i > 0) row.addView(Space(context), LinearLayout.LayoutParams(gap, px(1f)))
-                    add(row, id, Size(68f, 5f)) { wrapped() }
+                    // A mode's two words wrap under the button rather than pushing its neighbours apart
+                    add(row, id, Size(68f, 5f, maxName = 68f + 16f)) { wrapped() }
                 } else {
                     // The gap is part of the cell, which gives the name under the button that much more room
-                    add(row, id, Size(fit.button, 5f, oneLine = true)) {
+                    add(row, id, Size(fit.button, 5f, oneLine = true), named) {
                         LinearLayout.LayoutParams(px(fit.button + fit.gap), ViewGroup.LayoutParams.WRAP_CONTENT)
                     }
                 }
             }
+            fit?.let { fitNames(named, it.button + it.gap) }
             rows.addView(row, rowParams(ViewGroup.LayoutParams.WRAP_CONTENT, index, fit?.let { margin - it.side + it.gap / 2 }))
         }
     }
@@ -147,12 +152,29 @@ class RemoteButtons(
             val fit = rowFit(ids.size, usual, screenDp, margin, 56f)
             // A row with fewer keeps the usual spacing and stays together in the middle
             val row = row().apply { weightSum = max(ids.size, usual).toFloat(); gravity = Gravity.CENTER_HORIZONTAL }
+            val named = ArrayList<Name>()
             ids.forEach { id ->
-                add(row, id, Size(fit?.button ?: 56f, 5f)) {
+                add(row, id, Size(fit?.button ?: 56f, 5f, oneLine = fit != null), named) {
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 }
             }
+            fit?.let { fitNames(named, (screenDp - 2 * it.side) / ids.size) }
             rows.addView(row, rowParams(ViewGroup.LayoutParams.MATCH_PARENT, index, fit?.let { margin - it.side }))
+        }
+    }
+
+    /** A crowded row's names, fitted to the [cell] each has. */
+    private fun fitNames(named: List<Name>, cell: Float) {
+        val paint = android.graphics.Paint()
+        val fitted = crowdedNames(named.map { it.full to it.short }, px(cell).toFloat()) { text, sp ->
+            paint.textSize = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, sp,
+                context.resources.displayMetrics)
+            paint.measureText(text)
+        }
+        named.forEachIndexed { i, name ->
+            val view = name.cell.findViewById<TextView>(R.id.remote_label)
+            view.text = fitted?.names?.get(i)?.ifEmpty { " " } ?: " "
+            fitted?.let { view.textSize = it.sp }
         }
     }
 
@@ -183,7 +205,8 @@ class RemoteButtons(
         }
     }
 
-    private fun add(parent: ViewGroup, id: String, size: Size, params: () -> ViewGroup.LayoutParams) {
+    private fun add(parent: ViewGroup, id: String, size: Size,
+                    named: MutableList<Name>? = null, params: () -> ViewGroup.LayoutParams) {
         val action = if (id.isEmpty()) null else find(id)
         if (action == null) {
             // An empty slot holds its place
@@ -195,7 +218,10 @@ class RemoteButtons(
             claim(pad, VIEW_IDS.getValue(action.id))
             claim(padIcon, R.id.iv_touchpad_icon)
             slots += Slot(action, pad, padIcon)
-            touchpadCells += cell(parent, pad, action.label, size, params).also { claim(it, R.id.touchpad_col) }
+            touchpadCells += cell(parent, pad, action.label, size, params).also {
+                claim(it, R.id.touchpad_col)
+                named?.add(Name(it, action.label, action.short))
+            }
             val (dpad, dpadIcon) = surface(parent, R.drawable.ic_dpad, "D-pad")
             claim(dpad, R.id.btn_dpad)
             claim(dpadIcon, R.id.iv_dpad_icon)
@@ -203,13 +229,17 @@ class RemoteButtons(
             dpadCells += cell(parent, dpad, "D-pad", size, params).also {
                 claim(it, R.id.dpad_btn_col)
                 it.visibility = View.GONE
+                named?.add(Name(it, "D-pad", "D-pad"))
             }
             return
         }
-        val button = button(parent, action)
+        val button = button(parent, action, size.button)
         VIEW_IDS[action.id]?.let { claim(button, it) }
         slots += Slot(action, button)
-        cell(parent, button, action.label, size, params)
+        val cell = cell(parent, button, action.label.ifEmpty { " " }, size, params)
+        // Only mode names are long enough to need it
+        if (':' in action.label) size.maxName?.let { cell.findViewById<TextView>(R.id.remote_label).maxWidth = px(it) }
+        named?.add(Name(cell, action.label, action.short))
     }
 
     private fun claim(view: View, id: Int) {
@@ -241,12 +271,13 @@ class RemoteButtons(
         return surface to icon
     }
 
-    private fun button(parent: ViewGroup, action: RemoteAction): View {
+    private fun button(parent: ViewGroup, action: RemoteAction, side: Float): View {
         fun image() = inflater.inflate(R.layout.remote_btn_icon, parent, false) as ImageButton
         fun word(text: String) = (inflater.inflate(R.layout.remote_btn_word, parent, false) as Button).also {
             it.text = text
-            // Longer words would not fit inside the circle at the size "123" has
-            if (text.length > 3) it.textSize = 11f
+            // A digit is the whole button's name, so it fills the disc; sized in dp to stay inside it
+            if (action.group == ActionGroup.NUMBERS)
+                it.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, side * 0.44f)
         }
         val button: View = when (val icon = action.icon) {
             is ActionIcon.Image -> image().apply { setImageResource(icon.res) }
