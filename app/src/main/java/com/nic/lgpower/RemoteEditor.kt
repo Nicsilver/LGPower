@@ -138,7 +138,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         ready()
     }
 
-    /** Works out ahead of time what opening would have to wait for: how big the names are. */
+    /** Gets ready while the hold menu stands what its rows would have to wait for. */
     fun warm() {
         if (mode != Mode.CLOSED || content.height == 0) return
         val now = screen.buttons.layout
@@ -148,6 +148,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         spec = boardSpec(root)
         finder = null
         slotsFor(now)
+        if (!picker.isBuilt) picker.prewarm()
     }
 
     // The very TextView the remote writes its names with
@@ -198,6 +199,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
     /** [keep] false goes back to how the remote was when the editor opened. */
     private fun done(keep: Boolean) {
         if (mode != Mode.EDITING || drag != null) return
+        showWaiting()
         if (!keep && (layout != original)) {
             commit(original, BoardChange(moveSpring = BoardMotion.PAGE))
         }
@@ -246,6 +248,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         val view = board ?: return
         cancelDrag()
         board = null
+        waiting = null
         if (mode != Mode.CHANGING) runFast(false)
         mode = Mode.CLOSED
         back.remove()
@@ -349,8 +352,18 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
     override fun face(cell: BoardCell, action: RemoteAction) =
         screen.buttons.face(action, theme, screen.padMode, page, cell.key)
 
+    /** What was picked on the list page, waiting for the page to uncover it. */
+    private var waiting: Runnable? = null
+
+    private fun showWaiting() {
+        val now = waiting ?: return
+        waiting = null
+        if (mode == Mode.EDITING) now.run()
+    }
+
     /** The one way the arrangement changes: stored first, then shown. */
     private fun commit(next: ButtonLayout, how: BoardChange = BoardChange()) {
+        showWaiting()
         layout = next
         tvId?.let { ButtonStore.save(screen.prefs, it, next) }
         show(slotsFor(next), next, how)
@@ -496,6 +509,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         onPick: (id: String, name: String?) -> ButtonLayout
     ) {
         val view = board ?: return
+        showWaiting()
         message?.dismiss()
         view.wiggle(false)
         view.dim(true)
@@ -525,10 +539,11 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
                 bringIntoView(places, changed)
                 val y = changed.firstOrNull()?.let { places.spot(it)?.cy?.toInt() } ?: 0
                 val at = IntArray(2).also { scroll.getLocationInWindow(it) }[1]
-                view.postScaled(uncovered(at + y - scroll.scrollY)) {
-                    if (board !== view || mode != Mode.EDITING) return@postScaled
+                val play = Runnable {
                     show(places, layout, BoardChange(popFrom = 0.4f, popDelay = { 110L + 60L * min(born.indexOf(it).coerceAtLeast(0), 2) }))
                 }
+                waiting = play
+                view.postScaled(uncovered(at + y - scroll.scrollY)) { if (waiting === play) showWaiting() }
             },
             onClosed = { view.postScaled(300) { if (mode == Mode.EDITING && !picker.isOpen) view.wiggle(true) } },
             onUndo = {
@@ -741,7 +756,8 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
     }
 
     private fun placePanel(panel: View, places: Board, animate: Boolean) {
-        val y = places.shortcutsTop + (shortcuts().height - panel.height) / 2f
+        // Asked of its parameters, as it is placed before it has been laid out
+        val y = places.shortcutsTop + (shortcuts().height - panel.layoutParams.height) / 2f
         if (animate && BoardMotion.moves()) shifted(panel).to(y, BoardMotion.SETTLE) else shifted(panel).set(y)
     }
 
@@ -814,6 +830,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 view.stirred()
+                showWaiting()
                 glide.stop()
                 release()
                 pointer = event.getPointerId(0)

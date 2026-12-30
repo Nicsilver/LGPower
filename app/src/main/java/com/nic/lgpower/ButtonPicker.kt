@@ -84,6 +84,7 @@ class ButtonPicker(
     private var waitingData = false
 
     val isOpen: Boolean get() = request != null && !closing
+    val isBuilt: Boolean get() = overlay != null
 
     private val content get() = activity.findViewById<ViewGroup>(android.R.id.content)
     private val tv get() = TvStore.activeId(prefs)
@@ -135,12 +136,12 @@ class ButtonPicker(
         backCallback.remove()
         activity.onBackPressedDispatcher.addCallback(activity, backCallback)
         backCallback.isEnabled = true
+        page.isClickable = true
 
         if (leaving == null) {
             softInput = activity.window.attributes.softInputMode
             hideBehind(page)
             page.visibility = View.VISIBLE
-            page.isClickable = true
             ViewCompat.requestApplyInsets(page)
         }
         val start = start@{
@@ -168,6 +169,8 @@ class ButtonPicker(
         val current = request ?: return
         if (closing) return
         closing = true
+        // What the page has uncovered can be used at once
+        overlay!!.isClickable = false
         sheet.hideKeyboard()
         current.onClosing()
         message.dismiss()
