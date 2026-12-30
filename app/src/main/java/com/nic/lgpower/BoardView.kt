@@ -130,6 +130,7 @@ class BoardView(context: Context, val theme: ThemeConfig, private val host: Boar
             if (cell == null) {
                 cell = BoardCell(context, key, sizes, theme, label)
                 cell.number = ++numbers
+                cell.id = View.generateViewId()
                 cells[key] = cell
                 put(cell, sizes.width, sizes.height)
                 cell.accessibilityDelegate = reader(key)
@@ -164,6 +165,12 @@ class BoardView(context: Context, val theme: ThemeConfig, private val host: Boar
             }
         }
         if (before != null && !animate) moved.clear()
+        // A screen reader goes by the order views were added in; this is the order they are read in
+        var previous: BoardCell? = null
+        board.spots.mapNotNull { cells[it.key] }.forEach { cell ->
+            previous?.let { cell.accessibilityTraversalAfter = it.id }
+            previous = cell
+        }
         showPluses(animate)
         showHoles(animate)
     }

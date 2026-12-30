@@ -163,7 +163,8 @@ fun slots(
     // not count: the remote it goes back to has none
     val tall = Zone.values().filter { it != Zone.DIAL && layout.rows(it).size > 1 }.toSet()
     if (tall.isEmpty()) return named
-    val real = if (moreRows) build(layout, spec, name, measure, false, emptySet(), holdRow) else named
+    val real = if (moreRows || spec.extraBottom > 0)
+        build(layout, spec.copy(extraBottom = 0), name, measure, false, emptySet(), holdRow) else named
     return if (real.contentHeight > spec.height) build(layout, spec, name, measure, moreRows, tall, holdRow) else named
 }
 

@@ -42,7 +42,6 @@ interface EditorScreen {
     fun editorClosed()
 }
 
-private const val PREF_MORE_ROWS = "more_rows"
 private const val EDGE_DP = 72f
 private const val EDGE_WAIT_MS = 200L
 private const val EDGE_DP_PER_S = 480f
@@ -116,7 +115,8 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         original = layout
         finder = null
         measure = TextNameMeasure(activity)
-        moreRows = screen.prefs.getBoolean(PREF_MORE_ROWS, false) || layout.top.size > 1 || layout.bottom.size > 1
+        // Empty second rows are only offered on request, or nothing could open without moving
+        moreRows = layout.top.size > 1 && layout.bottom.size > 1
         spec = boardSpec(root)
 
         // Held at its own size, so empty rows on the board do not stretch the remote under it
@@ -587,9 +587,14 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
 
     private fun setMoreRows(on: Boolean) {
         moreRows = on
-        screen.prefs.edit().putBoolean(PREF_MORE_ROWS, on).apply()
         warning?.fadeTo(if (on) 1f else 0f)
-        show(slotsFor(layout), layout, BoardChange(popDelay = { 80 }))
+        val places = slotsFor(layout)
+        show(places, layout, BoardChange(popDelay = { 80 }))
+        // The switch stays under the finger: the page goes with its end as that moves down
+        if (on && places.contentHeight > scroll.height) scroll.post {
+            if (BoardMotion.moves()) scroll.smoothScrollTo(0, places.contentHeight - scroll.height)
+            else scroll.scrollTo(0, places.contentHeight - scroll.height)
+        }
     }
 
     private fun addPill() {
@@ -776,6 +781,8 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         private var samples = 0
         private var ticked = 0L
         private var edgeSince = 0L
+        private var startY = 0f
+        private var clear = false
         private var edgeLeft = 0f
         private var lastFrame = 0L
         var done = false
@@ -788,6 +795,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
             val grabY = centreY - downY
             offsetX = centreX - fingerX
             offsetY = centreY - fingerY
+            startY = centreY
             (cell.parent as FreeLayer).take(cell)
             layer.getLocationOnScreen(base)
             layer.put(cell, cell.measuredWidth.takeIf { it > 0 } ?: layer.width, cell.measuredHeight)
@@ -886,6 +894,9 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
                 y > bottom - reach -> ((y - (bottom - reach)) / reach).coerceAtMost(1f)
                 else -> 0f
             }
+            // A button picked up already beside an edge does not set the page off by itself
+            if (depth == 0f || (y - startY) * depth < 0f) clear = true
+            if (!clear && (y - startY) * depth < dp(24f)) return
             if (depth == 0f) {
                 edgeSince = 0L
                 edgeLeft = 0f

@@ -186,10 +186,14 @@ class NameView(context: Context, like: TextView, color: Int) : View(context) {
 class CellSizes(view: View) {
     /** The disc is drawn this big and scaled down to the row's size. */
     val base = view.dpPx(TOP_BUTTON)
-    val width = view.dpPx(128f)
+    /**
+     * The cell is no bigger than a button and its gap, so that a screen reader's finger lands on the
+     * button under it; names and a lifted button reach outside it.
+     */
+    val width = view.dpPx(72f)
     /** Where the middle of the disc is, down from the top of the cell. */
-    val anchor = view.dpPx(48f)
-    val height = view.dpPx(160f)
+    val anchor = view.dpPx(36f)
+    val height = view.dpPx(84f)
     val badge = view.dpPx(22f)
     val icon = view.dpPx(24f)
     val name = view.dpPx(96f)
@@ -278,7 +282,7 @@ class BoardCell(
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         spin.layout(0, 0, sizes.width, sizes.anchor * 2)
-        name.layout(0, 0, sizes.name, sizes.height - sizes.anchor)
+        name.layout(0, 0, sizes.name, sizes.name)
     }
 
     /** Puts [face] on the disc, under the badge. */
