@@ -58,9 +58,9 @@ object Tour {
         Step(R.id.volume_pill, "Volume",
             "Tap the ends to step, or drag anywhere on the pill to slide. The phone's volume keys work here too."),
         Step(R.id.btn_media, "Media keys",
-            "Rewind, play, pause and forward slide in at the bottom. Colors next to the numpad does the same for the colour keys."),
+            "Rewind, play, pause and forward slide in at the bottom. Colors does the same for the colour keys."),
         Step(R.id.btn_numpad, "Numpad and more keys",
-            "Channel numbers, Guide, Info, subtitles and an OK key. Next opens Settings."),
+            "Channel numbers, Guide, Info, subtitles and an OK key."),
     )
 
     val settingsSteps = listOf(
@@ -76,12 +76,17 @@ object Tour {
 fun Activity.showSpotlightTour(
     steps: List<Tour.Step>,
     lastLabel: String = "Done",
+    /** Added to whichever step ends up last: what comes after the tour. */
+    closingNote: String? = null,
     onSkip: (() -> Unit)? = null,
     onDone: (() -> Unit)? = null
 ) {
     val decor = window.decorView as ViewGroup
+    val shown = onScreen(steps).toMutableList()
+    if (shown.isEmpty()) { onDone?.invoke(); return }
+    if (closingNote != null) shown[shown.lastIndex] = shown.last().let { it.copy(body = "${it.body} $closingNote") }
     var back: OnBackPressedCallback? = null
-    val view = SpotlightView(this, steps, lastLabel) { v, completed ->
+    val view = SpotlightView(this, shown, lastLabel) { v, completed ->
         back?.remove()
         decor.removeView(v)
         if (completed) onDone?.invoke() else onSkip?.invoke()
@@ -92,6 +97,24 @@ fun Activity.showSpotlightTour(
     back = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() = view.skip()
     }.also { (this as ComponentActivity).onBackPressedDispatcher.addCallback(it) }
+}
+
+// A remote somebody has edited may lack a button the tour points at, or have it elsewhere. The steps
+// are left in reading order, so the ring only ever travels one way
+private fun Activity.onScreen(steps: List<Tour.Step>): List<Tour.Step> {
+    val sameRow = 24 * resources.displayMetrics.density
+    val places = steps.mapNotNull { step ->
+        val view = step.targetIds.firstNotNullOfOrNull { id -> findViewById<View>(id)?.takeIf { it.isShown && it.width > 0 } }
+            ?: return@mapNotNull null
+        val at = IntArray(2).also { view.getLocationInWindow(it) }
+        Triple(step, at[0] + view.width / 2f, at[1] + view.height / 2f)
+    }.sortedBy { it.third }
+    val rows = ArrayList<ArrayList<Triple<Tour.Step, Float, Float>>>()
+    places.forEach { place ->
+        if (rows.isEmpty() || place.third - rows.last().first().third > sameRow) rows.add(ArrayList())
+        rows.last().add(place)
+    }
+    return rows.flatMap { row -> row.sortedBy { it.second }.map { it.first } }
 }
 
 private class SpotlightView(

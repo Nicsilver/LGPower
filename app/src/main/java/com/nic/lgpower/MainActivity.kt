@@ -489,7 +489,8 @@ class MainActivity : AppCompatActivity() {
                     tourShowsFullRemote = false
                     applyRemoteLayout()
                 }
-                showSpotlightTour(Tour.mainSteps(appPrefs.getBoolean(PREF_PAD_INSTEAD_OF_DPAD, false)), lastLabel = "Open Settings", onSkip = restoreLayout) {
+                showSpotlightTour(Tour.mainSteps(appPrefs.getBoolean(PREF_PAD_INSTEAD_OF_DPAD, false)), lastLabel = "Open Settings",
+                    closingNote = "Next opens Settings.", onSkip = restoreLayout) {
                     // Settings covers this screen, so the layout comes back in onResume
                     tourShowsFullRemote = false
                     appPrefs.edit().putBoolean(Tour.PREF_SETTINGS, true).apply()
