@@ -13,7 +13,7 @@ object ReleaseNotes {
     fun since(lastSeenCode: Int) = all.filter { it.code > lastSeenCode }
 
     val all = listOf(
-        Release(59, "1.45.0", "2026-12-30", listOf(
+        Release(60, "1.45.0", "2026-12-30", listOf(
             "New: make the remote your own. Swap, add, remove and drag buttons, also numbers and TV apps, and every TV can have its own. Turn on Edit buttons under Settings > Advanced > Experimental features, then hold a button to start",
             "Lock buttons in Settings keeps your buttons as you set them",
             "Remote layouts are now for everyone, under Settings > Appearance",
