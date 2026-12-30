@@ -229,7 +229,8 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
 
     // The real remote takes over when everything has come to rest, or after [most] at the latest
     private fun swapWhenStill(view: BoardView, since: Long, least: Long, most: Long) {
-        val scale = max(animScale(activity), 0.01f)
+        // Without animations the fades still take their time
+        val scale = if (BoardMotion.moves()) max(animScale(activity), 0.01f) else 1f
         view.postOnAnimation(object : Runnable {
             override fun run() {
                 if (board !== view) return
