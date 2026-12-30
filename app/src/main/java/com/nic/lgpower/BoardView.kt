@@ -20,7 +20,7 @@ import kotlin.math.sin
 private const val VEIL = 0.58f
 private const val WIGGLE_DEGREES = 2.0f
 private const val WIGGLE_IDLE_MS = 30_000L
-private const val MINUS_STILL_MS = 250L
+private const val SLID_STILL_MS = 250L
 private const val FAR_DP = 250f
 
 /** What a screen reader can do with a button on the board. */
@@ -477,7 +477,7 @@ class BoardView(context: Context, val theme: ThemeConfig, private val host: Boar
 
     // ── What is under the finger ───────────────────────────────────────────────
 
-    /** The button whose minus is at ([x], [y]), unless it has just slid there. */
+    /** The button whose minus is at ([x], [y]). */
     fun badgeAt(x: Float, y: Float): Int? {
         if (!editing) return null
         val half = dpPx(17f)
@@ -485,8 +485,11 @@ class BoardView(context: Context, val theme: ThemeConfig, private val host: Boar
             if (cell.badge.visibility != VISIBLE) return@firstOrNull false
             val corner = cell.discWidth / 2 * 0.72f
             abs(x - (cell.centreX - corner)) <= half && abs(y - (cell.centreY - corner)) <= half
-        }?.key?.takeIf { SystemClock.uptimeMillis() - (moved[it] ?: 0L) > MINUS_STILL_MS * animScale(context) }
+        }?.key
     }
+
+    /** False just after a button has slid: a finger aimed at what was there before must not hit it. */
+    fun settledUnder(key: Int) = SystemClock.uptimeMillis() - (moved[key] ?: 0L) > SLID_STILL_MS * max(animScale(context), 1f)
 
     /** The button at ([x], [y]): its disc and name, and half the gap round them. */
     fun cellAt(x: Float, y: Float): BoardCell? {

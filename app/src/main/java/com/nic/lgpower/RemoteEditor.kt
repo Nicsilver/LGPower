@@ -775,6 +775,8 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         val view = board ?: return
         val pressed = press
         release()
+        if (pressed is Press.Button && !view.settledUnder(pressed.key)) return
+        if (pressed is Press.Minus && !view.settledUnder(pressed.key)) return
         when (pressed) {
             is Press.Button -> {
                 view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -981,6 +983,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         val targets = DragTargets(layout, from, density) { slotsFor(it, held) }
         val next = Drag(cell, from, targets)
         drag = next
+        if (Build.VERSION.SDK_INT >= 35) view.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
         view.held = key
         view.wiggle(false)
         next.start()
@@ -1034,6 +1037,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         val (vx, vy) = now.finish()
         drag = null
         view.held = 0
+        if (Build.VERSION.SDK_INT >= 35) view.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE
 
         val before = layout
         val next = when (hover) {
