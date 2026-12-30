@@ -75,6 +75,8 @@ object TestLog {
         emit("life", arrayOf("st", "pause"))
     }
 
+    fun screen(): Activity? = activity?.get()
+
     fun mark(id: String) = emit("mark", arrayOf("id", id, "wall", System.currentTimeMillis()))
 
     /** Runs on the main thread (the receiver's), where the view tree may be read. */

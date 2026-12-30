@@ -12,7 +12,7 @@ object ButtonStore {
     private const val EDITING = "edit_buttons"
 
     /** Saved as `<key>_<tv id>`, the way shortcuts are; [TvStore.remove] drops them with the TV. */
-    val PER_TV_KEYS = listOf(LAYOUT)
+    val PER_TV_KEYS = listOf(LAYOUT, ButtonPicker.APPS_KEY)
 
     fun editingOn(prefs: SharedPreferences) = prefs.getBoolean(EDITING, false)
 
