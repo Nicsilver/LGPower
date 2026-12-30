@@ -7,7 +7,7 @@
 
 **LG Power** turns your Android phone into a remote for LG webOS TVs and, in this fork, a native screen-casting app. It controls your TV over your local network, wakes it with Wake-on-LAN (IR blaster as fallback), and can mirror your phone's screen and app audio to the TV with AirPlay, LG Cast or Chromecast.
 
-This is the public fork **[tirth0jain/LGPower](https://github.com/tirth0jain/LGPower)** of **[Nicsilver/LGPower](https://github.com/Nicsilver/LGPower)**. The current release is **1.45.1**, based on upstream **1.45.0**, and adds the fork's native screen casting and diagnostics while keeping the upstream package ID `com.nic.lgpower`. No ads, no accounts, no analytics, no tips, no servers. It is **not** the Google Play app; see [Install](#install).
+This is the public fork **[tirth0jain/LGPower](https://github.com/tirth0jain/LGPower)** of **[Nicsilver/LGPower](https://github.com/Nicsilver/LGPower)**. The current release is **1.45.1**, based on upstream **1.45.0**, and adds the fork's native screen casting and diagnostics while keeping the upstream package ID `com.nic.lgpower`. No ads, no accounts, no analytics, no servers. It is **not** the Google Play app; see [Install](#install).
 
 <p align="center">
   <img src="screenshots/v6/01_main_dark.png" width="24%" alt="The whole remote. One screen.">
@@ -69,14 +69,16 @@ Tap the cast icon at the top right. The **Connection** sheet lists the three mod
 
 ## Install
 
-Download the APK from the [Releases](https://github.com/tirth0jain/LGPower/releases) page and allow installing from unknown sources when prompted. Release artifacts are attached by the tag workflow below; this fork has no Google Play listing.
+Download the APK from the [Releases](https://github.com/tirth0jain/LGPower/releases) page and allow installing from unknown sources when prompted. Release artifacts (APK and AAB) are attached by the tag workflow below; this repository is not published on Google Play.
 
 > **Same app ID as upstream.** This fork keeps `com.nic.lgpower` and is signed with the fork's own key; until release-signing secrets are configured, tagged builds are debug-signed and a new debug build may need the previous debug install removed first. It is **not** the Play Store app and will not install over it: uninstall the Play Store or upstream LG Power first. Pairings, shortcuts and settings are not migrated from the Play Store install.
 
 ## Build from source
 
 ```bash
+chmod +x gradlew
 ./gradlew assembleDebug        # debug APK
+./gradlew bundleDebug          # debug AAB
 ./gradlew testDebugUnitTest    # JVM unit tests
 ```
 
@@ -90,7 +92,7 @@ Requires **JDK 17 or newer** (CI uses JDK 21) and the Android SDK (`compileSdk 3
 
 The bundled FDK-AAC software encoder ships as prebuilt JNI libraries (`libfdkeld.so`, `arm64-v8a` and `armeabi-v7a`) under `capture/src/main/jniLibs/`; its complete source is under `third_party/fdk-aac/`, and rebuilding it needs the Android NDK (`third_party/fdk-aac/build-android.sh`). `tools/faketv` is a fake webOS TV for development without a real set.
 
-**CI and releases.** `.github/workflows/ci.yml` runs `testDebugUnitTest` and `assembleDebug` on pushes and pull requests. `.github/workflows/release.yml` runs on `v*` tags: it runs the tests, then builds a signed release APK/AAB when the repository secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` and `KEY_PASSWORD` are set, and otherwise builds and attaches a debug APK. There is no Play Store publishing step.
+**CI and releases.** `.github/workflows/ci.yml` runs `testDebugUnitTest` and `assembleDebug` on pushes and pull requests. `.github/workflows/release.yml` runs on `v*` tags: it runs the tests, then builds a signed release APK + AAB when the repository secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` and `KEY_PASSWORD` are set, and otherwise builds and attaches a debug APK + AAB. The upstream Play publish step and workflows (`internal.yml`, `rollout.yml`) are kept, but stay inactive unless Play credentials are configured.
 
 ## Tests and known limitations
 
@@ -117,7 +119,7 @@ LG Power is licensed under **AGPL-3.0** ([LICENSE](LICENSE)). This fork keeps th
 
 ## Fork notes and support
 
-This fork is maintained by [tirth0jain](https://github.com/tirth0jain). Differences from upstream include: native AirPlay/LG Cast/Chromecast screen casting, the Logs & diagnostics ZIP, and removal of the Play Store tip jar, upstream email contact, Play release/rollout workflows and internal research docs. Upstream remains the source for the remote app; upstream does not support fork-only features.
+This fork is maintained by [tirth0jain](https://github.com/tirth0jain). Differences from upstream include: native AirPlay/LG Cast/Chromecast screen casting, TV-log capture with per-install keys and auto-clear, the Logs & diagnostics ZIP, and removal of internal research docs. Upstream's tip jar, Contact row, `store/` assets and Play workflows (`internal.yml`, `rollout.yml`) are kept as they are. Because this fork is not published on Google Play, the optional tip jar may be unavailable in sideloaded builds; Contact emails the upstream developer. Upstream remains the source for the remote app; upstream does not support fork-only features.
 
 - **Bugs and questions**: open an issue at [tirth0jain/LGPower issues](https://github.com/tirth0jain/LGPower/issues).
 - **Privacy**: see [docs/privacy.html](docs/privacy.html).

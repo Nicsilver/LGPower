@@ -1,5 +1,6 @@
 package com.nic.lgpower
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -9,7 +10,7 @@ import android.os.Build
 import android.widget.Toast
 
 object ContactMail {
-    const val ISSUES_URL = "https://github.com/tirth0jain/LGPower/issues/new"
+    const val ADDRESS = "tinyremote@gniststudio.com"
 
     fun subject(context: Context): String =
         "${context.getString(R.string.app_name)} feedback (${BuildConfig.VERSION_NAME})"
@@ -21,17 +22,22 @@ object ContactMail {
         append("Phone: ${Build.MANUFACTURER} ${Build.MODEL}\n")
     }
 
+    // Some mail apps drop EXTRA_SUBJECT/EXTRA_TEXT on a SENDTO intent and only read the URI,
+    // others do the opposite, so both carry the content. Uri.encode gives %20, which every
+    // mail app decodes; "+" would show up literally.
     fun uri(context: Context): Uri =
-        Uri.parse("$ISSUES_URL?title=${Uri.encode(subject(context))}&body=${Uri.encode(body())}")
+        Uri.parse("mailto:$ADDRESS?subject=${Uri.encode(subject(context))}&body=${Uri.encode(body())}")
 
     fun open(context: Context) {
-        val intent = Intent(Intent.ACTION_VIEW, uri(context))
+        val intent = Intent(Intent.ACTION_SENDTO, uri(context))
+            .putExtra(Intent.EXTRA_SUBJECT, subject(context))
+            .putExtra(Intent.EXTRA_TEXT, body())
         try {
             context.startActivity(intent)
-        } catch (e: Exception) {
+        } catch (e: ActivityNotFoundException) {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("GitHub Issues", ISSUES_URL))
-            Toast.makeText(context, "No browser found. Link copied: $ISSUES_URL", Toast.LENGTH_LONG).show()
+            clipboard.setPrimaryClip(ClipData.newPlainText("Email address", ADDRESS))
+            Toast.makeText(context, "No mail app found. Address copied: $ADDRESS", Toast.LENGTH_LONG).show()
         }
     }
 }

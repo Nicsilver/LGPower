@@ -1,15 +1,4 @@
-name: Build & Release APK
-
-# Pushing a v* tag runs the tests, then builds an installable APK and attaches it
-# to a GitHub Release. If the repository has the four signing secrets below, a
-# signed release APK + AAB are built; otherwise a debug APK is attached so tags
-# still produce something installable for testing. There is no Play publishing.
-#
-# Optional signing secrets (all four required for a signed build):
-#   KEYSTORE_BASE64   base64-encoded release keystore
-#   KEYSTORE_PASSWORD keystore password
-#   KEY_ALIAS         key alias
-#   KEY_PASSWORD      key password
+name: Build & Release APK + AAB
 
 on:
   push:
@@ -20,13 +9,15 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      # Empty until the Play service-account secret is added; the publish step is skipped while empty.
+      PLAY_SA_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
 
     steps:
-      - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up JDK 21
         uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
@@ -36,7 +27,7 @@ jobs:
           cache: 'gradle'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
           packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
 
@@ -46,7 +37,7 @@ jobs:
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --no-daemon
 
-      - name: Build installable APK
+      - name: Build release APK + AAB
         id: build
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -61,7 +52,6 @@ jobs:
           trap cleanup EXIT
 
           if [ -n "${KEYSTORE_BASE64}" ] && [ -n "${KEYSTORE_PASSWORD}" ] && [ -n "${KEY_ALIAS}" ] && [ -n "${KEY_PASSWORD}" ]; then
-            echo "Signing secrets found: building signed release APK + AAB."
             printf '%s' "${KEYSTORE_BASE64}" | base64 -d > "${keystore}"
             export KEYSTORE_PATH="${keystore}"
             ./gradlew assembleRelease bundleRelease --no-daemon
@@ -73,13 +63,13 @@ jobs:
               echo "aab=LGPower-${tag}.aab"
             } >> "$GITHUB_OUTPUT"
           else
-            echo "No signing secrets configured: building debug APK."
-            ./gradlew assembleDebug --no-daemon
+            ./gradlew assembleDebug bundleDebug --no-daemon
             cp app/build/outputs/apk/debug/app-debug.apk "LGPower-${tag}-debug.apk"
+            cp app/build/outputs/bundle/debug/app-debug.aab "LGPower-${tag}-debug.aab"
             {
               echo "signed=false"
               echo "apk=LGPower-${tag}-debug.apk"
-              echo "aab="
+              echo "aab=LGPower-${tag}-debug.aab"
             } >> "$GITHUB_OUTPUT"
           fi
 
@@ -93,14 +83,27 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
 
-      - name: Create GitHub Release (debug APK)
+      - name: Create GitHub Release (debug APK + AAB)
         if: steps.build.outputs.signed != 'true'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          files: ${{ steps.build.outputs.apk }}
+          files: |
+            ${{ steps.build.outputs.apk }}
+            ${{ steps.build.outputs.aab }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           body: |
-            This release contains a **debug APK** built because release signing secrets
-            were not configured for this repository. It is installable for sideloading
-            and testing; it is not signed with a release key and is not a Google Play build.
+            This release contains a **debug APK** and **debug AAB** built because release signing secrets
+            were not configured for this repository. They are installable for sideloading and testing;
+            they are not signed with a release key and are not a Google Play build.
+
+      - name: Publish AAB to Google Play (production)
+        if: env.PLAY_SA_JSON != '' && steps.build.outputs.signed == 'true'
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
+        with:
+          serviceAccountJsonPlainText: ${{ env.PLAY_SA_JSON }}
+          packageName: com.nic.lgpower
+          releaseFiles: app/build/outputs/bundle/release/app-release.aab
+          mappingFile: app/build/outputs/mapping/release/mapping.txt
+          tracks: production
+          status: completed

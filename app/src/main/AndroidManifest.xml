@@ -7,7 +7,6 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- Used to keep casting sockets on the LAN network. -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -16,7 +15,6 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <!-- Optional "System logs (Shizuku)" feature (off by default). -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
     <uses-feature android:name="android.hardware.consumerir" android:required="false" />
@@ -32,7 +30,6 @@
         android:theme="@style/Theme.LGRemote"
         android:usesCleartextTraffic="true">
 
-        <!-- ConnectSDK's ServiceCommand/Util reference the legacy Apache HTTP classes. -->
         <uses-library
             android:name="org.apache.http.legacy"
             android:required="false" />
@@ -68,14 +65,14 @@
             android:exported="false"
             android:label="Experimental features" />
 
-        <!-- Native screen casting (AirPlay, LG Cast or Chromecast) to the active LG TV -->
+        <!-- Native screen casting -->
         <activity
             android:screenOrientation="portrait"
             android:name=".CastActivity"
             android:exported="false"
             android:label="Cast screen" />
 
-        <!-- In-app logs & diagnostics; the ZIP is shared through the FileProvider below. -->
+        <!-- Logs & diagnostics -->
         <activity
             android:screenOrientation="portrait"
             android:name=".LogsActivity"
@@ -212,36 +209,30 @@
                 android:resource="@xml/shortcut_widget_info" />
         </receiver>
 
-        <!-- Foreground AirPlay mirroring session -->
+        <!-- AirPlay cast service -->
         <service
             android:name="com.nic.lgpower.cast.CastService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection|microphone" />
 
-        <!-- Foreground Chromecast mirroring session -->
+        <!-- Chromecast cast service -->
         <service
             android:name="com.nic.lgpower.cast.ChromecastService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection|microphone" />
 
-        <!-- LG Cast / Screen Share: LG's appcasting receiver via ConnectSDK. It runs as its own
-             media-projection foreground service with a "Screen Share" notification whose
-             Disconnect action ends the cast. Declared here (not in the library manifest) so the
-             merged value stays a single mediaProjection flag. -->
+        <!-- LG Cast screen-sharing service; declared here so the merged foregroundServiceType stays mediaProjection -->
         <service
             android:name="com.connectsdk.service.webos.lgcast.screenmirroring.service.MirroringService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
 
-        <!-- Coordinates one LG Cast session: manual-IP registration, consent hand-off,
-             pairing/error status, cleanup. Not a foreground service itself; LG's
-             MirroringService keeps the process foreground while casting. -->
+        <!-- Coordinates one LG Cast session; not a foreground service -->
         <service
             android:name="com.nic.lgpower.cast.LgCastService"
             android:exported="false" />
 
-        <!-- Share grant for the diagnostics ZIP under filesDir/diag/. The authority uses
-             ${applicationId} so debug and release installs get their own provider. -->
+        <!-- Diagnostics ZIP sharing -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -252,11 +243,7 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
-        <!-- Shizuku binder bridge for the optional "System logs (Shizuku)" toggle. Shizuku
-             sends its binder to this provider when the app process starts; the provider is
-             protected by a shell-only permission so normal apps cannot call it. No
-             <service> entry is needed for the Shizuku UserService (Shizuku instantiates
-             ShizukuShellService from this APK in its own app_process). -->
+        <!-- Shizuku binder bridge -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"
