@@ -19,7 +19,7 @@ object BoardMotion {
     val POP = Spring(900f, 0.70f)
     /** A dropped button and its trading partner. */
     val LAND = Spring(500f, 0.85f)
-    /** The list page, the hold menu, any trip over 250 dp. */
+    /** The list page, any trip over 250 dp. */
     val PAGE = Spring(450f, 1f)
 
     const val FADE_MS = 120L

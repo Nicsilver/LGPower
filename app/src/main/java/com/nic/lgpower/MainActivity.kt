@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.HapticFeedbackConstants
@@ -26,6 +27,7 @@ import android.graphics.drawable.GradientDrawable
 import android.widget.EditText
 import androidx.activity.OnBackPressedCallback
 import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat
 import androidx.core.view.WindowInsetsCompat
 import android.widget.TextView
 import android.widget.Toast
@@ -114,7 +116,8 @@ class MainActivity : AppCompatActivity(), EditorScreen {
     private var remoteButtons: RemoteButtons? = null
     // Null until the remote is set up; only used with Edit buttons on
     private var editor: RemoteEditor? = null
-    private var holdMenu: HoldMenu? = null
+    // How many fingers are on the screen
+    private var fingers = 0
     private var builtEditing = false
     // Whose buttons those are; another TV means building them again
     private var builtForTv: String? = null
@@ -179,7 +182,6 @@ class MainActivity : AppCompatActivity(), EditorScreen {
         buildRemoteButtons()
         applyTheme()
         editor = RemoteEditor(this)
-        holdMenu = HoldMenu(this, editor!!)
         findViewById<View>(R.id.pad_arrows).setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             setDpadSwapped(true)
@@ -485,17 +487,26 @@ class MainActivity : AppCompatActivity(), EditorScreen {
         }
         pressAnimation(button)
         button.setOnClickListener { action.tap(remoteActions) }
+        // The view may have been another action's, with the editor behind its hold
+        ViewCompat.removeAccessibilityAction(button, AccessibilityActionCompat.ACTION_LONG_CLICK.id)
         when (hold) {
             is ActionHold.LongPress -> button.setOnLongClickListener { hold.run(remoteActions); true }
             is ActionHold.Repeat -> repeatWhileHeld(button, hold.key(remoteActions))
-            else -> if (builtEditing) openMenuWhenHeld(slot, button) else button.setOnLongClickListener(null)
+            else -> if (builtEditing) editWhenHeld(slot, button) else {
+                button.setOnLongClickListener(null)
+                button.isLongClickable = false
+            }
         }
     }
 
-    /** A button with no hold of its own opens its menu; while it is held it rises to say so. */
+    /**
+     * A button with no hold of its own opens the editor, and comes along under the finger; while it
+     * is held it rises to say so.
+     */
     @SuppressLint("ClickableViewAccessibility")
-    private fun openMenuWhenHeld(slot: RemoteButtons.Slot, button: View) {
-        var menuOpen = false
+    private fun editWhenHeld(slot: RemoteButtons.Slot, button: View) {
+        var finger: HeldFinger? = null
+        var taken = false
         val rise = Runnable {
             button.animate().scaleX(0.94f).scaleY(0.94f).setInterpolator(LinearInterpolator())
                 .setDuration((ViewConfiguration.getLongPressTimeout() - HOLD_RISE_MS).coerceAtLeast(0)).start()
@@ -503,31 +514,55 @@ class MainActivity : AppCompatActivity(), EditorScreen {
         button.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    menuOpen = false
+                    taken = false
+                    finger = HeldFinger(event.getPointerId(0), event.rawX, event.rawY, alone = true)
                     animPress(v)
                     v.postDelayed(rise, HOLD_RISE_MS)
                 }
-                MotionEvent.ACTION_MOVE -> if (!menuOpen && (event.x < 0 || event.y < 0 || event.x > v.width || event.y > v.height)) {
-                    v.removeCallbacks(rise)
-                    animRelease(v)
+                MotionEvent.ACTION_MOVE -> {
+                    finger = HeldFinger(event.getPointerId(0), event.rawX, event.rawY, alone = true)
+                    if (!taken && (event.x < 0 || event.y < 0 || event.x > v.width || event.y > v.height)) {
+                        v.removeCallbacks(rise)
+                        animRelease(v)
+                    }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    finger = null
                     v.removeCallbacks(rise)
-                    if (!menuOpen) animRelease(v)
+                    if (!taken) animRelease(v)
                 }
             }
             false
         }
         button.setOnLongClickListener {
-            val menu = holdMenu ?: return@setOnLongClickListener false
-            menuOpen = true
+            val editor = editor ?: return@setOnLongClickListener false
+            if (TvStore.activeId(appPrefs) == null) return@setOnLongClickListener false
+            val on = finger?.let { HeldFinger(it.pointer, it.x, it.y, alone = fingers < 2) }
+            taken = true
             button.removeCallbacks(rise)
             button.animate().cancel()
-            Sprung<View>(button, floatProperty("held", { it.scaleX }, { view, s -> view.scaleX = s; view.scaleY = s }),
-                BoardMotion.SCALE_STEP).to(1f, BoardMotion.POP)
-            menu.show(slot)
+            // Felt at the hold time, not after the editor has been built; the one the system
+            // plays for a handled long press is then switched off
+            button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            button.isHapticFeedbackEnabled = false
+            button.post { button.isHapticFeedbackEnabled = true }
+            editor.openOn(slot.key, on, button.scaleX)
+            if (on != null) cancelTouches()
+            // Under the board, and ready for when the real remote is seen again
+            button.animate().cancel()
+            button.scaleX = 1f
+            button.scaleY = 1f
             true
         }
+        ViewCompat.replaceAccessibilityAction(button, AccessibilityActionCompat.ACTION_LONG_CLICK, "Edit remote", null)
+    }
+
+    // The rest of the gesture is the editor's, so whatever is under the finger is told it has ended
+    private fun cancelTouches() {
+        val now = SystemClock.uptimeMillis()
+        val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+        super.dispatchTouchEvent(cancel)
+        cancel.recycle()
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -549,17 +584,14 @@ class MainActivity : AppCompatActivity(), EditorScreen {
         }
     }
 
-    // ── What the editor and the hold menu use ──────────────────────────────────
+    // ── What the editor uses ───────────────────────────────────────────────────
 
     override val activity: AppCompatActivity get() = this
     override val prefs: android.content.SharedPreferences get() = appPrefs
     override val buttons: RemoteButtons get() = remoteButtons!!
     override val padMode get() = appPrefs.getBoolean(PREF_PAD_INSTEAD_OF_DPAD, false)
 
-    override fun prepare() {
-        holdMenu?.dismiss()
-        closeFullRemoteModes()
-    }
+    override fun prepare() = closeFullRemoteModes()
 
     override fun rebuild() = rebuildRemoteButtons()
 
@@ -696,7 +728,6 @@ class MainActivity : AppCompatActivity(), EditorScreen {
         LowLatencyWifi.release()
         demoReceiver?.let { runCatching { unregisterReceiver(it) }; demoReceiver = null }
         super.onPause()
-        holdMenu?.dismiss()
         editor?.pause()
         TvIpHeal.end()
         stopWatching?.invoke()
@@ -1825,6 +1856,11 @@ class MainActivity : AppCompatActivity(), EditorScreen {
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         TestLog.touch(ev)
+        fingers = when (ev.actionMasked) {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> 0
+            MotionEvent.ACTION_POINTER_UP -> ev.pointerCount - 1
+            else -> ev.pointerCount
+        }
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> fingerDown = true
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -1833,6 +1869,8 @@ class MainActivity : AppCompatActivity(), EditorScreen {
                 if (refreshPending) window.decorView.post { refreshButtons() }
             }
         }
+        // A button held into the editor takes the rest of its gesture with it
+        if (editor?.heldTouch(ev) == true) return true
         if (ev.action == MotionEvent.ACTION_DOWN) {
             colorRowJustDismissed = false
             dpadJustDismissed = false

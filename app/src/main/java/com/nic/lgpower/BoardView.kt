@@ -60,7 +60,7 @@ class BoardChange(
 
 /**
  * One flat layer over the full remote, inside its scroll, that draws every button and all their
- * movement: in the editor, and for a change made from the hold menu. The real remote stays
+ * movement: in the editor, and for a change made once it has closed. The real remote stays
  * underneath and is rebuilt while this covers it.
  */
 @SuppressLint("ViewConstructor")
@@ -339,13 +339,10 @@ class BoardView(context: Context, val theme: ThemeConfig, private val host: Boar
 
     // ── Becoming an editor and back ────────────────────────────────────────────
 
-    /**
-     * Badges in reading order, then the pluses, over a remote that does not move. [dimming] false
-     * leaves the veil to [underVeil].
-     */
-    fun enterEditing(animate: Boolean, dimming: Boolean = true) {
+    /** Badges in reading order, then the pluses, over a remote that does not move. */
+    fun enterEditing(animate: Boolean) {
         editing = true
-        if (!animate) veil.alpha = VEIL else if (dimming) veil.fadeTo(VEIL)
+        if (!animate) veil.alpha = VEIL else veil.fadeTo(VEIL)
         val board = board ?: return
         val together = !BoardMotion.moves()
         board.spots.filter { it.key != 0 }.mapNotNull { cells[it.key] }.forEachIndexed { i, cell ->
@@ -353,7 +350,10 @@ class BoardView(context: Context, val theme: ThemeConfig, private val host: Boar
             val id = cell.actionId
             if (id == ButtonActions.POWER && layout.ids.count { it == ButtonActions.POWER } == 1) return@forEachIndexed
             if (!animate || together) cell.badged.set(1f)
-            else postScaled(min(60L + 10L * i, 180L)) { if (editing) cell.badged.to(1f, BoardMotion.POP) }
+            else postScaled(min(60L + 10L * i, 180L)) {
+                // A button in the air has put its minus away
+                if (editing && cell.key != held) cell.badged.to(1f, BoardMotion.POP)
+            }
             if (animate && together) {
                 cell.badge.alpha = 0f
                 cell.badge.fadeTo(1f)
@@ -380,16 +380,6 @@ class BoardView(context: Context, val theme: ThemeConfig, private val host: Boar
         }
         showPluses(true)
         showHoles(true)
-    }
-
-    /**
-     * The hold menu's veil, over all of this and now [above], gives way to the editor's own. The two
-     * together let through what the one on its own would, so the dial stays dimmed as it is while
-     * the buttons come up out of it.
-     */
-    fun underVeil(above: Float, from: Float) {
-        val through = 1f - VEIL + (VEIL - from) * above / from
-        veil.alpha = (1f - through / (1f - above)).coerceIn(0f, 1f)
     }
 
     /** How much of the editor is left while Back is being swiped: 1 is all of it. */

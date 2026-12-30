@@ -365,6 +365,11 @@ class BoardCell(
 
     fun haloTo(on: Boolean) = halo.fadeTo(if (on) 1f else 0f)
 
+    /** Lit at once: it takes over from a real button that its press had lit. */
+    fun lightUp() {
+        halo.alpha = 1f
+    }
+
     fun outlineTo(alpha: Float) = outline.fadeTo(alpha)
 
     // On the whole turning part: a raised disc alone would be drawn over its own icon

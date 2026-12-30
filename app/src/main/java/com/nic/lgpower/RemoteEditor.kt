@@ -13,6 +13,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -27,7 +28,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
-/** What the editor and the hold menu need from the remote screen. */
+/** What the editor needs from the remote screen. */
 interface EditorScreen {
     val activity: AppCompatActivity
     val client: WebOsClient
@@ -52,6 +53,12 @@ private const val FLING_CAP_DP = 3000f
 private const val HOLD_TO_DRAG_MS = 150L
 private const val TICK_GAP_MS = 80L
 private const val SLOW_TAP_MS = 500L
+
+/**
+ * A finger that held a button of the real remote: its pointer id, where it was on the screen, and
+ * whether it was the only one down.
+ */
+class HeldFinger(val pointer: Int, val x: Float, val y: Float, val alone: Boolean)
 
 /**
  * Changes the full remote where it stands. A [BoardView] is laid over it inside its scroll and draws
@@ -138,38 +145,17 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         ready()
     }
 
-    /** Gets ready while the hold menu stands what its rows would have to wait for. */
-    fun warm() {
-        if (mode != Mode.CLOSED || content.height == 0) return
-        val now = screen.buttons.layout
-        layout = now
-        tvId = TvStore.activeId(screen.prefs)
-        measure = TextNameMeasure(activity)
-        spec = boardSpec(root)
-        finder = null
-        slotsFor(now)
-        if (!picker.isBuilt) picker.prewarm()
-    }
-
     // The very TextView the remote writes its names with
     private fun nameLabel(): TextView = android.view.LayoutInflater.from(activity).inflate(R.layout.remote_cell, page, false)
         .findViewById(R.id.remote_label)
 
-    /** The hold menu's veil, going from [from], is at [alpha] while the editor opens under it. */
-    fun underVeil(alpha: Float, from: Float) {
-        if (mode == Mode.EDITING) board?.underVeil(alpha, from)
-    }
-
-    /**
-     * The editor: no button moves, things arrive on the remote around them. With [veiled] the hold
-     * menu's veil is still over it and [underVeil] follows.
-     */
-    fun open(veiled: Boolean = false) {
+    /** The editor: no button moves, things arrive on the remote around them. */
+    fun open() {
         if (mode == Mode.EDITING) return
         if (mode != Mode.CLOSED) finishNow()
         val laidOut = content.height > 0 && content.findViewById<View>(R.id.tv_main_title).height > 0
         if (!laidOut) {
-            root.post { open(veiled) }
+            root.post { open() }
             return
         }
         cover {
@@ -187,13 +173,96 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
             header!!.fadeTo(1f, delay = 60)
             footer!!.alpha = 0f
             footer!!.fadeTo(1f, delay = 140)
-            view.enterEditing(true, dimming = !veiled)
+            view.enterEditing(true)
             view.postScaled(200) { if (mode == Mode.EDITING && drag == null && !picker.isOpen) view.wiggle(true) }
             view.excludeGestures()
-            // The list page is built once everything has arrived, so its first opening is like any other
-            view.postScaled(600) { if (mode == Mode.EDITING) picker.prewarm() }
+            view.postScaled(600) { buildListPage(view) }
             view.announceForAccessibility("Editing the remote")
         }
+    }
+
+    // The list page is built once everything has arrived, so its first opening is like any other.
+    // Not under a finger that is still dragging: building it would stall the drag
+    private fun buildListPage(view: BoardView) {
+        if (board !== view || mode != Mode.EDITING) return
+        if (drag != null) view.postDelayed({ buildListPage(view) }, 300) else picker.prewarm()
+    }
+
+    // ── Held on the real remote ────────────────────────────────────────────────
+
+    /** The finger that opened the editor is still down, and all it does comes here. */
+    private var holding = false
+
+    /**
+     * The editor, opened by holding the button [key] of the real remote, which is drawn at [scale]
+     * just then. With a [finger] the button is picked up under it at once and follows it; without
+     * one, as from a screen reader, the button only gets the focus.
+     */
+    fun openOn(key: Int, finger: HeldFinger?, scale: Float) {
+        open()
+        val view = board ?: return
+        if (mode != Mode.EDITING) return
+        // Laid out on the spot, so the button can be taken off it before the first frame
+        view.measure(View.MeasureSpec.makeMeasureSpec(page.width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        view.layout(0, 0, view.measuredWidth, view.measuredHeight)
+        val cell = view.cells[key] ?: return
+        if (finger == null) {
+            view.postDelayed({ cell.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null) }, 100)
+            return
+        }
+        holding = true
+        cell.lifted.set(scale)
+        // With another finger already down the button only settles back
+        if (!finger.alone) {
+            cell.lifted.to(1f, BoardMotion.SETTLE)
+            return
+        }
+        pointer = finger.pointer
+        downX = finger.x
+        downY = finger.y
+        fingerX = finger.x
+        fingerY = finger.y
+        view.stirred()
+        cell.lightUp()
+        pickUp(key, held = true)
+    }
+
+    /**
+     * The rest of the gesture that opened the editor; true while that is what [event] belongs to,
+     * and then nothing else may have it.
+     */
+    fun heldTouch(event: MotionEvent): Boolean {
+        if (!holding) return false
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            // The last one ended without us hearing of it
+            holding = false
+            drop(cancel = true)
+            return false
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                val index = event.findPointerIndex(pointer)
+                val now = drag
+                if (index >= 0 && now != null) {
+                    fingerX = event.getX(index) - event.getX(0) + event.rawX
+                    fingerY = event.getY(index) - event.getY(0) + event.rawY
+                    board?.requestUnbufferedDispatch(event)
+                    now.moved()
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> drop(cancel = true)
+            MotionEvent.ACTION_UP -> {
+                holding = false
+                // Set down where it was: a finger that has not moved has asked for nothing
+                drag?.let { drop(cancel = it.still) }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                holding = false
+                drop(cancel = true)
+            }
+        }
+        return true
     }
 
     /** [keep] false goes back to how the remote was when the editor opened. */
@@ -246,6 +315,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
     /** Swaps the board for the real remote at once. */
     fun finishNow() {
         val view = board ?: return
+        holding = false
         cancelDrag()
         board = null
         waiting = null
@@ -405,7 +475,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
     }
 
     /**
-     * A change made from outside the editor, such as from the hold menu: the board opens without
+     * A change made while the editor is closed, such as Undo after Back: the board opens without
      * showing, plays it, and gives way to the rebuilt remote.
      */
     fun change(how: BoardChange = BoardChange(moveDelay = 40), edit: (ButtonLayout) -> ButtonLayout) {
@@ -425,7 +495,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         }
     }
 
-    /** Remove, from the hold menu or the editor: false where the button has to stay. */
+    /** False where the button has to stay. */
     fun removed(key: Int): Boolean {
         val pos = layout.posOf(key) ?: return false
         val next = layout.remove(pos)
@@ -435,19 +505,6 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         commit(next, BoardChange(moveDelay = 40))
         remember(before, "$name removed")
         return true
-    }
-
-    fun removeFromMenu(key: Int) = change { current ->
-        val pos = current.posOf(key) ?: return@change current
-        val name = action(current.at(pos)!!).name
-        // Said here, where the change is made: the board gets ready first
-        current.remove(pos).also { if (it !== current) remember(current, "$name removed") }
-    }
-
-    fun swapFromMenu(key: Int, id: String, name: String?) = change(BoardChange()) { current ->
-        val pos = current.posOf(key) ?: return@change current
-        val said = name ?: ButtonActions.find(id)?.name ?: "It"
-        current.replace(pos, id, name).also { if (it !== current) remember(current, "$said is here now") }
     }
 
     // ── The list page ──────────────────────────────────────────────────────────
@@ -479,26 +536,6 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
 
     /** How long the list page still covers what lies [y] down the window once it starts to leave. */
     private fun uncovered(y: Int) = BoardMotion.pagePast(y.toFloat() / max(1, activity.window.decorView.height))
-
-    /** Swaps [key] from the hold menu: the list first, and the change once it has mostly gone. */
-    fun pickFor(key: Int) {
-        if (mode == Mode.LEAVING || mode == Mode.CHANGING) finishNow()
-        if (mode != Mode.CLOSED) return
-        screen.prepare()
-        val current = screen.buttons.layout
-        val pos = current.posOf(key) ?: return
-        var chosen: Pair<String, String?>? = null
-        picker.open(PickRequest(
-            mode = PickMode.Swap(current.at(pos)!!),
-            onRemote = { current.ids },
-            onPick = { id -> chosen = id to picker.nameOf(id); PickResult.Landed },
-            onClosing = {
-                val slot = screen.buttons.slots.firstOrNull { it.pos == pos }
-                root.postScaled(uncovered(slot?.cell?.let { IntArray(2).also(it::getLocationInWindow)[1] } ?: 0)) {
-                    chosen?.let { (id, name) -> if (slot != null) swapFromMenu(slot.key, id, name) }
-                }
-            }))
-    }
 
     /**
      * The list page over the editor. The board keeps the old picture until the page is most of the way
@@ -948,6 +985,10 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         var still = true
             private set
 
+        /** From the finger's first place on the button to its middle. */
+        private var grabX = 0f
+        private var grabY = 0f
+
         fun start() {
             // Picked up in mid-flight: it stops where it is and follows from there
             cell.x.set(cell.translationX)
@@ -955,8 +996,8 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
             board!!.getLocationOnScreen(origin)
             val centreX = origin[0] + cell.centreX
             val centreY = origin[1] + cell.centreY
-            val grabX = centreX - downX
-            val grabY = centreY - downY
+            grabX = centreX - downX
+            grabY = centreY - downY
             offsetX = centreX - fingerX
             offsetY = centreY - fingerY
             startY = centreY
@@ -964,9 +1005,13 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
             layer.getLocationOnScreen(base)
             layer.put(cell, cell.measuredWidth.takeIf { it > 0 } ?: layer.width, cell.measuredHeight)
             follow()
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+
+        /** Up past the finger, so it shows, and closing what the finger moved before it took hold. */
+        fun rise() {
             springX.set(offsetX)
             springY.set(offsetY)
-            // Up past the finger, so it shows, and closing what the finger moved before it took hold
             val rise = dp(RISE_DP)
             if (BoardMotion.moves()) {
                 springX.to(grabX, BoardMotion.SETTLE)
@@ -975,7 +1020,6 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
                 springX.set(grabX)
                 springY.set(grabY - rise)
             }
-            Choreographer.getInstance().postFrameCallback(this)
         }
 
         fun follow() {
@@ -1048,7 +1092,8 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
 
         // The outer strip of what is seen scrolls, faster the deeper in, from a standstill
         private fun edge(passed: Float) {
-            if (!scrolls) return
+            // A finger that has not moved since it took hold must not set the page off
+            if (!scrolls || still) return
             val at = IntArray(2).also { scroll.getLocationOnScreen(it) }
             val top = at[1] + (header?.height ?: 0)
             val bottom = at[1] + scroll.height
@@ -1060,7 +1105,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
                 else -> 0f
             }
             // A button picked up already beside an edge does not set the page off by itself
-            if (depth == 0f || (y - startY) * depth < 0f) clear = true
+            if (depth == 0f) clear = true
             if (!clear && (y - startY) * depth < dp(24f)) return
             if (depth == 0f) {
                 edgeSince = 0L
@@ -1098,7 +1143,8 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
 
     private var drag: Drag? = null
 
-    private fun pickUp(key: Int) {
+    /** [held] on the real remote: its long press has already been felt. */
+    private fun pickUp(key: Int, held: Boolean = false) {
         val view = board ?: return
         val cell = view.cells[key] ?: return
         val from = layout.posOf(key) ?: return
@@ -1114,21 +1160,29 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
             dragLayer!!.measure(exact(root.width), exact(root.height))
             dragLayer!!.layout(root.paddingLeft, root.paddingTop, root.width - root.paddingRight, root.height - root.paddingBottom)
         }
-        val held = from.zone to from.row
-        val targets = DragTargets(layout, from, density) { slotsFor(it, held) }
+        val home = from.zone to from.row
+        val targets = DragTargets(layout, from, density) { slotsFor(it, home) }
         val next = Drag(cell, from, targets)
         drag = next
         if (Build.VERSION.SDK_INT >= 35) view.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
         view.held = key
         view.wiggle(false)
         next.start()
-        cell.lifted.to(1.12f, BoardMotion.POP)
+        val lift = Runnable {
+            if (drag !== next) return@Runnable
+            next.rise()
+            cell.lifted.to(1.12f, BoardMotion.POP)
+        }
+        // The frame that first draws the board can be slow, and a spring begun before it would
+        // arrive in one jump
+        if (held) view.postOnAnimation { view.postOnAnimation(lift) } else lift.run()
         cell.badged.to(0f, BoardMotion.POP)
         cell.name.fadeTo(0f)
         cell.haloTo(true)
         // A shadow shows on a light theme only; on black the ring and the lighter disc carry the lift
         if (theme.statusBarLightIcons) cell.liftShadow(true)
-        cell.performHapticFeedback(if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.DRAG_START else HapticFeedbackConstants.LONG_PRESS)
+        if (!held) cell.performHapticFeedback(
+            if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.DRAG_START else HapticFeedbackConstants.LONG_PRESS)
         landing(next)
     }
 
@@ -1231,6 +1285,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
 
     /** A call, the shade or another app: a button in the air is at home again when we are back. */
     fun pause() {
+        holding = false
         release()
         cancelDrag()
         board?.wiggle(false)
