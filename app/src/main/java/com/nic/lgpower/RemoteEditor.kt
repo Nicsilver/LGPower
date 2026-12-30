@@ -164,6 +164,8 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
             view.enterEditing(true)
             view.postScaled(200) { if (mode == Mode.EDITING && drag == null && !picker.isOpen) view.wiggle(true) }
             view.excludeGestures()
+            // The list page is built once everything has arrived, so its first opening is like any other
+            view.postScaled(600) { if (mode == Mode.EDITING) picker.prewarm() }
             view.announceForAccessibility("Editing the remote")
         }
     }
