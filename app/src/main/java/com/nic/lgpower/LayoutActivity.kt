@@ -28,7 +28,7 @@ class LayoutActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         val id = intent.getStringExtra(EXTRA_TV_ID)
         val found = TvStore.list(prefs).firstOrNull { it.id == id }
-        if (found == null || !LayoutStore.featureOn(prefs)) { finish(); return }
+        if (found == null) { finish(); return }
         tv = found
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL

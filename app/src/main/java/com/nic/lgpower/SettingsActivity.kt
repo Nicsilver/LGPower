@@ -188,8 +188,16 @@ class SettingsActivity : AppCompatActivity() {
             root.doOnLayout { root.scrollTo(0, findViewById<View>(R.id.tv_section_shortcuts).top - (12 * resources.displayMetrics.density).toInt()) }
         }
 
-        findViewById<View>(R.id.row_experimental).setOnClickListener {
-            startActivity(android.content.Intent(this, ExperimentalActivity::class.java))
+        val experimentalVisibility = if (ExperimentalActivity.hasFeatures) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.divider_experimental).visibility = experimentalVisibility
+        findViewById<View>(R.id.row_experimental).apply {
+            visibility = experimentalVisibility
+            setOnClickListener {
+                startActivity(android.content.Intent(this@SettingsActivity, ExperimentalActivity::class.java))
+            }
+        }
+        findViewById<View>(R.id.row_remote_layouts).setOnClickListener {
+            TvStore.activeId(prefs)?.let(::openLayouts)
         }
 
         setupTipJar()
@@ -352,6 +360,7 @@ class SettingsActivity : AppCompatActivity() {
             return
         }
         refreshTvRows()
+        refreshLayoutRow()
         refreshFullRemoteNotes()
         tipJar?.refreshPurchases()
         if (prefs.getBoolean(Tour.PREF_SETTINGS, false)) {
@@ -406,6 +415,18 @@ class SettingsActivity : AppCompatActivity() {
             ?.compoundDrawableTintList = ColorStateList.valueOf(chevronTint)
     }
 
+    private fun openLayouts(tvId: String) = startActivity(android.content.Intent(this, LayoutActivity::class.java)
+        .putExtra(LayoutActivity.EXTRA_TV_ID, tvId))
+
+    /** The active TV's choice; the chooser it opens names that TV. */
+    private fun refreshLayoutRow() {
+        val tv = TvStore.activeId(prefs)
+        val visibility = if (tv == null) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.divider_remote_layouts).visibility = visibility
+        findViewById<View>(R.id.row_remote_layouts).visibility = visibility
+        findViewById<TextView>(R.id.tv_current_layout).text = LayoutStore.chosen(prefs, tv).label
+    }
+
     private fun refreshTvRows() {
         val theme = ThemeManager.getActiveTheme(this)
         val d = resources.displayMetrics.density
@@ -449,21 +470,17 @@ class SettingsActivity : AppCompatActivity() {
                 layoutParams = android.widget.LinearLayout.LayoutParams((16 * d).toInt(), (16 * d).toInt())
             })
             container.addView(row)
-            if (LayoutStore.featureOn(prefs)) {
-                container.addView(rowDivider(theme, 32))
-                val layout = LayoutStore.chosen(prefs, tv.id).label
-                container.addView(subRow(theme, "Layout", layout, 15f, 52) {
-                    startActivity(android.content.Intent(this, LayoutActivity::class.java)
-                        .putExtra(LayoutActivity.EXTRA_TV_ID, tv.id))
-                }.apply { contentDescription = "Layout for ${tv.name}, $layout" })
-            }
+            container.addView(rowDivider(theme, 32))
+            val layout = LayoutStore.chosen(prefs, tv.id).label
+            container.addView(subRow(theme, "Layout", layout, 15f, 52) { openLayouts(tv.id) }
+                .apply { contentDescription = "Layout for ${tv.name}, $layout" })
             container.addView(rowDivider(theme, 16))
         }
     }
 
     /** Layouts bring their own arrows and have no brightness, so these settings say where they apply. */
     private fun refreshFullRemoteNotes() {
-        val on = LayoutStore.featureOn(prefs)
+        val on = LayoutStore.anyInUse(prefs)
         fun note(text: String) = if (on) "Full remote only. $text" else text
         findViewById<View>(R.id.tv_channel_pill_note).visibility = if (on) View.VISIBLE else View.GONE
         findViewById<TextView>(R.id.tv_pad_note).text = note("Replaces the arrows with a pointer pad")

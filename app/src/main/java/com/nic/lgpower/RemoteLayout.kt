@@ -20,10 +20,10 @@ enum class RemoteLayout(val id: String, val label: String, val hasThumbSide: Boo
     }
 }
 
-/** Which layout each saved TV uses, behind the experimental switch. */
+/** Which layout each saved TV uses. */
 object LayoutStore {
 
-    private const val FEATURE = "remote_layouts"
+    private const val OLD_SWITCH = "remote_layouts"
     private const val LAYOUT = "remote_layout"
     private const val LEFT = "remote_layout_left"
 
@@ -33,18 +33,24 @@ object LayoutStore {
     /** The TV showing the full remote for now. Held in memory only, so the next app start forgets it. */
     var fullForNow: String? = null
 
-    fun featureOn(prefs: SharedPreferences) = prefs.getBoolean(FEATURE, false)
-
-    fun setFeatureOn(prefs: SharedPreferences, on: Boolean) {
-        fullForNow = null
-        prefs.edit().putBoolean(FEATURE, on).apply()
+    /**
+     * Layouts were behind a switch up to 1.44, and a choice stayed saved while it was off. Whoever had
+     * it off has been on the full remote, so their old choices go instead of coming back unasked.
+     */
+    private fun dropOldSwitch(prefs: SharedPreferences) {
+        if (!prefs.contains(OLD_SWITCH)) return
+        val edit = prefs.edit().remove(OLD_SWITCH)
+        if (!prefs.getBoolean(OLD_SWITCH, false)) TvStore.list(prefs).forEach { edit.remove("${LAYOUT}_${it.id}") }
+        edit.apply()
     }
 
-    /** The saved choice, which is kept while the feature is off. */
-    fun chosen(prefs: SharedPreferences, tvId: String?): RemoteLayout =
-        if (tvId == null) RemoteLayout.FULL else RemoteLayout.of(prefs.getString("${LAYOUT}_$tvId", null))
+    fun chosen(prefs: SharedPreferences, tvId: String?): RemoteLayout {
+        dropOldSwitch(prefs)
+        return if (tvId == null) RemoteLayout.FULL else RemoteLayout.of(prefs.getString("${LAYOUT}_$tvId", null))
+    }
 
     fun choose(prefs: SharedPreferences, tvId: String, layout: RemoteLayout) {
+        dropOldSwitch(prefs)
         fullForNow = null
         prefs.edit().putString("${LAYOUT}_$tvId", layout.id).apply()
     }
@@ -56,8 +62,10 @@ object LayoutStore {
         prefs.edit().putBoolean("${LEFT}_$tvId", left).apply()
 
     /** What the active TV's choice amounts to right now, ignoring [fullForNow]. */
-    fun active(prefs: SharedPreferences): RemoteLayout =
-        if (featureOn(prefs)) chosen(prefs, TvStore.activeId(prefs)) else RemoteLayout.FULL
+    fun active(prefs: SharedPreferences): RemoteLayout = chosen(prefs, TvStore.activeId(prefs))
+
+    /** Whether any saved TV shows something other than the full remote. */
+    fun anyInUse(prefs: SharedPreferences) = TvStore.list(prefs).any { chosen(prefs, it.id) != RemoteLayout.FULL }
 
     /** What the remote screen draws. */
     fun shown(prefs: SharedPreferences): RemoteLayout {
@@ -73,17 +81,6 @@ object LayoutStore {
             layout == RemoteLayout.FULL -> null
             fullForNow == TvStore.activeId(prefs) -> "Back to ${layout.label}"
             else -> "Show full remote"
-        }
-    }
-
-    /** What the Experimental page says once the switch is off and a TV had picked a layout. */
-    fun switchedOffNote(prefs: SharedPreferences): String? {
-        if (featureOn(prefs)) return null
-        val had = TvStore.list(prefs).map { it.name to chosen(prefs, it.id) }.filter { it.second != RemoteLayout.FULL }
-        return when (had.size) {
-            0 -> null
-            1 -> "${had[0].first} is back on the full remote. Turn this on again to get ${had[0].second.label} back."
-            else -> "All TVs are back on the full remote. Turn this on again to get your layouts back."
         }
     }
 }

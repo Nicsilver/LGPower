@@ -17,69 +17,65 @@ class LayoutStoreTest {
         return TvStore.addFromLive(prefs, name)
     }
 
-    @Test fun aFeatureThatIsOffShowsTheFullRemoteAndKeepsTheChoice() {
-        val tv = tv("Living room", "10.0.0.1")
-        LayoutStore.choose(prefs, tv.id, RemoteLayout.SLABS)
+    @Test fun whoeverHadTheOldSwitchOnKeepsTheirChoices() {
+        val a = tv("Living room", "10.0.0.1")
+        val b = tv("Bedroom", "10.0.0.2")
+        prefs.edit().putBoolean("remote_layouts", true)
+            .putString("remote_layout_${a.id}", "slabs").putBoolean("remote_layout_left_${a.id}", true)
+            .putString("remote_layout_${b.id}", "big").apply()
+        assertEquals(RemoteLayout.BIG_DIAL, LayoutStore.shown(prefs))
+        assertEquals(RemoteLayout.SLABS, LayoutStore.chosen(prefs, a.id))
+        assertTrue(LayoutStore.leftHanded(prefs, a.id))
+        assertFalse(prefs.contains("remote_layouts"))
+    }
+
+    @Test fun whoeverHadTheOldSwitchOffStaysOnTheFullRemoteUntilPicking() {
+        val a = tv("Living room", "10.0.0.1")
+        val b = tv("Bedroom", "10.0.0.2")
+        prefs.edit().putBoolean("remote_layouts", false)
+            .putString("remote_layout_${a.id}", "slabs").putString("remote_layout_${b.id}", "big").apply()
         assertEquals(RemoteLayout.FULL, LayoutStore.shown(prefs))
-        LayoutStore.setFeatureOn(prefs, true)
+        assertEquals(RemoteLayout.FULL, LayoutStore.chosen(prefs, a.id))
+        assertNull(LayoutStore.viewSwitchLabel(prefs))
+        assertFalse(LayoutStore.anyInUse(prefs))
+        LayoutStore.choose(prefs, a.id, RemoteLayout.TOUCH)
+        assertEquals(RemoteLayout.TOUCH, LayoutStore.chosen(prefs, a.id))
+    }
+
+    @Test fun aChoiceMadeBeforeAnythingWasReadSurvivesTheOldSwitch() {
+        val a = tv("Living room", "10.0.0.1")
+        prefs.edit().putBoolean("remote_layouts", false).apply()
+        LayoutStore.choose(prefs, a.id, RemoteLayout.SLABS)
         assertEquals(RemoteLayout.SLABS, LayoutStore.shown(prefs))
-        LayoutStore.setFeatureOn(prefs, false)
-        assertEquals(RemoteLayout.FULL, LayoutStore.shown(prefs))
-        assertEquals(RemoteLayout.SLABS, LayoutStore.chosen(prefs, tv.id))
     }
 
-    @Test fun switchedOffNoTvShowsOrOffersAnyLayout() {
-        val tvs = listOf(tv("Living room", "10.0.0.1"), tv("Bedroom", "10.0.0.2"))
-        RemoteLayout.values().forEach { layout ->
-            LayoutStore.setFeatureOn(prefs, true)
-            tvs.forEach { LayoutStore.choose(prefs, it.id, layout); LayoutStore.setLeftHanded(prefs, it.id, true) }
-            LayoutStore.setFeatureOn(prefs, false)
-            tvs.forEach {
-                TvStore.switchTo(prefs, it.id)
-                for (forNow in listOf(null, it.id)) {
-                    LayoutStore.fullForNow = forNow
-                    assertEquals(RemoteLayout.FULL, LayoutStore.active(prefs))
-                    assertEquals(RemoteLayout.FULL, LayoutStore.shown(prefs))
-                    assertNull(LayoutStore.viewSwitchLabel(prefs))
-                }
-            }
-        }
-    }
-
-    @Test fun aFeatureNeverTurnedOnWritesNothing() {
+    @Test fun anInstallThatNeverPickedWritesNothing() {
         val tv = tv("Living room", "10.0.0.1")
         val before = HashMap(prefs.map)
-        assertFalse(LayoutStore.featureOn(prefs))
         assertEquals(RemoteLayout.FULL, LayoutStore.shown(prefs))
         assertFalse(LayoutStore.leftHanded(prefs, tv.id))
         assertNull(LayoutStore.viewSwitchLabel(prefs))
-        assertNull(LayoutStore.switchedOffNote(prefs))
+        assertFalse(LayoutStore.anyInUse(prefs))
         assertEquals(before, prefs.map)
     }
 
-    @Test fun turningTheFeatureOffForgetsTheFullRemoteForNow() {
+    @Test fun theTvSheetOffersTheFullRemoteOnlyBesideALayout() {
         val tv = tv("Living room", "10.0.0.1")
-        LayoutStore.setFeatureOn(prefs, true)
         assertNull(LayoutStore.viewSwitchLabel(prefs))
         LayoutStore.choose(prefs, tv.id, RemoteLayout.SLABS)
         assertEquals("Show full remote", LayoutStore.viewSwitchLabel(prefs))
+        assertTrue(LayoutStore.anyInUse(prefs))
         LayoutStore.fullForNow = tv.id
         assertEquals("Back to Slabs", LayoutStore.viewSwitchLabel(prefs))
-        LayoutStore.setFeatureOn(prefs, false)
-        assertNull(LayoutStore.fullForNow)
-        LayoutStore.setFeatureOn(prefs, true)
-        assertEquals(RemoteLayout.SLABS, LayoutStore.shown(prefs))
     }
 
     @Test fun anInstallFromBeforeLayoutsStartsOnTheFullRemote() {
         prefs.edit().putString("tv_ip", "10.0.0.1").putString("client_key", "k").apply()
-        LayoutStore.setFeatureOn(prefs, true)
         assertEquals(RemoteLayout.FULL, LayoutStore.shown(prefs))
         assertFalse(LayoutStore.leftHanded(prefs, TvStore.activeId(prefs)))
     }
 
     @Test fun noTvAndAnUnknownIdAreTheFullRemote() {
-        LayoutStore.setFeatureOn(prefs, true)
         assertEquals(RemoteLayout.FULL, LayoutStore.shown(prefs))
         assertEquals(RemoteLayout.FULL, RemoteLayout.of("from-a-newer-build"))
     }
@@ -87,7 +83,6 @@ class LayoutStoreTest {
     @Test fun eachTvHasItsOwnAndSwitchingFollows() {
         val a = tv("Living room", "10.0.0.1")
         val b = tv("Bedroom", "10.0.0.2")
-        LayoutStore.setFeatureOn(prefs, true)
         LayoutStore.choose(prefs, a.id, RemoteLayout.SLABS)
         LayoutStore.setLeftHanded(prefs, a.id, true)
         assertEquals(RemoteLayout.FULL, LayoutStore.shown(prefs)) // a newly added TV
@@ -113,7 +108,6 @@ class LayoutStoreTest {
     @Test fun theFullRemoteForNowLastsUntilTheTvIsSwitched() {
         val a = tv("Living room", "10.0.0.1")
         val b = tv("Bedroom", "10.0.0.2")
-        LayoutStore.setFeatureOn(prefs, true)
         LayoutStore.choose(prefs, a.id, RemoteLayout.SLABS)
         LayoutStore.choose(prefs, b.id, RemoteLayout.BIG_DIAL)
         LayoutStore.fullForNow = b.id
@@ -127,23 +121,8 @@ class LayoutStoreTest {
 
     @Test fun pickingALayoutEndsTheFullRemoteForNow() {
         val a = tv("Living room", "10.0.0.1")
-        LayoutStore.setFeatureOn(prefs, true)
         LayoutStore.fullForNow = a.id
         LayoutStore.choose(prefs, a.id, RemoteLayout.SLABS)
         assertEquals(RemoteLayout.SLABS, LayoutStore.shown(prefs))
-    }
-
-    @Test fun theNoteNamesWhatWasSwitchedOff() {
-        val a = tv("LG TV", "10.0.0.1")
-        assertNull(LayoutStore.switchedOffNote(prefs))
-        LayoutStore.choose(prefs, a.id, RemoteLayout.SLABS)
-        assertEquals("LG TV is back on the full remote. Turn this on again to get Slabs back.",
-            LayoutStore.switchedOffNote(prefs))
-        val b = tv("Bedroom", "10.0.0.2")
-        LayoutStore.choose(prefs, b.id, RemoteLayout.BIG_DIAL)
-        assertEquals("All TVs are back on the full remote. Turn this on again to get your layouts back.",
-            LayoutStore.switchedOffNote(prefs))
-        LayoutStore.setFeatureOn(prefs, true)
-        assertNull(LayoutStore.switchedOffNote(prefs))
     }
 }
