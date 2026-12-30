@@ -47,6 +47,8 @@ interface RemoteActions {
     fun screenOff()
     fun openPictureModes()
     fun openSoundModes()
+    fun setPictureMode(mode: String)
+    fun setSoundMode(mode: String)
     fun openColorKeys()
     fun openMediaKeys()
     fun openNumpad()

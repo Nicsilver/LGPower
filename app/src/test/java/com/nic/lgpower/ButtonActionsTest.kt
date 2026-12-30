@@ -17,6 +17,8 @@ class ButtonActionsTest {
         assertEquals(stored, ButtonActions.fixed.map { it.id })
         assertEquals("app:netflix", ButtonActions.app("netflix", "Netflix").id)
         assertEquals("input:HDMI_1", ButtonActions.input("HDMI_1", "PlayStation").id)
+        assertEquals("picture_mode:cinema", ButtonActions.pictureMode("cinema", "Cinema").id)
+        assertEquals("sound_mode:news", ButtonActions.soundMode("news", "News").id)
     }
 
     @Test fun anUnknownIdIsAnEmptySlot() {
@@ -29,6 +31,13 @@ class ButtonActionsTest {
         assertNull(ButtonActions.find("input:HDMI_9"))
         assertEquals("Netflix", ButtonActions.find("app:netflix", appTitle = { "Netflix" })?.name)
         assertEquals(setOf(Need.INPUT), ButtonActions.find("input:HDMI_1", inputLabel = { "PlayStation" })?.needs)
+    }
+
+    @Test fun aModeButtonIsNamedWithItsGroup() {
+        assertEquals("Sound: News", ButtonActions.find("sound_mode:news")?.name)
+        assertEquals("Picture: Cinema", ButtonActions.find("picture_mode:cinema", pictureLabel = { "Cinema" })?.label)
+        assertNull(ButtonActions.find("sound_mode:gone"))
+        assertNull(ButtonActions.find("picture_mode:gone"))
     }
 
     @Test fun onlyTheFourAndTheArrowsHaveAHold() {

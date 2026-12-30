@@ -18,22 +18,16 @@ import kotlin.math.roundToInt
 // Styling of activity_main's views, shared by the remote screen and the Layout page's
 // picture of it
 
-fun styleRemoteViews(root: View, theme: ThemeConfig) {
+fun styleRemoteViews(root: View, theme: ThemeConfig, buttons: RemoteButtons) {
     ThemeManager.applyToRoot(root, theme)
     val iconTint = ColorStateList.valueOf(theme.circleBtnIconTint)
-    listOf(R.id.btn_keyboard, R.id.btn_play_pause, R.id.btn_home, R.id.btn_input,
-           R.id.btn_back, R.id.btn_settings, R.id.btn_picture,
-           R.id.btn_sound,
-           R.id.btn_up, R.id.btn_down, R.id.btn_left, R.id.btn_right,
-           R.id.btn_mute, R.id.btn_screen_off,
+    buttons.tint(theme)
+    listOf(R.id.btn_up, R.id.btn_down, R.id.btn_left, R.id.btn_right,
            R.id.btn_volume_up, R.id.btn_volume_down,
            R.id.btn_brightness_up, R.id.btn_brightness_down,
            R.id.btn_media_rew, R.id.btn_media_play, R.id.btn_media_pause, R.id.btn_media_ff)
         .forEach { id -> root.findViewById<ImageButton>(id)?.imageTintList = iconTint }
-    styleMediaButton(root, theme, open = false)
-    // Touchpad icon is an ImageView (no button wrapper has the icon directly)
-    root.findViewById<ImageView>(R.id.iv_touchpad_icon)?.imageTintList = iconTint
-    root.findViewById<ImageView>(R.id.iv_dpad_icon)?.imageTintList = iconTint
+    styleMediaButton(buttons, theme, open = false)
     // App settings gear: tint with primaryText so it's visible in both modes
     root.findViewById<ImageButton>(R.id.btn_app_settings)?.imageTintList =
         ColorStateList.valueOf(theme.primaryText)
@@ -54,7 +48,6 @@ fun styleRemoteViews(root: View, theme: ThemeConfig) {
         cornerRadius = 18f * density
         setColor((theme.primaryText and 0x00FFFFFF) or (0x0C shl 24))
     }
-    root.findViewById<Button>(R.id.btn_numpad)?.setTextColor(theme.primaryText)
     listOf(R.id.btn_num_0, R.id.btn_num_1, R.id.btn_num_2, R.id.btn_num_3,
            R.id.btn_num_4, R.id.btn_num_5, R.id.btn_num_6, R.id.btn_num_7,
            R.id.btn_num_8, R.id.btn_num_9, R.id.btn_num_dash,
@@ -76,14 +69,14 @@ fun styleRemoteViews(root: View, theme: ThemeConfig) {
 
 // Lit while its row is open. Inverted from the theme: on light themes the resting button is
 // already white, so a fixed white would not show
-fun styleMediaButton(root: View, theme: ThemeConfig, open: Boolean) {
-    root.findViewById<ImageButton>(R.id.btn_media)?.apply {
+fun styleMediaButton(buttons: RemoteButtons, theme: ThemeConfig, open: Boolean) {
+    buttons.views("media").filterIsInstance<ImageButton>().forEach { button -> button.apply {
         background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(if (open) theme.primaryText else theme.circleBtnBg)
         }
         imageTintList = ColorStateList.valueOf(if (open) theme.windowBg else theme.circleBtnIconTint)
-    }
+    } }
 }
 
 /** The TV name with its chevron, at the top of every remote. */
@@ -182,11 +175,10 @@ fun fillShortcutRows(
 }
 
 /** The pad standing in for the d-pad, [swapped] back to arrows until the next tap outside. */
-fun showPadMode(root: View, pad: Boolean, swapped: Boolean) {
+fun showPadMode(root: View, buttons: RemoteButtons, pad: Boolean, swapped: Boolean) {
     root.findViewById<View>(R.id.dpad_group).visibility = if (pad && !swapped) View.GONE else View.VISIBLE
     root.findViewById<View>(R.id.pad_surface).visibility = if (pad && !swapped) View.VISIBLE else View.GONE
-    root.findViewById<View>(R.id.touchpad_col).visibility = if (pad) View.GONE else View.VISIBLE
-    root.findViewById<View>(R.id.dpad_btn_col).visibility = if (pad) View.VISIBLE else View.GONE
+    buttons.showPadMode(pad)
 }
 
 /** The right pill's icons and level bar, which the channel buttons do without. */

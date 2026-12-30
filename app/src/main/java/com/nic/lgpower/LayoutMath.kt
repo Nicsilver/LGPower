@@ -1,5 +1,6 @@
 package com.nic.lgpower
 
+import kotlin.math.floor
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -179,4 +180,18 @@ fun touchSizes(height: Int): TouchSizes {
     val slider = (TOUCH_SLIDER + (height - 842) / 8).coerceIn(TOUCH_SLIDER, TOUCH_SLIDER_MAX)
     val spare = height - 2 * GAP - keys - TOUCH_PAD_MIN
     return TouchSizes(min(slider, spare).coerceAtLeast(SLIDER_MIN), keys)
+}
+
+/** How a row of the full remote that is fuller than it used to be fits the screen, in dp. */
+data class RowFit(val button: Float, val gap: Float, val side: Float)
+
+/**
+ * Up to [usual] buttons a row is as it always was (null). Past that the buttons shrink to fit, and
+ * from six the side margin narrows as well so they stay big enough to hit.
+ */
+fun rowFit(count: Int, usual: Int, screen: Float, margin: Float, button: Float): RowFit? {
+    if (count <= usual) return null
+    val side = if (count >= 6) min(12f, margin) else margin
+    val gap = 8f
+    return RowFit(min(button, floor((screen - 2 * side - (count - 1) * gap) / count)), gap, side)
 }

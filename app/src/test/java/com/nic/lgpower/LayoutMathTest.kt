@@ -1,5 +1,6 @@
 package com.nic.lgpower
 
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -142,5 +143,18 @@ class LayoutMathTest {
         val s = touchSizes(TOUCH_MIN_HEIGHT)
         assertEquals(TouchSizes(slider = 56, keys = 88), s)
         assertTrue(TOUCH_MIN_HEIGHT - 2 * 14 - s.slider - s.keys >= 220)
+    }
+
+    @Test fun aRowAsFullAsItEverWasIsLeftAlone() {
+        assertNull(rowFit(4, 4, 360f, 20f, 68f))
+        assertNull(rowFit(5, 5, 320f, 20f, 56f))
+        assertNull(rowFit(1, 5, 360f, 20f, 56f))
+    }
+
+    @Test fun aFullerRowShrinksToFit() {
+        assertEquals(RowFit(57f, 8f, 20f), rowFit(5, 4, 360f, 20f, 68f))
+        assertEquals(RowFit(49f, 8f, 12f), rowFit(6, 5, 360f, 20f, 56f))
+        assertEquals(RowFit(54f, 8f, 12f), rowFit(6, 4, 390f, 20f, 68f))
+        assertEquals(RowFit(56f, 8f, 12f), rowFit(6, 5, 600f, 24f, 56f))
     }
 }

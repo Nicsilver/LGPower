@@ -106,6 +106,9 @@ class MainActivity : AppCompatActivity() {
     private var lockAnimator: ValueAnimator? = null
     private var exitTouchpadFn: (() -> Unit)? = null
     private var touchpadButtonTouch: View.OnTouchListener? = null
+    private var remoteButtons: RemoteButtons? = null
+    // The TV's app list, by TV id, once a layout with app buttons has asked for it
+    private var installedApps: Pair<String, Map<String, String>>? = null
     private var moveAccumulator = 0f
     private val hapticMovePx = 32f
     private var brightnessDragLevel = 0
@@ -161,6 +164,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         SystemBars.applyTo(this, findViewById(R.id.main_root), ThemeManager.getActiveTheme(this).windowBg)
         lastAppliedThemeId = ThemeManager.getActiveThemeId(this)
+        buildRemoteButtons()
         applyTheme()
         applyPressAnimations(findViewById(android.R.id.content))
         if (!appPrefs.getBoolean("tour_pending", false)) maybeShowWhatsNew()
@@ -178,17 +182,6 @@ class MainActivity : AppCompatActivity() {
         @Suppress("DEPRECATION")
         setTaskDescription(ActivityManager.TaskDescription(getString(R.string.app_name), iconBmp, Color.TRANSPARENT))
 
-        // Power — tap = WiFi (turn off, or WoL + retry until webOS answers); long-press = IR blaster
-        findViewById<View>(R.id.btn_power).setOnLongClickListener { sendIrPower(it); true }
-        findViewById<View>(R.id.btn_power).setOnClickListener { togglePower(it) }
-
-        findViewById<View>(R.id.btn_play_pause).setOnClickListener {
-            sendPlayKey(playToggle.press())
-        }
-
-        // Screen Off — WiFi
-        findViewById<View>(R.id.btn_screen_off).setOnClickListener { turnScreenOff() }
-
         // D-pad
         val dpadHl = setupDpadHighlight()
         setDpadRepeatListener(findViewById(R.id.btn_up),    0, dpadHl) { client.pressUp() }
@@ -196,19 +189,6 @@ class MainActivity : AppCompatActivity() {
         setDpadRepeatListener(findViewById(R.id.btn_down),  2, dpadHl) { client.pressDown() }
         setDpadRepeatListener(findViewById(R.id.btn_left),  3, dpadHl) { client.pressLeft() }
         findViewById<View>(R.id.btn_ok).setOnClickListener { sendKeyCommand { client.pressEnter() } }
-
-        // Like Colors/Media: the ring stays until a tap lands outside it (dispatchTouchEvent)
-        findViewById<View>(R.id.btn_dpad).setOnClickListener {
-            it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            if (!dpadJustDismissed) setDpadSwapped(true)
-        }
-
-        // Home / Back / Settings
-        findViewById<View>(R.id.btn_home).setOnClickListener     { sendKeyCommand { client.pressKey("HOME") } }
-        findViewById<View>(R.id.btn_back).setOnClickListener     { sendKeyCommand { client.pressKey("BACK") } }
-        findViewById<View>(R.id.btn_back).setOnLongClickListener { sendKeyCommand { client.pressKey("EXIT") }; true }
-        findViewById<View>(R.id.btn_settings).setOnClickListener     { sendKeyCommand { client.pressKey("MENU") } }
-        findViewById<View>(R.id.btn_settings).setOnLongClickListener { sendKeyCommand { client.pressKey("HOME") }; true }
 
         // Volume + Mute
         setupPillDrag(
@@ -221,52 +201,19 @@ class MainActivity : AppCompatActivity() {
             onDragMove = volumeActions::dragTo,
             swipeEnabled = volumeActions::swipeEnabled
         )
-        findViewById<View>(R.id.btn_mute).setOnClickListener { toggleMute() }
-
         // Right pill (brightness or channel) — configured in onResume via configureRightPill()
 
-        // Input source
-        findViewById<View>(R.id.btn_input).setOnClickListener {
-            it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            openInputs()
-        }
-
-        // Picture mode
-        findViewById<View>(R.id.btn_picture).setOnClickListener {
-            it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            showPicturePicker()
-        }
-
-        // Sound mode
-        findViewById<View>(R.id.btn_sound).setOnClickListener {
-            it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            showSoundPicker()
-        }
-
-        // Color buttons — tap Colors to show; row stays up so colors can be spammed,
-        // only a tap outside it (dispatchTouchEvent) restores the normal row
-        findViewById<View>(R.id.btn_colors).setOnClickListener {
-            it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            openSlideRow(R.id.color_buttons_row)
-        }
-        findViewById<View>(R.id.btn_media).setOnClickListener {
-            it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            openSlideRow(R.id.media_buttons_row)
-        }
-        listOf(R.id.btn_color_red to "RED", R.id.btn_color_green to "GREEN",
-               R.id.btn_color_yellow to "YELLOW", R.id.btn_color_blue to "BLUE",
-               R.id.btn_media_rew to "REWIND", R.id.btn_media_play to "PLAY",
-               R.id.btn_media_pause to "PAUSE", R.id.btn_media_ff to "FASTFORWARD")
-            .forEach { (id, key) -> findViewById<View>(id).setOnClickListener {
-                if (key == "PLAY" || key == "PAUSE") remoteActions.playKey(key)
-                else remoteActions.press(key)
-            } }
+        // Color and media keys, in the rows that Colors and Media slide in
+        listOf(R.id.btn_color_red to "red", R.id.btn_color_green to "green",
+               R.id.btn_color_yellow to "yellow", R.id.btn_color_blue to "blue",
+               R.id.btn_media_rew to "rewind", R.id.btn_media_play to "play",
+               R.id.btn_media_pause to "pause", R.id.btn_media_ff to "forward")
+            .forEach { (view, id) ->
+                val action = ButtonActions.find(id)!!
+                findViewById<View>(view).setOnClickListener { action.tap(remoteActions) }
+            }
 
         // Numpad mode — full-screen swap with the normal remote
-        findViewById<View>(R.id.btn_numpad).setOnClickListener {
-            it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            setNumpadMode(true)
-        }
         findViewById<View>(R.id.btn_numpad_close).setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             setNumpadMode(false)
@@ -297,12 +244,6 @@ class MainActivity : AppCompatActivity() {
         // App settings
         findViewById<View>(R.id.btn_app_settings).setOnClickListener {
             startActivity(android.content.Intent(this, SettingsActivity::class.java))
-        }
-
-        // Keyboard
-        findViewById<View>(R.id.btn_keyboard).setOnClickListener {
-            it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            showTextInputDialog()
         }
 
         // Touchpad
@@ -441,7 +382,85 @@ class MainActivity : AppCompatActivity() {
                 else -> false
             }
         }
-        findViewById<View>(R.id.btn_touchpad).setOnTouchListener(touchpadButtonTouch)
+        wireRemoteButtons()
+    }
+
+    private fun buildRemoteButtons() {
+        val tv = TvStore.activeId(appPrefs)
+        val layout = ButtonStore.load(appPrefs, tv)
+        val find = actionFinder(appPrefs, client, tv, layout, installedApps?.takeIf { it.first == tv }?.second)
+        remoteButtons = RemoteButtons(findViewById(R.id.main_root), layout, find, client::loadCachedIcon, client::loadCachedColor)
+    }
+
+    /** After a change of layout; [buildRemoteButtons] alone leaves the new buttons bare. */
+    private fun rebuildRemoteButtons() {
+        if (colorRowOpen) closeSlideRow()
+        buildRemoteButtons()
+        applyTheme()
+        wireRemoteButtons()
+        applyPadMode()
+        paintScreenOffButton(screenOffButton.lit)
+        currentVolume?.let { setVolumeState(it, currentMuted) }
+    }
+
+    private fun wireRemoteButtons() {
+        val buttons = remoteButtons ?: return
+        buttons.slots.forEach { wireButton(it.action, it.button) }
+        // Like Colors/Media: the ring stays until a tap lands outside it (dispatchTouchEvent)
+        buttons.dpads.forEach { slot ->
+            pressAnimation(slot.button)
+            slot.button.setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                if (!dpadJustDismissed) setDpadSwapped(true)
+            }
+        }
+    }
+
+    private fun wireButton(action: RemoteAction, button: View) {
+        val hold = action.hold
+        if (hold === ActionHold.Touchpad) {
+            remoteActions.touchpadButton(button)
+            return
+        }
+        pressAnimation(button)
+        button.setOnClickListener { action.tap(remoteActions) }
+        when (hold) {
+            is ActionHold.LongPress -> button.setOnLongClickListener { hold.run(remoteActions); true }
+            is ActionHold.Repeat -> repeatWhileHeld(button, hold.key(remoteActions))
+            else -> {}
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun repeatWhileHeld(button: View, key: HoldKey) {
+        button.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    animPress(v)
+                    v.isPressed = true; key.down(); true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    animRelease(v)
+                    v.isPressed = false; key.up(); true
+                }
+                else -> false
+            }
+        }
+    }
+
+    // An app button can only tell that its app has gone from the TV's own list
+    private fun fetchInstalledApps() {
+        val tv = TvStore.activeId(appPrefs) ?: return
+        if (installedApps?.first == tv) return
+        if (remoteButtons?.layout?.ids?.none { it.startsWith(ButtonActions.APP_PREFIX) } != false) return
+        Thread {
+            val (apps, error) = client.listApps()
+            runOnUiThread {
+                if (error != null || apps.isEmpty() || TvStore.activeId(appPrefs) != tv || isDestroyed) return@runOnUiThread
+                installedApps = tv to apps.associate { it.id to it.title }
+                rebuildRemoteButtons()
+            }
+        }.start()
     }
 
     override fun onResume() {
@@ -490,6 +509,8 @@ class MainActivity : AppCompatActivity() {
         }
         client.resumeConnection()
         TvIpHeal.begin()
+        // Settings can have switched TVs, and each has its own buttons
+        if (ButtonStore.load(appPrefs, TvStore.activeId(appPrefs)) != remoteButtons?.layout) rebuildRemoteButtons()
         applyRemoteLayout()
         configureRightPill()
         applyPadMode()
@@ -617,27 +638,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun applyPressAnimations(root: View) {
-        // btn_dpad is a FrameLayout (icon over a circle view), so the type check alone skips it
-        if (root is android.widget.ImageButton || root is android.widget.Button || root.id == R.id.btn_dpad) {
-            root.setOnTouchListener { v, event ->
-                when (event.action) {
-                    MotionEvent.ACTION_DOWN -> animPress(v)
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> animRelease(v)
-                }
-                false
+    @SuppressLint("ClickableViewAccessibility")
+    private fun pressAnimation(view: View) {
+        view.setOnTouchListener { v, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> animPress(v)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> animRelease(v)
             }
+            false
         }
+    }
+
+    private fun applyPressAnimations(root: View) {
+        if (root is android.widget.ImageButton || root is android.widget.Button) pressAnimation(root)
         if (root is android.view.ViewGroup) repeat(root.childCount) { applyPressAnimations(root.getChildAt(it)) }
     }
 
     // The d-pad arrows are left out: the sector highlight is their press visual, a ripple on top doubled it
     private fun applyRipples(theme: ThemeConfig) {
         val color = rippleColor(theme)
-        listOf(R.id.btn_power, R.id.btn_dpad, R.id.btn_keyboard, R.id.btn_play_pause, R.id.btn_home, R.id.btn_mute, R.id.btn_input,
-               R.id.btn_back, R.id.btn_media, R.id.btn_settings, R.id.btn_screen_off, R.id.btn_picture,
-               R.id.btn_numpad, R.id.btn_colors, R.id.btn_sound,
-               R.id.btn_media_rew, R.id.btn_media_play, R.id.btn_media_pause, R.id.btn_media_ff,
+        remoteButtons?.ripple(color)
+        listOf(R.id.btn_media_rew, R.id.btn_media_play, R.id.btn_media_pause, R.id.btn_media_ff,
                R.id.btn_color_red, R.id.btn_color_green, R.id.btn_color_yellow, R.id.btn_color_blue,
                R.id.btn_numpad_close, R.id.btn_app_settings, R.id.btn_ok)
             .forEach { findViewById<View>(it)?.setForegroundRipple(color) }
@@ -648,14 +669,16 @@ class MainActivity : AppCompatActivity() {
             .forEach { findViewById<View>(it)?.setForegroundRipple(color, 18f) }
     }
 
-    private fun styleMediaButton() =
-        styleMediaButton(findViewById(R.id.main_root), ThemeManager.getActiveTheme(this),
+    private fun styleMediaButton() {
+        val buttons = remoteButtons ?: return
+        styleMediaButton(buttons, ThemeManager.getActiveTheme(this),
             open = colorRowOpen && slideRowId == R.id.media_buttons_row)
+    }
 
     private fun applyTheme() {
         val theme = ThemeManager.getActiveTheme(this)
         applyRipples(theme)
-        styleRemoteViews(findViewById(R.id.main_root), theme)
+        styleRemoteViews(findViewById(R.id.main_root), theme, remoteButtons!!)
         styleMediaButton()
         applySystemBarColors(theme)
     }
@@ -822,7 +845,10 @@ class MainActivity : AppCompatActivity() {
         }
         levelsPoll.report(tvConnected)
         // Refreshes the cached input list so the after-wake picker has it with the TV off
-        if (tvConnected && !wasOn) Thread { client.getExternalInputList() }.start()
+        if (tvConnected && !wasOn) {
+            Thread { client.getExternalInputList() }.start()
+            fetchInstalledApps()
+        }
     }
 
     // Not every TV pushes changes, so the levels are also polled while it is on
@@ -992,7 +1018,7 @@ class MainActivity : AppCompatActivity() {
         slideRowId = rowId
         colorRowOpen = true
         slideRow().visibility = View.VISIBLE
-        findViewById<View>(R.id.normal_bottom_row).visibility = View.GONE
+        hideBottomRowUnderSlide(true)
         if (rowId == R.id.media_buttons_row) styleMediaButton()
     }
 
@@ -1004,8 +1030,15 @@ class MainActivity : AppCompatActivity() {
     private fun closeSlideRow() {
         colorRowOpen = false
         slideRow().visibility = View.GONE
-        findViewById<View>(R.id.normal_bottom_row).visibility = View.VISIBLE
+        hideBottomRowUnderSlide(false)
         styleMediaButton()
+    }
+
+    // With more rows than one, only the last makes way and the others stay usable
+    private fun hideBottomRowUnderSlide(hidden: Boolean) {
+        val rows = findViewById<android.view.ViewGroup>(R.id.normal_bottom_row)
+        if (rows.childCount > 1) rows.getChildAt(rows.childCount - 1).visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+        else rows.visibility = if (hidden) View.GONE else View.VISIBLE
     }
 
     private fun renderLayout() {
@@ -1051,6 +1084,11 @@ class MainActivity : AppCompatActivity() {
         override fun screenOff() = turnScreenOff()
         override fun openPictureModes() { tick(); showPicturePicker() }
         override fun openSoundModes() { tick(); showSoundPicker() }
+        override fun setPictureMode(mode: String) { tick(); this@MainActivity.setPictureMode(mode) }
+        override fun setSoundMode(mode: String) {
+            tick()
+            sendCommand { client.setSoundMode(mode) }
+        }
         override fun openColorKeys() { tick(); openSlideRow(R.id.color_buttons_row) }
         override fun openMediaKeys() { tick(); openSlideRow(R.id.media_buttons_row) }
         override fun openNumpad() { tick(); setNumpadMode(true) }
@@ -1286,7 +1324,8 @@ class MainActivity : AppCompatActivity() {
     private fun applyPadMode() {
         val pad = appPrefs.getBoolean(PREF_PAD_INSTEAD_OF_DPAD, false)
         if (!pad) dpadSwapped = false
-        showPadMode(findViewById(R.id.main_root), pad, dpadSwapped)
+        val buttons = remoteButtons ?: return
+        showPadMode(findViewById(R.id.main_root), buttons, pad, dpadSwapped)
     }
 
     private fun configureRightPill() {
@@ -1492,18 +1531,17 @@ class MainActivity : AppCompatActivity() {
         bar.backgroundTintList = ColorStateList.valueOf(
             if (muted) 0x66888888.toInt() else 0x664FC3F7.toInt()
         )
-        val muteBtn = findViewById<android.widget.ImageButton>(R.id.btn_mute)
+        lightButtons("mute", muted)
+    }
+
+    /** Mute and Screen Off are shown in the accent colour while they hold. */
+    private fun lightButtons(actionId: String, lit: Boolean) {
         val theme = ThemeManager.getActiveTheme(this)
-        if (muted) {
-            muteBtn?.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL; setColor(theme.btnAccentBg)
+        remoteButtons?.views(actionId)?.filterIsInstance<android.widget.ImageButton>()?.forEach { button ->
+            button.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL; setColor(if (lit) theme.btnAccentBg else theme.circleBtnBg)
             }
-            muteBtn?.imageTintList = ColorStateList.valueOf(theme.btnAccentText)
-        } else {
-            muteBtn?.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL; setColor(theme.circleBtnBg)
-            }
-            muteBtn?.imageTintList = ColorStateList.valueOf(theme.circleBtnIconTint)
+            button.imageTintList = ColorStateList.valueOf(if (lit) theme.btnAccentText else theme.circleBtnIconTint)
         }
     }
 
@@ -1567,21 +1605,7 @@ class MainActivity : AppCompatActivity() {
         bar.requestLayout()
     }
 
-    private fun paintScreenOffButton(isOff: Boolean) {
-        val btn = findViewById<android.widget.ImageButton>(R.id.btn_screen_off) ?: return
-        val theme = ThemeManager.getActiveTheme(this)
-        if (isOff) {
-            btn.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL; setColor(theme.btnAccentBg)
-            }
-            btn.imageTintList = ColorStateList.valueOf(theme.btnAccentText)
-        } else {
-            btn.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL; setColor(theme.circleBtnBg)
-            }
-            btn.imageTintList = ColorStateList.valueOf(theme.circleBtnIconTint)
-        }
-    }
+    private fun paintScreenOffButton(isOff: Boolean) = lightButtons("screen_off", isOff)
 
     private fun autoDiscover() {
         if (discovering) return
@@ -1735,15 +1759,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showSoundPicker() {
-        val modes = listOf(
-            "standard"    to "Standard",
-            "movie"       to "Movie",
-            "music"       to "Music",
-            "sports"      to "Sports",
-            "game"        to "Game",
-            "news"        to "News",
-            "aiSoundPlus" to "AI Sound+",
-        )
+        val modes = ButtonActions.soundModes
         Thread {
             val current = client.getSoundMode()
             runOnUiThread {

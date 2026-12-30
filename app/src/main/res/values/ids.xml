@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Given by RemoteButtons to the first button of each kind, for the tour and for tests -->
+<resources>
+    <item name="btn_power" type="id" />
+    <item name="btn_touchpad" type="id" />
+    <item name="iv_touchpad_icon" type="id" />
+    <item name="touchpad_col" type="id" />
+    <item name="btn_dpad" type="id" />
+    <item name="iv_dpad_icon" type="id" />
+    <item name="dpad_btn_col" type="id" />
+    <item name="btn_keyboard" type="id" />
+    <item name="btn_play_pause" type="id" />
+    <item name="btn_home" type="id" />
+    <item name="btn_mute" type="id" />
+    <item name="btn_input" type="id" />
+    <item name="btn_back" type="id" />
+    <item name="btn_media" type="id" />
+    <item name="btn_settings" type="id" />
+    <item name="btn_screen_off" type="id" />
+    <item name="btn_picture" type="id" />
+    <item name="btn_numpad" type="id" />
+    <item name="btn_colors" type="id" />
+    <item name="btn_sound" type="id" />
+</resources>

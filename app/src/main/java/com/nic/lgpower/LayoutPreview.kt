@@ -93,6 +93,8 @@ private object NoActions : RemoteActions {
     override fun screenOff() {}
     override fun openPictureModes() {}
     override fun openSoundModes() {}
+    override fun setPictureMode(mode: String) {}
+    override fun setSoundMode(mode: String) {}
     override fun openColorKeys() {}
     override fun openMediaKeys() {}
     override fun openNumpad() {}
@@ -134,10 +136,13 @@ fun Activity.fullRemotePicture(tvId: String, tvName: String, theme: ThemeConfig)
     val prefs = getSharedPreferences("webos", Context.MODE_PRIVATE)
     val client = WebOsClient(this)
     val root = LayoutInflater.from(this).inflate(R.layout.activity_main, null)
-    styleRemoteViews(root, theme)
+    val layout = ButtonStore.load(prefs, tvId)
+    val buttons = RemoteButtons(root, layout, actionFinder(prefs, client, tvId, layout), client::loadCachedIcon,
+        client::loadCachedColor, screenDp = REF_WIDTH.toFloat())
+    styleRemoteViews(root, theme, buttons)
     root.findViewById<TextView>(R.id.tv_main_title).apply { styleRemoteTitle(this, theme); text = tvName }
     fillShortcutRows(root.findViewById(R.id.shortcuts_row), client.loadShortcuts(tvId), theme, client::loadCachedColor, null)
-    showPadMode(root, prefs.getBoolean(MainActivity.PREF_PAD_INSTEAD_OF_DPAD, false), swapped = false)
+    showPadMode(root, buttons, prefs.getBoolean(MainActivity.PREF_PAD_INSTEAD_OF_DPAD, false), swapped = false)
     val channel = RightPill.get(prefs) == RightPill.CHANNEL
     showRightPillMode(root, channel)
     val pill = resources.getDimensionPixelSize(R.dimen.dpad_size)

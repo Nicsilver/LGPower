@@ -56,6 +56,8 @@ object ButtonActions {
     const val POWER = "power"
     const val APP_PREFIX = "app:"
     const val INPUT_PREFIX = "input:"
+    const val SOUND_PREFIX = "sound_mode:"
+    const val PICTURE_PREFIX = "picture_mode:"
 
     private val tv = listOf(
         RemoteAction(POWER, "Power", ActionGroup.TV, ActionIcon.Image(R.drawable.ic_power, tinted = false),
@@ -144,7 +146,12 @@ object ButtonActions {
         colorKey("blue", "Blue", R.drawable.bg_circle_blue)
     )
 
-    /** The actions every TV has; apps and inputs come on top, by id. */
+    /** The sound modes there is a button for, by their webOS id. */
+    val soundModes = listOf(
+        "standard" to "Standard", "movie" to "Movie", "music" to "Music", "sports" to "Sports", "game" to "Game",
+        "news" to "News", "aiSoundPlus" to "AI Sound+")
+
+    /** The actions every TV has; apps, inputs and modes come on top, by id. */
     val fixed: List<RemoteAction> = tv + navigation + watch + numbers + playback + soundAndPicture + opens + colorKeys
 
     private val byId = fixed.associateBy { it.id }
@@ -155,16 +162,35 @@ object ButtonActions {
     fun input(inputId: String, label: String) = RemoteAction(INPUT_PREFIX + inputId, label, ActionGroup.INPUTS,
         ActionIcon.Image(R.drawable.ic_input), needs = setOf(Need.INPUT)) { switchInput(inputId) }
 
+    // Named with their group, since "Standard" alone says nothing on a button
+    fun soundMode(mode: String, label: String) = RemoteAction(SOUND_PREFIX + mode, "Sound: $label",
+        ActionGroup.SOUND_PICTURE, ActionIcon.Image(R.drawable.ic_sound), needs = setOf(Need.TV_SUPPORT)) { setSoundMode(mode) }
+
+    fun pictureMode(mode: String, label: String) = RemoteAction(PICTURE_PREFIX + mode, "Picture: $label",
+        ActionGroup.SOUND_PICTURE, ActionIcon.Image(R.drawable.ic_picture), needs = setOf(Need.TV_SUPPORT)) { setPictureMode(mode) }
+
     /**
-     * The action stored as [id], or null for an empty slot: an id from a newer version, or an app or
-     * input that [appTitle] or [inputLabel] cannot name, which is one the TV no longer has.
+     * The action stored as [id], or null for an empty slot: an id from a newer version, or an app,
+     * input or mode that the lookup cannot name, which is one the TV does not have.
      */
-    fun find(id: String, appTitle: (String) -> String? = { null }, inputLabel: (String) -> String? = { null }): RemoteAction? =
-        when {
-            id.startsWith(APP_PREFIX) -> id.removePrefix(APP_PREFIX).let { app -> appTitle(app)?.let { app(app, it) } }
-            id.startsWith(INPUT_PREFIX) -> id.removePrefix(INPUT_PREFIX).let { input -> inputLabel(input)?.let { input(input, it) } }
+    fun find(
+        id: String,
+        appTitle: (String) -> String? = { null },
+        inputLabel: (String) -> String? = { null },
+        pictureLabel: (String) -> String? = { null }
+    ): RemoteAction? {
+        fun named(prefix: String, label: (String) -> String?, make: (String, String) -> RemoteAction): RemoteAction? {
+            val rest = id.removePrefix(prefix)
+            return label(rest)?.let { make(rest, it) }
+        }
+        return when {
+            id.startsWith(APP_PREFIX) -> named(APP_PREFIX, appTitle, ::app)
+            id.startsWith(INPUT_PREFIX) -> named(INPUT_PREFIX, inputLabel, ::input)
+            id.startsWith(PICTURE_PREFIX) -> named(PICTURE_PREFIX, pictureLabel, ::pictureMode)
+            id.startsWith(SOUND_PREFIX) -> named(SOUND_PREFIX, { mode -> soundModes.firstOrNull { it.first == mode }?.second }, ::soundMode)
             else -> byId[id]
         }
+    }
 
     private fun key(id: String, name: String, group: ActionGroup, icon: ActionIcon, key: String,
                     label: String = name, description: String = name) =
