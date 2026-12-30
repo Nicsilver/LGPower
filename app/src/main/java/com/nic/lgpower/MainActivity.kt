@@ -312,6 +312,8 @@ class MainActivity : AppCompatActivity() {
         touchpadButtonTouch = View.OnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    // A drag from here moves the pointer, also where the remote scrolls
+                    v.parent.requestDisallowInterceptTouchEvent(true)
                     v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                     lastTouchX = event.rawX
                     lastTouchY = event.rawY
@@ -442,6 +444,8 @@ class MainActivity : AppCompatActivity() {
         button.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    // The remote sits in a ScrollView that would otherwise take the finger away mid-hold
+                    v.parent.requestDisallowInterceptTouchEvent(true)
                     animPress(v)
                     v.isPressed = true; key.down(); true
                 }
@@ -632,6 +636,7 @@ class MainActivity : AppCompatActivity() {
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    v.parent.requestDisallowInterceptTouchEvent(true)
                     hl.sector = sector; hl.invalidate()
                     v.isPressed = true; key.down(); true
                 }
