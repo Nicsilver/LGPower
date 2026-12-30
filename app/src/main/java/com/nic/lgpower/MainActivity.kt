@@ -17,6 +17,7 @@ import android.os.Vibrator
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.View
 import android.view.animation.LinearInterpolator
 import android.view.WindowManager
@@ -33,9 +34,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 import kotlin.math.abs
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), EditorScreen {
 
-    private val client by lazy { WebOsClient(this) }
+    override val client by lazy { WebOsClient(this) }
 
     companion object {
         const val PREF_TOUR_PENDING = Tour.PREF_MAIN
@@ -43,6 +44,7 @@ class MainActivity : AppCompatActivity() {
         const val PREF_VOLUME_SWIPE = "volume_swipe"
         const val PREF_BRIGHTNESS_SWIPE = "brightness_swipe"
         private const val MAX_KEY_BACKLOG = 2
+        private const val HOLD_RISE_MS = 150L
     }
     // Key presses go through one thread so they reach the TV in the order they were tapped.
     private val keyExecutor = sendThread("key-send")
@@ -110,6 +112,10 @@ class MainActivity : AppCompatActivity() {
     private var exitTouchpadFn: (() -> Unit)? = null
     private var touchpadButtonTouch: View.OnTouchListener? = null
     private var remoteButtons: RemoteButtons? = null
+    // Null until the remote is set up; only used with Edit buttons on
+    private var editor: RemoteEditor? = null
+    private var holdMenu: HoldMenu? = null
+    private var builtEditing = false
     // Whose buttons those are; another TV means building them again
     private var builtForTv: String? = null
     private var fingerDown = false
@@ -172,6 +178,13 @@ class MainActivity : AppCompatActivity() {
         lastAppliedThemeId = ThemeManager.getActiveThemeId(this)
         buildRemoteButtons()
         applyTheme()
+        editor = RemoteEditor(this)
+        holdMenu = HoldMenu(this, editor!!)
+        findViewById<View>(R.id.pad_arrows).setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            setDpadSwapped(true)
+        }
+        findViewById<View>(R.id.pad_arrows).setOnLongClickListener { setDpadSwapped(true); true }
         applyPressAnimations(findViewById(android.R.id.content))
         if (!appPrefs.getBoolean("tour_pending", false)) maybeShowWhatsNew()
         setupTitlePicker(findViewById(R.id.tv_main_title))
@@ -400,6 +413,7 @@ class MainActivity : AppCompatActivity() {
         val layout = ButtonStore.load(appPrefs, tv)
         val find = actionFinder(appPrefs, client, tv, layout)
         builtForTv = tv
+        builtEditing = ButtonStore.editingOn(appPrefs)
         remoteButtons = RemoteButtons(findViewById(R.id.main_root), layout, find, client::loadCachedIcon, client::loadCachedColor)
     }
 
@@ -435,7 +449,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun refreshButtons() {
         val buttons = remoteButtons ?: return
-        if (fingerDown) { refreshPending = true; return }
+        if (fingerDown || editor?.isOpen == true) { refreshPending = true; return }
         refreshPending = false
         val changed = buttons.refresh(actionFinder(appPrefs, client, builtForTv, buttons.layout))
         if (changed.isEmpty()) return
@@ -443,13 +457,13 @@ class MainActivity : AppCompatActivity() {
         changed.forEach { ThemeManager.applyToRoot(it.cell, theme) }
         buttons.tint(theme, changed)
         buttons.ripple(rippleColor(theme), changed)
-        changed.forEach { wireButton(it.action!!, it.button!!) }
+        changed.forEach { wireButton(it) }
         paintStates()
     }
 
     private fun wireRemoteButtons() {
         val buttons = remoteButtons ?: return
-        buttons.slots.forEach { slot -> slot.action?.let { wireButton(it, slot.button!!) } }
+        buttons.slots.forEach { slot -> slot.action?.let { wireButton(slot) } }
         // Like Colors/Media: the ring stays until a tap lands outside it (dispatchTouchEvent)
         buttons.dpads.forEach { slot ->
             val button = slot.button!!
@@ -461,7 +475,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun wireButton(action: RemoteAction, button: View) {
+    private fun wireButton(slot: RemoteButtons.Slot) {
+        val action = slot.action!!
+        val button = slot.button!!
         val hold = action.hold
         if (hold === ActionHold.Touchpad) {
             remoteActions.touchpadButton(button)
@@ -472,7 +488,45 @@ class MainActivity : AppCompatActivity() {
         when (hold) {
             is ActionHold.LongPress -> button.setOnLongClickListener { hold.run(remoteActions); true }
             is ActionHold.Repeat -> repeatWhileHeld(button, hold.key(remoteActions))
-            else -> {}
+            else -> if (builtEditing) openMenuWhenHeld(slot, button) else button.setOnLongClickListener(null)
+        }
+    }
+
+    /** A button with no hold of its own opens its menu; while it is held it rises to say so. */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun openMenuWhenHeld(slot: RemoteButtons.Slot, button: View) {
+        var menuOpen = false
+        val rise = Runnable {
+            button.animate().scaleX(0.94f).scaleY(0.94f).setInterpolator(LinearInterpolator())
+                .setDuration((ViewConfiguration.getLongPressTimeout() - HOLD_RISE_MS).coerceAtLeast(0)).start()
+        }
+        button.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    menuOpen = false
+                    animPress(v)
+                    v.postDelayed(rise, HOLD_RISE_MS)
+                }
+                MotionEvent.ACTION_MOVE -> if (!menuOpen && (event.x < 0 || event.y < 0 || event.x > v.width || event.y > v.height)) {
+                    v.removeCallbacks(rise)
+                    animRelease(v)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.removeCallbacks(rise)
+                    if (!menuOpen) animRelease(v)
+                }
+            }
+            false
+        }
+        button.setOnLongClickListener {
+            val menu = holdMenu ?: return@setOnLongClickListener false
+            menuOpen = true
+            button.removeCallbacks(rise)
+            button.animate().cancel()
+            Sprung<View>(button, floatProperty("held", { it.scaleX }, { view, s -> view.scaleX = s; view.scaleY = s }),
+                BoardMotion.SCALE_STEP).to(1f, BoardMotion.POP)
+            menu.show(slot)
+            true
         }
     }
 
@@ -493,6 +547,50 @@ class MainActivity : AppCompatActivity() {
                 else -> false
             }
         }
+    }
+
+    // ── What the editor and the hold menu use ──────────────────────────────────
+
+    override val activity: AppCompatActivity get() = this
+    override val prefs: android.content.SharedPreferences get() = appPrefs
+    override val buttons: RemoteButtons get() = remoteButtons!!
+    override val padMode get() = appPrefs.getBoolean(PREF_PAD_INSTEAD_OF_DPAD, false)
+
+    override fun prepare() {
+        holdMenu?.dismiss()
+        closeFullRemoteModes()
+    }
+
+    override fun rebuild() = rebuildRemoteButtons()
+
+    override fun openShortcutSettings() = remoteActions.openShortcutSettings()
+
+    override fun editorClosed() {
+        if (refreshPending) window.decorView.post { refreshButtons() }
+    }
+
+    /** From a way in on another screen, or the TV's sheet: the editor works on the full remote. */
+    private fun openEditor() {
+        val editor = editor ?: return
+        if (!ButtonStore.editingOn(appPrefs) || TvStore.activeId(appPrefs) == null) return
+        if (LayoutStore.shown(appPrefs) != RemoteLayout.FULL) {
+            LayoutStore.fullForNow = TvStore.activeId(appPrefs)
+            applyRemoteLayout()
+        }
+        editor.open()
+    }
+
+    private val openRequested = Runnable {
+        if (RemoteEditor.requested && !isFinishing) {
+            RemoteEditor.requested = false
+            openEditor()
+        }
+    }
+
+    // The screen transition shows the plain remote first; only then does anything arrive on it
+    override fun onEnterAnimationComplete() {
+        super.onEnterAnimationComplete()
+        if (RemoteEditor.requested) window.decorView.post(openRequested)
     }
 
     // An app button can only tell that its app has gone from the TV's own list
@@ -556,8 +654,15 @@ class MainActivity : AppCompatActivity() {
         // Settings can have switched TVs, and each has its own buttons
         val tv = TvStore.activeId(appPrefs)
         val switched = tv != builtForTv
-        if (switched) forgetTvState()
-        if (switched || ButtonStore.load(appPrefs, tv) != remoteButtons?.layout) rebuildRemoteButtons()
+        if (switched) {
+            editor?.finishNow()
+            forgetTvState()
+        }
+        val open = editor?.isOpen == true
+        if (switched || !open && (ButtonStore.editingOn(appPrefs) != builtEditing ||
+                ButtonStore.load(appPrefs, tv) != remoteButtons?.layout)) rebuildRemoteButtons()
+        // In place behind the screen that is closing, so the layout is never seen to swap
+        if (RemoteEditor.requested) LayoutStore.fullForNow = tv
         applyRemoteLayout()
         configureRightPill()
         applyPadMode()
@@ -567,6 +672,9 @@ class MainActivity : AppCompatActivity() {
         else
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         refreshShortcuts()
+        editor?.resume()
+        // In case no transition was run to say when it ended
+        if (RemoteEditor.requested) window.decorView.postDelayed(openRequested, 700)
         // Restore cached values immediately so bars aren't empty while network fetches
         val cachedVolume = appPrefs.getInt("last_volume", -1)
         val cachedMuted  = appPrefs.getBoolean("last_muted", false)
@@ -588,6 +696,8 @@ class MainActivity : AppCompatActivity() {
         LowLatencyWifi.release()
         demoReceiver?.let { runCatching { unregisterReceiver(it) }; demoReceiver = null }
         super.onPause()
+        holdMenu?.dismiss()
+        editor?.pause()
         TvIpHeal.end()
         stopWatching?.invoke()
         stopWatching = null
@@ -1010,8 +1120,12 @@ class MainActivity : AppCompatActivity() {
             val activeId = TvStore.activeId(appPrefs)
             val items = tvs.map { Triple(it.id, it.name, it.id == activeId) } + Triple("__add", "Add another TV…", false)
             val view = LayoutStore.viewSwitchLabel(appPrefs)?.let { "__view" to it }
-            showPickerSheet("TVs", items, onLongPress = { id -> if (id != "__add") showTvActions(id) }, footer = view) { id ->
+            val edit = ("__edit" to "Edit remote").takeIf { ButtonStore.editingOn(appPrefs) }
+            showPickerSheet("TVs", items, onLongPress = { id -> if (id != "__add") showTvActions(id) },
+                footer = listOfNotNull(view, edit)) { id ->
                 when {
+                    // The sheet is on its way out by now
+                    id == "__edit" -> window.decorView.postDelayed({ openEditor() }, 80)
                     id == "__add" -> startActivity(android.content.Intent(this, SetupActivity::class.java)
                         .putExtra(SetupActivity.EXTRA_ADD_TV, true))
                     id == "__view" -> {

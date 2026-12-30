@@ -88,6 +88,7 @@ class LayoutActivity : AppCompatActivity() {
                 addView(text("Every button. All TVs start with this one.", 15f, theme.secondaryText),
                     LinearLayout.LayoutParams(-2, -2).also { it.topMargin = dp(3) })
             }, LinearLayout.LayoutParams(0, -2, 1f).also { it.marginStart = dp(16) })
+            if (ButtonStore.editingOn(prefs) && tv.id == TvStore.activeId(prefs)) addView(pencil(), LinearLayout.LayoutParams(dp(48), dp(48)))
         }
         content.addView(full, LinearLayout.LayoutParams(-1, -2).also { it.bottomMargin = dp(10) })
 
@@ -110,6 +111,19 @@ class LayoutActivity : AppCompatActivity() {
 
         if (chosen.hasThumbSide) content.addView(thumbRow(left),
             LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(10) })
+    }
+
+    private fun pencil() = android.widget.ImageButton(this).apply {
+        setImageResource(R.drawable.ic_kb_pen)
+        imageTintList = ColorStateList.valueOf(theme.primaryText)
+        background = RippleDrawable(ColorStateList.valueOf(rippleColor(theme)), null, null)
+        contentDescription = "Edit remote"
+        setOnClickListener {
+            RemoteEditor.requested = true
+            // Straight back to the remote, over this page and Settings
+            startActivity(android.content.Intent(context, MainActivity::class.java)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        }
     }
 
     /** A tappable card for [layout], outlined when it is the chosen one. */

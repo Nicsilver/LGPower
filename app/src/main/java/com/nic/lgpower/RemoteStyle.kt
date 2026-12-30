@@ -39,6 +39,14 @@ fun styleRemoteViews(root: View, theme: ThemeConfig, buttons: RemoteButtons) {
     }
     okBtn?.setTextColor(theme.primaryText)
     val density = root.resources.displayMetrics.density
+    root.findViewById<TextView>(R.id.pad_arrows)?.apply {
+        setTextColor(theme.primaryText)
+        background = RippleDrawable(ColorStateList.valueOf(rippleColor(theme)), GradientDrawable().apply {
+            cornerRadius = 24f * density
+            setColor(theme.windowBg)
+        }, null)
+        (layoutParams as android.widget.FrameLayout.LayoutParams).bottomMargin = (12 * density).toInt()
+    }
     root.findViewById<View>(R.id.pad_surface)?.let {
         styleTouchpad(it, root.findViewById(R.id.iv_pad_icon), theme, radiusDp = 28f)
     }
@@ -179,6 +187,8 @@ fun showPadMode(root: View, buttons: RemoteButtons, pad: Boolean, swapped: Boole
     root.findViewById<View>(R.id.dpad_group).visibility = if (pad && !swapped) View.GONE else View.VISIBLE
     root.findViewById<View>(R.id.pad_surface).visibility = if (pad && !swapped) View.VISIBLE else View.GONE
     buttons.showPadMode(pad)
+    root.findViewById<TextView>(R.id.pad_arrows).visibility =
+        if (pad && !swapped && buttons.dpads.isEmpty()) View.VISIBLE else View.GONE
 }
 
 /** The right pill's icons and level bar, which the channel buttons do without. */

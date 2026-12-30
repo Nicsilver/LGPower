@@ -196,6 +196,11 @@ class SettingsActivity : AppCompatActivity() {
                 startActivity(android.content.Intent(this@SettingsActivity, ExperimentalActivity::class.java))
             }
         }
+        // Back to the remote, which opens its editor once this screen has slid away
+        findViewById<View>(R.id.row_edit_remote).setOnClickListener {
+            RemoteEditor.requested = true
+            finish()
+        }
         findViewById<View>(R.id.row_remote_layouts).setOnClickListener {
             TvStore.activeId(prefs)?.let(::openLayouts)
         }
@@ -425,6 +430,9 @@ class SettingsActivity : AppCompatActivity() {
         findViewById<View>(R.id.divider_remote_layouts).visibility = visibility
         findViewById<View>(R.id.row_remote_layouts).visibility = visibility
         findViewById<TextView>(R.id.tv_current_layout).text = LayoutStore.chosen(prefs, tv).label
+        val editing = if (tv != null && ButtonStore.editingOn(prefs)) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.divider_edit_remote).visibility = editing
+        findViewById<View>(R.id.row_edit_remote).visibility = editing
     }
 
     private fun refreshTvRows() {

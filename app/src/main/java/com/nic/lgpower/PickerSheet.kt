@@ -14,7 +14,7 @@ fun Activity.showPickerSheet(
     title: String,
     items: List<Triple<String, String, Boolean>>,
     onLongPress: ((String) -> Unit)? = null,
-    footer: Pair<String, String>? = null,
+    footer: List<Pair<String, String>> = emptyList(),
     onSelect: (String) -> Unit
 ) {
     val dialog = Dialog(this)
@@ -102,9 +102,9 @@ fun Activity.showPickerSheet(
     items.forEach { (id, label, isActive) -> addRow(card, id, label, isActive, longPress = true) }
     container.addView(card)
     // A card of its own for what is not one of the choices above
-    if (footer != null) {
+    if (footer.isNotEmpty()) {
         val extra = newCard()
-        addRow(extra, footer.first, footer.second, isActive = false, longPress = false)
+        footer.forEach { (id, label) -> addRow(extra, id, label, isActive = false, longPress = false) }
         (extra.layoutParams as LinearLayout.LayoutParams).topMargin = (14 * d).toInt()
         container.addView(extra)
     }

@@ -204,6 +204,51 @@ class RemoteButtons(
         return changed
     }
 
+    /**
+     * The disc and the picture of [action] apart from each other, as the editor moves and sizes
+     * them. A button already on the remote is copied, with whatever is lit on it.
+     */
+    fun face(action: RemoteAction, theme: ThemeConfig, padMode: Boolean, parent: ViewGroup, key: Int): Face {
+        val real = (if (padMode && action.hold === ActionHold.Touchpad) dpads else slots)
+            .firstOrNull { it.key == key && it.action?.id == action.id }
+        val view = if (action.hold === ActionHold.Touchpad) {
+            surface(parent, if (padMode) R.drawable.ic_dpad else R.drawable.ic_touchpad, action.description).first
+        } else button(parent, action)
+        ThemeManager.applyToRoot(view, theme)
+        val made = Slot(ButtonPos(Zone.TOP, 0, 0), 0, LinearLayout(context))
+        made.action = action
+        made.button = view
+        made.icon = (view as? ViewGroup)?.getChildAt(1) as? ImageView
+        tint(theme, listOf(made))
+        fun copy(of: View?) = of?.background?.constantState?.newDrawable()?.mutate()
+        val disc: View
+        val icon: View
+        if (view is ViewGroup) {
+            val surface = view.getChildAt(0)
+            val picture = view.getChildAt(1) as ImageView
+            disc = surface
+            view.removeAllViews()
+            icon = picture
+            real?.icon?.imageTintList?.let { picture.imageTintList = it }
+        } else {
+            disc = view
+            icon = view
+            if (view is ImageButton) (real?.button as? ImageButton)?.imageTintList?.let { view.imageTintList = it }
+        }
+        val background = copy((real?.button as? ViewGroup)?.getChildAt(0) ?: real?.button) ?: disc.background
+        icon.background = null
+        icon.foreground = null
+        icon.stateListAnimator = null
+        icon.isClickable = false
+        icon.isFocusable = false
+        icon.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        val picture = action.icon is ActionIcon.App && (view as? ImageButton)?.drawable is android.graphics.drawable.BitmapDrawable
+        return Face(background, icon, picture, if (action.available) 1f else 0.4f)
+    }
+
+    /** [picture] is an app's own icon, which grows and shrinks with its disc; other icons keep their size. */
+    class Face(val disc: android.graphics.drawable.Drawable?, val icon: View, val picture: Boolean, val alpha: Float)
+
     private fun look(action: RemoteAction) = Look(action.label, action.available,
         (action.icon as? ActionIcon.App)?.let { appIcon(it.appId) != null } ?: false)
 

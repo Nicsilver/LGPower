@@ -28,8 +28,7 @@ class ExperimentalActivity : AppCompatActivity() {
     }
 
     companion object {
-        /** Off until there is an editor, so no build shows a switch that does nothing. */
-        private const val EDIT_BUTTONS_READY = false
+        private const val EDIT_BUTTONS_READY = true
 
         /** Without a single feature on the page, Settings leaves its row out. */
         const val hasFeatures = EDIT_BUTTONS_READY

@@ -23,9 +23,21 @@ class ButtonStoreTest {
         assertEquals(before, prefs.map)
     }
 
+    @Test fun switchedOffShowsTheDefaultAndKeepsWhatWasSaved() {
+        val a = tv("Living room", "10.0.0.1")
+        val mine = default.replace(ButtonPos(Zone.TOP, 0, 2), "guide")
+        ButtonStore.setEditingOn(prefs, true)
+        ButtonStore.save(prefs, a.id, mine)
+        ButtonStore.setEditingOn(prefs, false)
+        assertEquals(default, ButtonStore.load(prefs, a.id))
+        ButtonStore.setEditingOn(prefs, true)
+        assertEquals(mine, ButtonStore.load(prefs, a.id))
+    }
+
     @Test fun eachTvKeepsItsOwnUntilResetOrRemoved() {
         val a = tv("Living room", "10.0.0.1")
         val b = tv("Bedroom", "10.0.0.2")
+        ButtonStore.setEditingOn(prefs, true)
         val mine = default.replace(ButtonPos(Zone.TOP, 0, 2), "app:netflix", "Netflix").remove(ButtonPos(Zone.DIAL, 0, 1))
         ButtonStore.save(prefs, a.id, mine)
         assertEquals(mine, ButtonStore.load(prefs, a.id))

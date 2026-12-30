@@ -14,6 +14,12 @@
     android:background="#000000"
     android:fillViewport="true">
 
+    <!-- The editor lays its board over the remote in here, so the two scroll as one -->
+    <FrameLayout
+        android:id="@+id/remote_page"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
@@ -212,6 +218,19 @@
                         android:alpha="0.45"
                         android:src="@drawable/ic_touchpad"
                         android:importantForAccessibility="no" />
+
+                    <!-- Only where no button is left that could bring the arrows back -->
+                    <TextView
+                        android:id="@+id/pad_arrows"
+                        android:layout_width="wrap_content"
+                        android:layout_height="48dp"
+                        android:layout_gravity="bottom|center_horizontal"
+                        android:gravity="center"
+                        android:paddingHorizontal="20dp"
+                        android:text="Arrows"
+                        android:textSize="13sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
 
                 </FrameLayout>
 
@@ -615,6 +634,8 @@
         </FrameLayout>
 
     </LinearLayout>
+
+    </FrameLayout>
 </com.nic.lgpower.RemoteScroll>
 
 <!-- Numpad mode — chrome-less dialer, swaps with the main remote via the 123 / Remote toggle -->

@@ -21,4 +21,12 @@
     <item name="btn_numpad" type="id" />
     <item name="btn_colors" type="id" />
     <item name="btn_sound" type="id" />
+    <item name="board_fade" type="id" />
+    <!-- A screen reader's actions on a button in the editor -->
+    <item name="cell_left" type="id" />
+    <item name="cell_right" type="id" />
+    <item name="cell_up" type="id" />
+    <item name="cell_down" type="id" />
+    <item name="cell_remove" type="id" />
+    <item name="cell_swap" type="id" />
 </resources>

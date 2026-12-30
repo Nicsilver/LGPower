@@ -18,8 +18,9 @@ object ButtonStore {
 
     fun setEditingOn(prefs: SharedPreferences, on: Boolean) = prefs.edit().putBoolean(EDITING, on).apply()
 
+    /** With the switch off this is the default, and what was saved waits for it to be on again. */
     fun load(prefs: SharedPreferences, tvId: String?): ButtonLayout =
-        decode(tvId?.let { prefs.getString("${LAYOUT}_$it", null) })
+        if (!editingOn(prefs)) ButtonLayout.DEFAULT else decode(tvId?.let { prefs.getString("${LAYOUT}_$it", null) })
 
     /** The default is not written, so a TV on it follows the default if that ever changes. */
     fun save(prefs: SharedPreferences, tvId: String, layout: ButtonLayout) {
