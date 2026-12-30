@@ -1090,18 +1090,14 @@ class MainActivity : AppCompatActivity() {
         override fun stepVolume(up: Boolean) { tick(); volumeActions.step(up) }
         override fun stepBrightness(up: Boolean) { tick(); this@MainActivity.stepBrightness(if (up) 5 else -5) }
         override fun liveTv() = sendCommand { client.launchApp(LIVE_TV_APP) }
-        override fun switchInput(inputId: String) {
-            tick()
-            sendCommand { client.switchInput(inputId) }
-        }
+        // The antenna is listed with the inputs but is an app to webOS
+        override fun switchInput(inputId: String) =
+            sendCommand { if (inputId == LIVE_TV_APP) client.launchApp(inputId) else client.switchInput(inputId) }
         override fun screenOff() = turnScreenOff()
         override fun openPictureModes() { tick(); showPicturePicker() }
         override fun openSoundModes() { tick(); showSoundPicker() }
-        override fun setPictureMode(mode: String) { tick(); this@MainActivity.setPictureMode(mode) }
-        override fun setSoundMode(mode: String) {
-            tick()
-            sendCommand { client.setSoundMode(mode) }
-        }
+        override fun setPictureMode(mode: String) = this@MainActivity.setPictureMode(mode)
+        override fun setSoundMode(mode: String) = sendCommand { client.setSoundMode(mode) }
         override fun openColorKeys() { tick(); openSlideRow(R.id.color_buttons_row) }
         override fun openMediaKeys() { tick(); openSlideRow(R.id.media_buttons_row) }
         override fun openNumpad() { tick(); setNumpadMode(true) }
