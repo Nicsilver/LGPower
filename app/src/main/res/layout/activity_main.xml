@@ -6,7 +6,7 @@
     android:layout_height="match_parent"
     android:background="#000000">
 
-<ScrollView
+<com.nic.lgpower.RemoteScroll
     android:id="@+id/main_scroll"
     android:tag="window_bg"
     android:layout_width="match_parent"
@@ -615,7 +615,7 @@
         </FrameLayout>
 
     </LinearLayout>
-</ScrollView>
+</com.nic.lgpower.RemoteScroll>
 
 <!-- Numpad mode — chrome-less dialer, swaps with the main remote via the 123 / Remote toggle -->
 <ScrollView

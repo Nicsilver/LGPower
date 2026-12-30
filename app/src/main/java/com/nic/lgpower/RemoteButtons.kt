@@ -53,7 +53,8 @@ class RemoteButtons(
     private var find: (String) -> RemoteAction?,
     private val appIcon: (String) -> Bitmap?,
     private val appColor: (String) -> Int?,
-    private val screenDp: Float = root.resources.configuration.screenWidthDp.toFloat()
+    private val screenDp: Float = root.resources.configuration.screenWidthDp.toFloat(),
+    private val screenPx: Int = root.resources.displayMetrics.widthPixels
 ) {
     /**
      * One place on the remote and the cell that fills it; an empty dial place has no [action].
@@ -80,6 +81,8 @@ class RemoteButtons(
     private val density = context.resources.displayMetrics.density
     private val margin = context.resources.getDimension(R.dimen.main_pad_h) / density
     private val claimed = HashSet<Int>()
+    private val gapDp = context.resources.getDimension(R.dimen.power_row_gap) / density
+    private val measure = TextNameMeasure(context)
 
     private class Size(val button: Float, val labelGap: Float, val oneLine: Boolean = false)
 
@@ -87,6 +90,71 @@ class RemoteButtons(
         fillTop()
         fillDial()
         fillBottom()
+        name()
+        (root.findViewById<View>(R.id.main_scroll) as? RemoteScroll)?.beforeMeasure = ::fitHeight
+    }
+
+    /**
+     * Second rows can be more than the screen holds, and then their areas lose the names. The same
+     * rule is in [slots].
+     */
+    private fun fitHeight(width: Int, height: Int) {
+        val tall = Zone.values().filter { it != Zone.DIAL && layout.rows(it).size > 1 }
+        if (tall.isEmpty()) return
+        val labels = (slots + dpads).filter { it.pos.zone in tall }.map { it.cell.findViewById<TextView>(R.id.remote_label) }
+        fun show(named: Boolean) = labels.forEach {
+            val visibility = when {
+                !named -> View.GONE
+                it.text.isBlank() -> View.INVISIBLE
+                else -> View.VISIBLE
+            }
+            if (it.visibility != visibility) it.visibility = visibility
+        }
+        show(true)
+        val content = (root.findViewById<ViewGroup>(R.id.main_scroll)).getChildAt(0)
+        content.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        if (content.measuredHeight > height) show(false)
+    }
+
+    /**
+     * What is written under each button. The usual rows keep their words as they are; any other row
+     * fits them into its cells, see [fitNames].
+     */
+    private fun name() {
+        (slots + dpads).filter { it.action != null }.groupBy { Triple(it.pos.zone, it.pos.row, it in dpads) }
+            .forEach { (place, row) ->
+                val (zone, index) = place
+                val dialDefault = { slot: Slot -> slot.action!!.id == ButtonLayout.DEFAULT.dial[slot.pos.index] }
+                val names = row.map { slot -> if (slot in dpads) ButtonName("D-pad") else slot.action!!.underName() }
+                val inner = screenPx - 2 * px(margin)
+                val fitted = when (zone) {
+                    Zone.DIAL -> row.mapIndexed { i, slot ->
+                        if (dialDefault(slot)) null else fitNames(listOf(names[i]), px(DIAL_BUTTON), measure)[0]
+                    }
+                    Zone.TOP -> topPlan(layout.top[index], screenDp, margin, gapDp).fit
+                        ?.let { fitNames(rowNames(zone, index, names, row), px(it.button + it.gap), measure) }
+                    Zone.BOTTOM -> bottomPlan(layout.bottom[index], screenDp, margin).takeIf { !it.asAlways }?.let { plan ->
+                        val over = plan.fit?.let { px(max(0f, margin - it.side)) } ?: 0
+                        val cells = max(layout.bottom[index].size, ButtonLayout.DEFAULT.bottom[0].size)
+                        fitNames(rowNames(zone, index, names, row), (inner + 2 * over) / cells, measure)
+                    }
+                }
+                row.forEachIndexed { i, slot ->
+                    val label = slot.cell.findViewById<TextView>(R.id.remote_label)
+                    val fit = fitted?.getOrNull(i)
+                    val text = fit?.text ?: names[i]?.text ?: ""
+                    if (fit != null && fit.sp != NAME_SP) label.setNameSize(fit.sp)
+                    label.text = text.ifEmpty { " " }
+                    label.visibility = if (text.isEmpty()) View.INVISIBLE else View.VISIBLE
+                }
+            }
+    }
+
+    // The row's names in the order of the layout, which is what decides the size they all get
+    private fun rowNames(zone: Zone, index: Int, names: List<ButtonName?>, row: List<Slot>): List<ButtonName?> {
+        val byPlace = row.indices.associate { row[it].pos.index to names[it] }
+        return layout.rows(zone)[index].indices.map { byPlace[it] }
     }
 
     fun views(actionId: String): List<View> = slots.filter { it.action?.id == actionId }.mapNotNull { it.button }
@@ -119,7 +187,7 @@ class RemoteButtons(
      */
     fun refresh(find: (String) -> RemoteAction?): List<Slot> {
         this.find = find
-        return slots.filter { slot ->
+        val changed = slots.filter { slot ->
             val old = slot.action ?: return@filter false
             val action = find(old.id) ?: return@filter false
             slot.action = action
@@ -129,10 +197,11 @@ class RemoteButtons(
             val button = button(slot.cell, action)
             slot.cell.addView(button, 0, params)
             slot.button = button
-            slot.cell.findViewById<TextView>(R.id.remote_label).text = action.label
             show(slot, action)
             true
         }
+        if (changed.isNotEmpty()) name()
+        return changed
     }
 
     private fun look(action: RemoteAction) = Look(action.label, action.available,
@@ -153,7 +222,7 @@ class RemoteButtons(
         rows.removeAllViews()
         val gap = context.resources.getDimensionPixelSize(R.dimen.power_row_gap)
         layout.top.forEachIndexed { index, ids ->
-            val fit = rowFit(ids.size, ButtonLayout.DEFAULT.top[0].size, screenDp, margin, 68f)
+            val fit = topPlan(ids, screenDp, margin, gapDp).fit
             // Top aligned: a label that wraps at a large font size must not lift its button
             val row = row().apply { isBaselineAligned = false; gravity = Gravity.TOP }
             ids.forEachIndexed { i, id ->
@@ -189,7 +258,7 @@ class RemoteButtons(
         rows.removeAllViews()
         val usual = ButtonLayout.DEFAULT.bottom[0].size
         layout.bottom.forEachIndexed { index, ids ->
-            val fit = rowFit(ids.size, usual, screenDp, margin, 56f)
+            val fit = bottomPlan(ids, screenDp, margin).fit
             // A row with fewer keeps the usual spacing and stays together in the middle
             val row = row().apply { weightSum = max(ids.size, usual).toFloat(); gravity = Gravity.CENTER_HORIZONTAL }
             ids.forEachIndexed { i, id ->
@@ -302,6 +371,7 @@ class RemoteButtons(
             it.text = text
             // Longer words would not fit inside the circle at the size "123" has
             if (text.length > 3) it.textSize = 11f
+            if (action.id.startsWith(ButtonActions.DIGIT_PREFIX)) it.textSize = 22f
         }
         val button: View = when (val icon = action.icon) {
             is ActionIcon.Image -> image().apply { setImageResource(icon.res) }
@@ -314,7 +384,7 @@ class RemoteButtons(
                     val inset = px(12f)
                     setPadding(inset, inset, inset, inset)
                 }
-            } ?: word(action.name.take(2))
+            } ?: word(action.name.take(1))
         }
         button.contentDescription = action.description
         // A fill of its own has no theme tag, which would paint the theme's colour over it

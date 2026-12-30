@@ -42,6 +42,8 @@ class RemoteAction(
     val icon: ActionIcon,
     /** The word under the button, and what a screen reader says for it. */
     val label: String = name,
+    /** Said instead of [label] where that does not fit under the button. */
+    val short: String = shortFor(id, label),
     val description: String = name,
     /** A fill of its own in place of the theme's button colour. */
     val fill: Int? = null,
@@ -52,11 +54,25 @@ class RemoteAction(
     val tap: RemoteActions.() -> Unit
 )
 
+private val SHORT_NAMES = mapOf(
+    "power_ir" to "IR", "screen_off" to "Screen", "keyboard" to "Keys", "touchpad" to "Pad", "play_pause" to "Play",
+    "numpad" to "Num", "colors" to "Color", "channel_list" to "List", "subtitles" to "Subs", "forward" to "Fwd",
+    "rewind" to "Rew", "brightness_up" to "Bri +", "brightness_down" to "Bri −", "live_tv" to "Live", "service_menu" to "SVC"
+)
+
+// A mode's short name is the mode alone, anything else its first word
+private fun shortFor(id: String, label: String) = SHORT_NAMES[id]
+    ?: if (": " in label) label.substringAfter(": ") else label.substringBefore(' ')
+
+/** What goes under [this] button, or nothing: a digit is already on it, and big. */
+fun RemoteAction.underName(): ButtonName? = if (id.startsWith(ButtonActions.DIGIT_PREFIX)) null else ButtonName(label, short)
+
 /** Every action a button can have. */
 object ButtonActions {
 
     const val POWER = "power"
     const val APP_PREFIX = "app:"
+    const val DIGIT_PREFIX = "digit_"
     const val INPUT_PREFIX = "input:"
     const val SOUND_PREFIX = "sound_mode:"
     const val PICTURE_PREFIX = "picture_mode:"
@@ -76,7 +92,7 @@ object ButtonActions {
             hold = ActionHold.LongPress("Home") { press("HOME") }) { press("MENU") },
         RemoteAction("back", "Back", ActionGroup.TV, ActionIcon.Image(R.drawable.ic_back),
             hold = ActionHold.LongPress("Exit") { press("EXIT") }) { press("BACK") },
-        key("exit", "Exit", ActionGroup.TV, ActionIcon.Word("EXIT"), "EXIT"),
+        key("exit", "Exit", ActionGroup.TV, ActionIcon.Image(R.drawable.ic_exit), "EXIT"),
         RemoteAction("service_menu", "Service menu", ActionGroup.TV, ActionIcon.Word("SVC"), label = "Service",
             needs = setOf(Need.TV_SUPPORT)) { openServiceMenu() }
     )
@@ -90,18 +106,18 @@ object ButtonActions {
     )
 
     private val watch = listOf(
-        key("guide", "Guide", ActionGroup.WATCH, ActionIcon.Word("GUIDE"), "GUIDE"),
-        key("info", "Info", ActionGroup.WATCH, ActionIcon.Word("INFO"), "INFO"),
-        RemoteAction("live_tv", "Live TV", ActionGroup.WATCH, ActionIcon.Word("LIVE")) { liveTv() },
-        key("channel_list", "Channel list", ActionGroup.WATCH, ActionIcon.Word("LIST"), "LIST", label = "Channels"),
+        key("guide", "Guide", ActionGroup.WATCH, ActionIcon.Image(R.drawable.ic_guide), "GUIDE"),
+        key("info", "Info", ActionGroup.WATCH, ActionIcon.Image(R.drawable.ic_info), "INFO"),
+        RemoteAction("live_tv", "Live TV", ActionGroup.WATCH, ActionIcon.Image(R.drawable.ic_live_tv)) { liveTv() },
+        key("channel_list", "Channel list", ActionGroup.WATCH, ActionIcon.Image(R.drawable.ic_channel_list), "LIST", label = "Channels"),
         RemoteAction("channel_up", "Channel up", ActionGroup.WATCH, ActionIcon.Image(R.drawable.ic_channel_up),
             label = "CH +") { channel(true) },
         RemoteAction("channel_down", "Channel down", ActionGroup.WATCH, ActionIcon.Image(R.drawable.ic_channel_down),
             label = "CH −") { channel(false) },
-        key("subtitles", "Subtitles", ActionGroup.WATCH, ActionIcon.Word("CC"), "CC")
+        key("subtitles", "Subtitles", ActionGroup.WATCH, ActionIcon.Image(R.drawable.ic_subtitles), "CC")
     )
 
-    private val numbers = (0..9).map { key("digit_$it", "$it", ActionGroup.NUMBERS, ActionIcon.Word("$it"), "$it") } +
+    private val numbers = (0..9).map { key("$DIGIT_PREFIX$it", "$it", ActionGroup.NUMBERS, ActionIcon.Word("$it"), "$it") } +
         key("dash", "Dash", ActionGroup.NUMBERS, ActionIcon.Word("–"), "DASH")
 
     private val playback = listOf(

@@ -139,7 +139,8 @@ fun Activity.fullRemotePicture(tvId: String, tvName: String, theme: ThemeConfig)
     val root = LayoutInflater.from(this).inflate(R.layout.activity_main, null)
     val layout = ButtonStore.load(prefs, tvId)
     val buttons = RemoteButtons(root, layout, actionFinder(prefs, client, tvId, layout), client::loadCachedIcon,
-        client::loadCachedColor, screenDp = REF_WIDTH.toFloat())
+        client::loadCachedColor, screenDp = REF_WIDTH.toFloat(),
+        screenPx = (REF_WIDTH * resources.displayMetrics.density).roundToInt())
     styleRemoteViews(root, theme, buttons)
     root.findViewById<TextView>(R.id.tv_main_title).apply { styleRemoteTitle(this, theme); text = tvName }
     fillShortcutRows(root.findViewById(R.id.shortcuts_row), client.loadShortcuts(tvId), theme, client::loadCachedColor, null)

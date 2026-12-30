@@ -13,6 +13,7 @@ android {
         targetSdk 36
         versionCode 57
         versionName "1.44.2"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -57,4 +58,6 @@ dependencies {
     testImplementation 'junit:junit:4.13.2'
     // android.jar's org.json is a stub on the JVM
     testImplementation 'org.json:json:20231013'
+    androidTestImplementation 'androidx.test:runner:1.5.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.1.5'
 }
