@@ -655,7 +655,7 @@ class MainActivity : AppCompatActivity(), EditorScreen {
         val tv = TvStore.activeId(appPrefs)
         val switched = tv != builtForTv
         if (switched) {
-            editor?.finishNow()
+            editor?.tvChanged()
             forgetTvState()
         }
         val open = editor?.isOpen == true

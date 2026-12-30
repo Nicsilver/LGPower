@@ -80,7 +80,9 @@ class HoldMenu(private val screen: EditorScreen, private val editor: RemoteEdito
     private val activity: AppCompatActivity = screen.activity
     private var open: Open? = null
 
-    private class Open(val layer: Layer, val veil: HoleVeil, val menu: FrameLayout, val button: View) {
+    private class Open(val layer: Layer, val veil: HoleVeil, val menu: FrameLayout,
+                       /** What a screen reader must not reach, with how it was. */
+                       val behind: List<Pair<View, Int>>) {
         lateinit var scale: Sprung<View>
         var chosen = false
     }
@@ -188,7 +190,7 @@ class HoldMenu(private val screen: EditorScreen, private val editor: RemoteEdito
             })
         }
         row("All buttons", true) { choose { editor.pickFor(slot.key) } }
-        row("Edit whole remote", true) { choose(keepVeil = false) { editor.open(fromVeil = VEIL) } }
+        row("Edit whole remote", true) { choose(toEditor = true) { editor.open(veiled = true) } }
         if (screen.buttons.layout.posOf(slot.key)?.let { screen.buttons.layout.remove(it) !== screen.buttons.layout } == true)
             row("Remove", false) { choose { editor.removeFromMenu(slot.key) } }
 
@@ -227,9 +229,13 @@ class HoldMenu(private val screen: EditorScreen, private val editor: RemoteEdito
         })
         menu.pivotX = cx - left
         menu.pivotY = cy - max(0, top)
+        val behind = (0 until root.childCount).map { root.getChildAt(it) }.map { it to it.importantForAccessibility }
+        behind.forEach { (view, _) -> view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
         root.addView(layer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
-        val now = Open(layer, veil, menu, button)
+        // The editor and Remove are a tap away, and the menu has a moment to spare once it stands
+        layer.postScaled(400) { if (open?.layer === layer) editor.warm() }
+        val now = Open(layer, veil, menu, behind)
         now.scale = Sprung(menu as View, floatProperty("menu", { it.scaleX }, { v, s -> v.scaleX = s; v.scaleY = s }), BoardMotion.SCALE_STEP)
         open = now
         veil.fadeTo(VEIL)
@@ -263,8 +269,8 @@ class HoldMenu(private val screen: EditorScreen, private val editor: RemoteEdito
         parent.addView(face.icon.apply { alpha = face.alpha }, FrameLayout.LayoutParams(side, side))
         tile.addView(parent, LinearLayout.LayoutParams(side, side))
         tile.addView(TextView(activity).apply {
-            text = action.short.ifEmpty { action.name }
             textSize = 11f
+            text = action.name.takeIf { paint.measureText(it) <= dp0(66f) } ?: action.short.ifEmpty { action.name }
             setTextColor(theme.secondaryText)
             maxLines = 1
             gravity = Gravity.CENTER
@@ -282,30 +288,32 @@ class HoldMenu(private val screen: EditorScreen, private val editor: RemoteEdito
     }
 
     /** The ripple is seen, then the menu goes and the choice starts in the same frame. */
-    private fun choose(keepVeil: Boolean = true, act: () -> Unit) {
+    private fun choose(toEditor: Boolean = false, act: () -> Unit) {
         val now = open ?: return
         if (now.chosen) return
         now.chosen = true
         now.layer.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         val go = Runnable {
             if (open !== now) return@Runnable
-            // The editor's own veil carries straight on from this one
-            if (!keepVeil) now.veil.alpha = 0f
-            dismiss()
+            dismiss(toEditor)
             act()
         }
         if (BoardMotion.moves()) now.layer.postDelayed(go, ROW_WAIT_MS) else go.run()
     }
 
-    fun dismiss() {
+    fun dismiss() = dismiss(toEditor = false)
+
+    private fun dismiss(toEditor: Boolean) {
         val now = open ?: return
         open = null
+        now.behind.forEach { (view, was) -> view.importantForAccessibility = was }
         back.remove()
         back.isEnabled = false
         now.layer.gone = true
         now.layer.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         if (BoardMotion.moves()) now.scale.to(0.85f, BoardMotion.SETTLE)
-        now.veil.fadeTo(0f)
+        val from = now.veil.alpha
+        now.veil.fadeTo(0f, each = if (toEditor && from > 0f) { alpha -> editor.underVeil(alpha, from) } else null)
         now.menu.fadeTo(0f, then = { (now.layer.parent as? ViewGroup)?.let { it.post { it.removeView(now.layer) } } })
     }
 

@@ -12,11 +12,23 @@ import kotlin.math.roundToInt
 fun TextView.setNameSize(sp: Float) = setTextSize(TypedValue.COMPLEX_UNIT_PX,
     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, resources.displayMetrics).roundToInt().toFloat())
 
-/** Measures names with the very TextView the remote uses for them. */
+private val sizes = HashMap<Triple<String, Float, Int>, Pair<Int, Int>>()
+private var sizesFor: Any? = null
+
+/**
+ * Measures names with the very TextView the remote uses for them. What has been measured is kept for
+ * as long as text comes out the same, as measuring is most of the work of opening the editor.
+ */
 class TextNameMeasure(context: Context) : NameMeasure {
     private val label = (LayoutInflater.from(context).inflate(R.layout.remote_cell, null) as View)
         .findViewById<TextView>(R.id.remote_label)
-    private val sizes = HashMap<Triple<String, Float, Int>, Pair<Int, Int>>()
+
+    init {
+        val config = context.resources.configuration
+        val text = listOf(config.fontScale, config.densityDpi, config.locales)
+        if (text != sizesFor) sizes.clear()
+        sizesFor = text
+    }
 
     override fun size(text: String, sp: Float, maxWidth: Int) = sizes.getOrPut(Triple(text, sp, maxWidth)) {
         label.setNameSize(sp)

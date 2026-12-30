@@ -38,14 +38,14 @@ fun View.postScaled(ms: Long, action: Runnable) = postDelayed(action, (ms * anim
 
 /**
  * Fades to [to] after [delay]. Unlike everything that travels or scales this stays when animations
- * are removed, so a change is still seen to happen.
+ * are removed, so a change is still seen to happen. [each] hears of every step on the way.
  */
-fun View.fadeTo(to: Float, delay: Long = 0, duration: Long = BoardMotion.FADE_MS, then: Runnable? = null) {
+fun View.fadeTo(to: Float, delay: Long = 0, duration: Long = BoardMotion.FADE_MS, each: ((Float) -> Unit)? = null, then: Runnable? = null) {
     (getTag(R.id.board_fade) as? Choreographer.FrameCallback)?.let { Choreographer.getInstance().removeFrameCallback(it) }
     setTag(R.id.board_fade, null)
     animate().cancel()
     if (BoardMotion.moves()) {
-        animate().alpha(to).setStartDelay(delay).setDuration(duration).setInterpolator(DECELERATE)
+        animate().setUpdateListener(each?.let { { _ -> it(alpha) } }).alpha(to).setStartDelay(delay).setDuration(duration).setInterpolator(DECELERATE)
             .withEndAction(then).start()
         return
     }
@@ -56,6 +56,7 @@ fun View.fadeTo(to: Float, delay: Long = 0, duration: Long = BoardMotion.FADE_MS
             if (began == 0L) began = now
             val t = ((now - began) / 1_000_000f / BoardMotion.FADE_MS).coerceAtMost(1f)
             alpha = from + (to - from) * DECELERATE.getInterpolation(t)
+            each?.invoke(alpha)
             if (t < 1f) Choreographer.getInstance().postFrameCallback(this) else then?.run()
         }
     }
@@ -79,6 +80,12 @@ class Sprung<T>(private val target: T, private val property: FloatPropertyCompat
             spring.setStartVelocity(velocity)
         }
         spring.animateToFinalPosition(value)
+    }
+
+    /** Leaves it where it is. */
+    fun stop() {
+        spring.cancel()
+        goal = property.getValue(target)
     }
 
     fun set(value: Float) {

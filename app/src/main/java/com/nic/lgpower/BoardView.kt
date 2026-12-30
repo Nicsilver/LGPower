@@ -22,6 +22,9 @@ private const val WIGGLE_DEGREES = 2.0f
 private const val WIGGLE_IDLE_MS = 30_000L
 private const val SLID_STILL_MS = 250L
 private const val FAR_DP = 250f
+private const val SHRINK_WAIT_MS = 400L
+private const val PLUS_GAP_DP = 10f
+private const val FLIGHT_MS = 450L
 
 /** What a screen reader can do with a button on the board. */
 enum class CellAction(val label: String) {
@@ -115,10 +118,8 @@ class BoardView(context: Context, val theme: ThemeConfig, private val host: Boar
         this.board = board
         this.layout = layout
         val animate = how.animate
-        if (held == 0 && pageHeight != board.contentHeight) {
-            pageHeight = board.contentHeight
-            requestLayout()
-        }
+        // Shorter only once everything has come up, or the scroll would jump to its new end at once
+        if (held == 0) if (animate && board.contentHeight < pageHeight) postScaled(SHRINK_WAIT_MS) { fitHeight() } else fitHeight()
         val wanted = board.spots.filter { it.key != 0 }.associateBy { it.key }
 
         cells.keys.filter { it !in wanted && it != held }.toList().forEach { key -> leave(cells.remove(key)!!, animate) }
@@ -153,6 +154,8 @@ class BoardView(context: Context, val theme: ThemeConfig, private val host: Boar
                     val delay = how.popDelay(key)
                     val born_ = cell
                     postScaled(delay) {
+                        // Taken away again before it was seen
+                        if (cells[key] !== born_) return@postScaled
                         born_.popped.to(1f, BoardMotion.POP)
                         born_.fadeTo(1f)
                         if (badged && editing) born_.badged.to(1f, BoardMotion.POP)
@@ -173,6 +176,13 @@ class BoardView(context: Context, val theme: ThemeConfig, private val host: Boar
         }
         showPluses(animate)
         showHoles(animate)
+    }
+
+    private fun fitHeight() {
+        val height = board?.contentHeight ?: return
+        if (held != 0 || pageHeight == height) return
+        pageHeight = height
+        requestLayout()
     }
 
     private fun arrange(cell: BoardCell, spot: Spot, born: Boolean, how: BoardChange) {
@@ -203,7 +213,10 @@ class BoardView(context: Context, val theme: ThemeConfig, private val host: Boar
             return
         }
         val spring = if (hypot(dx, dy) > dpPx(FAR_DP)) BoardMotion.PAGE else how.moveSpring
+        val places = board
         val go = Runnable {
+            // Picked up, removed or sent elsewhere while it waited
+            if (cell.key == held || cells[cell.key] !== cell || this.board !== places) return@Runnable
             cell.x.to(x, spring)
             cell.y.to(y, spring)
             cell.size.to(spot.disc, BoardMotion.SETTLE)
@@ -238,9 +251,9 @@ class BoardView(context: Context, val theme: ThemeConfig, private val host: Boar
             // Beside the row, in whatever margin it leaves; the row never moves for it
             val free = width - row.right
             val diameter = if (row.count == 0) dpPx(40f).toFloat()
-                           else min(dpPx(40f).toFloat(), max(dpPx(24f).toFloat(), free - dpPx(4f)))
+                           else (free - dpPx(3f)).coerceIn(dpPx(16f).toFloat(), dpPx(40f).toFloat())
             val x = if (row.count == 0) width / 2f
-                    else min(row.right + free / 2, width - max(diameter / 2, dpPx(12f).toFloat()))
+                    else row.right + min((free - diameter) / 2, dpPx(PLUS_GAP_DP).toFloat()) + diameter / 2
             val height = max(dpPx(48f).toFloat(), row.bottom - row.top)
             ring(pluses, key, true, x, row.cy, dpPx(40f), height.toInt(), diameter, animate) {
                 val where = if (row.zone == Zone.TOP) "top" else "bottom"
@@ -326,10 +339,13 @@ class BoardView(context: Context, val theme: ThemeConfig, private val host: Boar
 
     // ── Becoming an editor and back ────────────────────────────────────────────
 
-    /** Badges in reading order, then the pluses, over a remote that does not move. */
-    fun enterEditing(animate: Boolean) {
+    /**
+     * Badges in reading order, then the pluses, over a remote that does not move. [dimming] false
+     * leaves the veil to [underVeil].
+     */
+    fun enterEditing(animate: Boolean, dimming: Boolean = true) {
         editing = true
-        if (animate) veil.fadeTo(VEIL) else veil.alpha = VEIL
+        if (!animate) veil.alpha = VEIL else if (dimming) veil.fadeTo(VEIL)
         val board = board ?: return
         val together = !BoardMotion.moves()
         board.spots.filter { it.key != 0 }.mapNotNull { cells[it.key] }.forEachIndexed { i, cell ->
@@ -366,9 +382,14 @@ class BoardView(context: Context, val theme: ThemeConfig, private val host: Boar
         showHoles(true)
     }
 
-    /** The hold menu's veil goes straight on into the editor's. */
-    fun startVeil(alpha: Float) {
-        veil.alpha = alpha
+    /**
+     * The hold menu's veil, over all of this and now [above], gives way to the editor's own. The two
+     * together let through what the one on its own would, so the dial stays dimmed as it is while
+     * the buttons come up out of it.
+     */
+    fun underVeil(above: Float, from: Float) {
+        val through = 1f - VEIL + (VEIL - from) * above / from
+        veil.alpha = (1f - through / (1f - above)).coerceIn(0f, 1f)
     }
 
     /** How much of the editor is left while Back is being swiped: 1 is all of it. */
@@ -511,11 +532,22 @@ class BoardView(context: Context, val theme: ThemeConfig, private val host: Boar
         return board.spots.firstOrNull { it.key == 0 && hypot(x - it.cx, y - it.cy) <= it.disc / 2 }?.pos
     }
 
-    /** The dip of a plus that was tapped. */
-    fun dip(pos: ButtonPos) {
+    fun pressPlus(pos: ButtonPos, down: Boolean) {
         val ring = (if (pos.zone == Zone.DIAL) holes[pos.index] else pluses[pos.zone to pos.row]) ?: return
-        ring.animatePress(true)
-        ring.postScaled(BoardMotion.PRESS_IN_MS) { ring.animatePress(false) }
+        if (BoardMotion.moves()) ring.animatePress(down)
+    }
+
+    /** Draws the two buttons of a trade above all they pass on their way, [first] on top. */
+    fun raise(first: BoardCell, second: BoardCell) {
+        first.translationZ = 2f
+        second.translationZ = 1f
+        // A name would only be dragged across the others
+        second.name.alpha = 0f
+        second.name.fadeTo(1f, delay = 160)
+        postScaled(FLIGHT_MS) {
+            first.translationZ = 0f
+            second.translationZ = 0f
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")

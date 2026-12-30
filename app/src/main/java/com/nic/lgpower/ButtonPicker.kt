@@ -75,6 +75,7 @@ class ButtonPicker(
     private var corner = 0f
     private var softInput = 0
     private val hidden = ArrayList<Pair<View, Int>>()
+    private val pinned = ArrayList<Pair<View, Int>>()
 
     /** The TV that did not answer when last asked for its apps; the page opens saying so. */
     private var silentTv: String? = null
@@ -297,16 +298,23 @@ class ButtonPicker(
         if (activity.window.attributes.softInputMode != softInput) activity.window.setSoftInputMode(softInput)
         hidden.forEach { (view, was) -> view.importantForAccessibility = was }
         hidden.clear()
+        pinned.forEach { (view, was) -> view.layoutParams = view.layoutParams.also { it.height = was } }
+        pinned.clear()
         done.onClosed()
     }
 
-    // A screen reader must not wander into the remote under the page
+    // A screen reader must not wander into the remote under the page, and the keyboard must not
+    // squeeze it: the page can leave before the keyboard has
     private fun hideBehind(page: View) {
         hidden.clear()
         for (i in 0 until content.childCount) {
             val view = content.getChildAt(i)
             if (view === page) continue
             hidden += view to view.importantForAccessibility
+            if (view.height > 0) {
+                pinned += view to view.layoutParams.height
+                view.layoutParams = view.layoutParams.also { it.height = view.height }
+            }
             view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
     }
@@ -363,7 +371,7 @@ class ButtonPicker(
         sheet.setOnRemote(onRemote(current), animate = true, tapped = entry.id)
         if (current.mode is PickMode.Swap) {
             swapping = true
-            sheet.postDelayed({ close() }, BoardMotion.SEEN_MS)
+            sheet.postScaled(BoardMotion.SEEN_MS) { close() }
             return
         }
         val undo = current.onUndo?.let { takeBack ->

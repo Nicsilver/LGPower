@@ -51,6 +51,7 @@ private const val RISE_DP = 12f
 private const val FLING_CAP_DP = 3000f
 private const val HOLD_TO_DRAG_MS = 150L
 private const val TICK_GAP_MS = 80L
+private const val SLOW_TAP_MS = 500L
 
 /**
  * Changes the full remote where it stands. A [BoardView] is laid over it inside its scroll and draws
@@ -83,7 +84,8 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
     private var header: View? = null
     private var footer: LinearLayout? = null
     private var warning: TextView? = null
-    private var shortcutsPill: TextView? = null
+    /** Stands in for the app shortcuts, which are picked in Settings. */
+    private var shortcutsPanel: View? = null
     private var marker: DashRing? = null
     private var dragLayer: FreeLayer? = null
     private var moreRows = false
@@ -128,40 +130,62 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         view.addAt = { openAdd(it) }
         view.show(slotsFor(layout), layout, BoardChange.NOW)
         content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        corner().importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         hideReal(true)
+        // It would run right through the pluses at the ends of the rows
+        scroll.isVerticalScrollBarEnabled = false
         activity.onBackPressedDispatcher.addCallback(activity, back)
         ready()
+    }
+
+    /** Works out ahead of time what opening would have to wait for: how big the names are. */
+    fun warm() {
+        if (mode != Mode.CLOSED || content.height == 0) return
+        val now = screen.buttons.layout
+        layout = now
+        tvId = TvStore.activeId(screen.prefs)
+        measure = TextNameMeasure(activity)
+        spec = boardSpec(root)
+        finder = null
+        slotsFor(now)
     }
 
     // The very TextView the remote writes its names with
     private fun nameLabel(): TextView = android.view.LayoutInflater.from(activity).inflate(R.layout.remote_cell, page, false)
         .findViewById(R.id.remote_label)
 
-    /** The editor: no button moves, things arrive on the remote around them. */
-    fun open(fromVeil: Float = 0f) {
+    /** The hold menu's veil, going from [from], is at [alpha] while the editor opens under it. */
+    fun underVeil(alpha: Float, from: Float) {
+        if (mode == Mode.EDITING) board?.underVeil(alpha, from)
+    }
+
+    /**
+     * The editor: no button moves, things arrive on the remote around them. With [veiled] the hold
+     * menu's veil is still over it and [underVeil] follows.
+     */
+    fun open(veiled: Boolean = false) {
         if (mode == Mode.EDITING) return
         if (mode != Mode.CLOSED) finishNow()
         val laidOut = content.height > 0 && content.findViewById<View>(R.id.tv_main_title).height > 0
         if (!laidOut) {
-            root.post { open(fromVeil) }
+            root.post { open(veiled) }
             return
         }
         cover {
             mode = Mode.EDITING
             back.isEnabled = true
             val view = board!!
-            view.startVeil(fromVeil)
             addHeader()
             addFooter()
-            addPill()
+            addPanel()
             title().fadeTo(0f)
             corner().fadeTo(0f)
+            showPanel()
             header!!.alpha = 0f
             header!!.fadeTo(1f, delay = 60)
             footer!!.alpha = 0f
             footer!!.fadeTo(1f, delay = 140)
-            shortcutsPill?.let { it.alpha = 0f; it.fadeTo(1f, delay = 140) }
-            view.enterEditing(true)
+            view.enterEditing(true, dimming = !veiled)
             view.postScaled(200) { if (mode == Mode.EDITING && drag == null && !picker.isOpen) view.wiggle(true) }
             view.excludeGestures()
             // The list page is built once everything has arrived, so its first opening is like any other
@@ -187,12 +211,19 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         view.wiggle(false)
         view.leaveEditing()
         view.excludeGestures()
-        header?.let { it.fadeTo(0f) }
+        header?.fadeTo(0f)
         footer?.fadeTo(0f)
-        shortcutsPill?.fadeTo(0f)
-        title().fadeTo(1f)
-        corner().fadeTo(1f)
-        swapWhenStill(view, SystemClock.uptimeMillis(), 220, 350)
+        shortcutsPanel?.fadeTo(0f)
+        shortcuts().fadeTo(1f)
+        // One after the other, as on the way in: they share a line
+        title().fadeTo(1f, delay = 60)
+        corner().fadeTo(1f, delay = 60)
+        // The remote it goes back to has no empty rows, and only its own margin at the bottom
+        if (moreRows || view.board!!.contentHeight != slotsFor(layout).contentHeight) {
+            moreRows = false
+            show(slotsFor(layout), layout, BoardChange())
+        }
+        swapWhenStill(view, SystemClock.uptimeMillis(), 220, 520)
     }
 
     // The real remote takes over when everything has come to rest, or after [most] at the latest
@@ -202,7 +233,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
             override fun run() {
                 if (board !== view) return
                 val passed = (SystemClock.uptimeMillis() - since) / scale
-                if (passed >= most || (passed >= least && !view.moving)) finishNow()
+                if (passed >= most || (passed >= least && !view.moving && !glide.moving && shifts.values.none { it.moving })) finishNow()
                 else view.postOnAnimation(this)
             }
         })
@@ -218,20 +249,24 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         header?.let { root.removeView(it) }
         header = null
         footer?.let { shifts.remove(it) }
+        shortcutsPanel?.let { shifts.remove(it) }
         footer = null
         warning = null
-        shortcutsPill = null
+        shortcutsPanel = null
+        glide.stop()
+        scroll.isVerticalScrollBarEnabled = true
         marker = null
         dragLayer?.let { root.removeView(it) }
         dragLayer = null
         shifted(dialGroup()).set(0f)
-        shifted(content.findViewById(R.id.shortcuts_row)).set(0f)
-        for (chrome in arrayOf(title(), corner())) {
+        shifted(shortcuts()).set(0f)
+        for (chrome in arrayOf(title(), corner(), shortcuts())) {
             chrome.fadeTo(1f, duration = 0)
             chrome.alpha = 1f
         }
         content.layoutParams = content.layoutParams.also { it.height = FrameLayout.LayoutParams.MATCH_PARENT }
         content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        corner().importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         screen.rebuild()
         // Gone in the first frame that shows the rebuilt remote laid out
         content.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
@@ -244,13 +279,27 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         screen.editorClosed()
     }
 
+    /** Another TV has been picked; what was said about the last one goes too. */
+    fun tvChanged() {
+        finishNow()
+        message?.dismiss()
+    }
+
     private fun hideReal(hidden: Boolean) {
         (screen.buttons.slots + screen.buttons.dpads).forEach { it.cell.alpha = if (hidden) 0f else 1f }
     }
 
     private fun title(): View = content.findViewById(R.id.tv_main_title)
     private fun corner(): View = activity.findViewById<View>(R.id.btn_app_settings).parent as View
+    private fun shortcuts(): View = content.findViewById(R.id.shortcuts_row)
     private fun dialGroup(): View = content.findViewById<View>(R.id.place_0).parent.parent as View
+
+    private val glide = Sprung<View>(scroll, floatProperty("scroll", { it.scrollY.toFloat() }, { v, y -> v.scrollTo(0, y.toInt()) }), 0.5f)
+
+    /** Scrolls on the spring the footer moves on, so the two cannot drift apart. */
+    private fun glideTo(y: Int, animate: Boolean) {
+        if (animate && BoardMotion.moves()) glide.to(y.toFloat(), BoardMotion.SETTLE) else scroll.scrollTo(0, y)
+    }
 
     private val shifts = HashMap<View, Sprung<View>>()
     private fun shifted(view: View) = shifts.getOrPut(view) {
@@ -271,7 +320,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
     private fun slotsFor(layout: ButtonLayout, hold: Pair<Zone, Int>? = null): Board {
         val editing = mode == Mode.EDITING || mode == Mode.CLOSED
         val extra = footer?.takeIf { editing }?.let { max(0, footerHeight(it) - spec.px(48f)) } ?: 0
-        return slots(layout, spec.copy(extraBottom = extra), ::nameUnder, measure, moreRows && mode != Mode.CHANGING, hold)
+        return slots(layout, spec.copy(extraBottom = extra), ::nameUnder, measure, moreRows && editing, hold)
     }
 
     override fun face(cell: BoardCell, action: RemoteAction) =
@@ -289,13 +338,14 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         view.show(places, of, how)
         // The dial and the shortcuts are the real ones; they go where the rows leave them room
         val dial = dialGroup()
-        val shortcuts = content.findViewById<View>(R.id.shortcuts_row)
-        for ((real, y) in listOf(dial to places.dialTop, shortcuts to places.shortcutsTop)) {
+        for ((real, y) in listOf(dial to places.dialTop, shortcuts() to places.shortcutsTop)) {
             val by = y - real.top
             if (how.animate && BoardMotion.moves()) shifted(real).to(by, BoardMotion.SETTLE) else shifted(real).set(by)
         }
         footer?.let { placeFooter(places, how.animate) }
-        shortcutsPill?.let { placePill(places) }
+        shortcutsPanel?.let { placePanel(it, places, how.animate) }
+        val end = max(0, places.contentHeight - scroll.height)
+        if (drag == null && (scroll.scrollY > end || glide.moving && glide.goal > end)) glideTo(end, how.animate)
         if (view.editing) view.excludeGestures()
     }
 
@@ -314,7 +364,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
 
     private fun bar(): UndoBar = message ?: UndoBar(activity, ThemeManager.getActiveTheme(activity)).also {
         it.addTo(root, activity.resources.getDimensionPixelSize(R.dimen.main_pad_h))
-        it.onShowing = { shown -> footer?.let { view -> view.fadeTo(if (shown) 0f else 1f) } }
+        it.onShowing = { shown -> footer?.let { view -> if (shown) view.fadeTo(0f) else view.fadeTo(1f, delay = 60) } }
         message = it
     }
 
@@ -368,11 +418,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
 
     private fun openAdd(at: ButtonPos) {
         if (mode != Mode.EDITING || drag != null || picker.isOpen) return
-        board?.dip(at)
-        val before = ArrayList<ButtonLayout>()
-        root.postDelayed({
-            openList(PickMode.Add, before, onPick = { id, name -> add(at, id, name) })
-        }, BoardMotion.PRESS_IN_MS)
+        openList(PickMode.Add, ArrayList()) { id, name -> add(at, id, name) }
     }
 
     private fun add(at: ButtonPos, id: String, name: String?): ButtonLayout {
@@ -395,6 +441,9 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         }
     }
 
+    /** How long the list page still covers what lies [y] down the window once it starts to leave. */
+    private fun uncovered(y: Int) = BoardMotion.pagePast(y.toFloat() / max(1, activity.window.decorView.height))
+
     /** Swaps [key] from the hold menu: the list first, and the change once it has mostly gone. */
     fun pickFor(key: Int) {
         if (mode == Mode.LEAVING || mode == Mode.CHANGING) finishNow()
@@ -408,11 +457,9 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
             onRemote = { current.ids },
             onPick = { id -> chosen = id to picker.nameOf(id); PickResult.Landed },
             onClosing = {
-                root.postScaled(100) {
-                    chosen?.let { (id, name) ->
-                        val slot = screen.buttons.slots.firstOrNull { it.pos == pos }
-                        if (slot != null) swapFromMenu(slot.key, id, name)
-                    }
+                val slot = screen.buttons.slots.firstOrNull { it.pos == pos }
+                root.postScaled(uncovered(slot?.cell?.let { IntArray(2).also(it::getLocationInWindow)[1] } ?: 0)) {
+                    chosen?.let { (id, name) -> if (slot != null) swapFromMenu(slot.key, id, name) }
                 }
             }))
     }
@@ -449,13 +496,15 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
                 view.cells[ringed]?.haloTo(false)
                 if (layout === shown) return@PickRequest
                 val places = slotsFor(layout)
-                bringIntoView(places, layout.positions().filter { layout.keyAt(it) !in shown.positions().map(shown::keyAt) })
-                // Once the page is more than half gone
-                view.postScaled(100) {
+                val known = shown.positions().associate { shown.keyAt(it) to shown.at(it) }
+                val changed = layout.positions().filter { known[layout.keyAt(it)] != layout.at(it) }
+                val born = changed.mapNotNull { layout.keyAt(it) }.filter { it !in known }
+                bringIntoView(places, changed)
+                val y = changed.firstOrNull()?.let { places.spot(it)?.cy?.toInt() } ?: 0
+                val at = IntArray(2).also { scroll.getLocationInWindow(it) }[1]
+                view.postScaled(uncovered(at + y - scroll.scrollY)) {
                     if (board !== view || mode != Mode.EDITING) return@postScaled
-                    val known = shown.positions().map { shown.keyAt(it) }.toSet()
-                    val born = layout.positions().mapNotNull { layout.keyAt(it) }.filter { it !in known }
-                    show(places, layout, BoardChange(popFrom = 0.4f, popDelay = { 60L * (1 + min(born.indexOf(it).coerceAtLeast(0), 2)) }))
+                    show(places, layout, BoardChange(popFrom = 0.4f, popDelay = { 110L + 60L * min(born.indexOf(it).coerceAtLeast(0), 2) }))
                 }
             },
             onClosed = { view.postScaled(300) { if (mode == Mode.EDITING && !picker.isOpen) view.wiggle(true) } },
@@ -625,38 +674,59 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         if (on) warning?.fadeTo(1f)
         show(places, layout, BoardChange(popDelay = { 80 }))
         // The switch stays under the finger: the page goes with its end as that moves down
-        if (on && places.contentHeight > scroll.height) scroll.post {
-            if (BoardMotion.moves()) scroll.smoothScrollTo(0, places.contentHeight - scroll.height)
-            else scroll.scrollTo(0, places.contentHeight - scroll.height)
+        val end = places.contentHeight - scroll.height
+        if (on && end > scroll.scrollY) {
+            if (BoardMotion.moves()) glideTo(end, true) else scroll.post { glideTo(end, false) }
         }
     }
 
-    private fun addPill() {
+    /** One plain row where the shortcuts were. The space they had stays, so that no button moves. */
+    private fun addPanel() {
         val view = board ?: return
-        val shortcuts = content.findViewById<View>(R.id.shortcuts_row)
+        val shortcuts = shortcuts()
         if (shortcuts.height == 0) return
-        val pill = text("Edit app shortcuts", 14f, theme.primaryText, bold = true).apply {
+        val panel = LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
             background = GradientDrawable().apply {
-                setColor(theme.surfaceBg)
-                setStroke(dpPx(1f), ColorUtil.withAlpha(theme.primaryText, 0x40))
-                cornerRadius = dp(20f)
+                setColor(ColorUtil.mix(theme.windowBg, theme.primaryText, 0.07f))
+                cornerRadius = dp(16f)
             }
-            setPadding(dpPx(20f), 0, dpPx(20f), 0)
-            minimumHeight = dpPx(40f)
-        }.pressable { screen.openShortcutSettings() }
-        shortcutsPill = pill
-        view.put(pill, ViewGroup.LayoutParams.WRAP_CONTENT, dp(40f).toInt())
-        placePill(view.board!!)
+            setForegroundRipple(rippleColor(theme), 16f)
+            setPadding(dpPx(16f), 0, dpPx(10f), 0)
+            contentDescription = "Edit app shortcuts"
+            isFocusable = true
+            setOnClickListener {
+                if (drag != null) return@setOnClickListener
+                it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                screen.openShortcutSettings()
+            }
+        }
+        panel.addView(text("App shortcuts", 14f, theme.secondaryText).apply {
+            gravity = Gravity.START
+            typeface = MEDIUM
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        panel.addView(text("Edit", 14f, theme.secondaryText).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_chevron_right, 0)
+            compoundDrawableTintList = android.content.res.ColorStateList.valueOf(theme.secondaryText)
+        })
+        shortcutsPanel = panel
+        view.put(panel, scroll.width - 2 * spec.margin, min(shortcuts.height, dp(52f).toInt()))
+        panel.translationX = spec.margin.toFloat()
+        placePanel(panel, view.board!!, false)
     }
 
-    private fun placePill(places: Board) {
-        val pill = shortcutsPill ?: return
-        val shortcuts = content.findViewById<View>(R.id.shortcuts_row)
-        pill.measure(View.MeasureSpec.makeMeasureSpec(scroll.width, View.MeasureSpec.AT_MOST),
-            View.MeasureSpec.makeMeasureSpec(dp(40f).toInt(), View.MeasureSpec.EXACTLY))
-        pill.layout(0, 0, pill.measuredWidth, pill.measuredHeight)
-        pill.translationX = (scroll.width - pill.measuredWidth) / 2f
-        pill.translationY = places.shortcutsTop + (shortcuts.height - pill.measuredHeight) / 2f
+    private fun placePanel(panel: View, places: Board, animate: Boolean) {
+        val y = places.shortcutsTop + (shortcuts().height - panel.height) / 2f
+        if (animate && BoardMotion.moves()) shifted(panel).to(y, BoardMotion.SETTLE) else shifted(panel).set(y)
+    }
+
+    private fun showPanel() {
+        val panel = shortcutsPanel ?: return
+        shortcuts().fadeTo(0f)
+        panel.alpha = 0f
+        panel.fadeTo(1f)
     }
 
     // ── Back ───────────────────────────────────────────────────────────────────
@@ -673,10 +743,12 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
             if (drag != null) return
             val left = 1f - 0.5f * easing.getInterpolation(backEvent.progress)
             board?.preview(left)
+            shortcutsPanel?.alpha = left
         }
 
         override fun handleOnBackCancelled() {
             board?.endPreview()
+            shortcutsPanel?.fadeTo(1f)
             board?.wiggle(true)
         }
 
@@ -719,6 +791,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 view.stirred()
+                glide.stop()
                 release()
                 pointer = event.getPointerId(0)
                 downX = event.rawX
@@ -730,6 +803,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
                 press = view.badgeAt(x, y)?.let { Press.Minus(it) }
                     ?: view.plusAt(x, y)?.let { Press.Plus(it) }
                     ?: view.cellAt(x, y)?.let { Press.Button(it.key) }
+                (press as? Press.Plus)?.let { view.pressPlus(it.at, true) }
                 (press as? Press.Button)?.let {
                     view.cells[it.key]?.lifted?.to(0.94f, BoardMotion.SETTLE)
                     if (scrolls) view.postDelayed(holdToDrag, HOLD_TO_DRAG_MS)
@@ -755,12 +829,19 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
                 if (pressed is Press.Button && (!scrolls || abs(dx) > abs(dy))) {
                     view.requestUnbufferedDispatch(event)
                     pickUp(pressed.key)
+                    drag?.moved()
                 } else release()
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 if (event.getPointerId(event.actionIndex) != pointer) return true
                 pointer = MotionEvent.INVALID_POINTER_ID
-                if (drag != null) drop() else tapped()
+                val now = drag
+                // Where a still finger takes hold of the button, a slow tap has done so too
+                if (now != null && now.still && event.eventTime - event.downTime < SLOW_TAP_MS) {
+                    drop(cancel = true)
+                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    openSwap(now.cell.key)
+                } else if (now != null) drop() else tapped()
             }
             MotionEvent.ACTION_CANCEL -> {
                 pointer = MotionEvent.INVALID_POINTER_ID
@@ -774,6 +855,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         val view = board ?: return
         view.removeCallbacks(holdToDrag)
         (press as? Press.Button)?.let { view.cells[it.key]?.lifted?.to(1f, BoardMotion.SETTLE) }
+        (press as? Press.Plus)?.let { view.pressPlus(it.at, false) }
         press = null
     }
 
@@ -822,6 +904,9 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         private var edgeLeft = 0f
         private var lastFrame = 0L
         var done = false
+        /** The finger has not gone anywhere since it came down. */
+        var still = true
+            private set
 
         fun start() {
             // Picked up in mid-flight: it stops where it is and follows from there
@@ -865,6 +950,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
             times[i] = SystemClock.uptimeMillis()
             xs[i] = fingerX
             ys[i] = fingerY
+            if (hypot(fingerX - downX, fingerY - downY) > slop) still = false
             follow()
             retarget()
         }
@@ -1084,6 +1170,8 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         layout = next
         if (next !== before) {
             tvId?.let { ButtonStore.save(screen.prefs, it, next) }
+            if (hover is Hover.Trade && animate && BoardMotion.moves())
+                before.keyAt(hover.pos)?.let { view.cells[it] }?.let { view.raise(cell, it) }
             view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         }
         show(places, next, if (animate) BoardChange(moveSpring = BoardMotion.LAND) else BoardChange.NOW)
@@ -1108,7 +1196,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
     fun resume() {
         if (mode != Mode.EDITING) return
         if (TvStore.activeId(screen.prefs) != tvId) {
-            finishNow()
+            tvChanged()
             return
         }
         content.layoutParams = content.layoutParams.also { it.height = FrameLayout.LayoutParams.MATCH_PARENT }
@@ -1116,8 +1204,9 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
             val view = board ?: return@post
             content.layoutParams = content.layoutParams.also { it.height = content.height }
             spec = boardSpec(root)
-            shortcutsPill?.let { view.take(it); shortcutsPill = null }
-            addPill()
+            shortcutsPanel?.let { shifts.remove(it); view.take(it); shortcutsPanel = null }
+            addPanel()
+            shortcuts().alpha = if (shortcutsPanel == null) 1f else 0f
             show(slotsFor(layout), layout, BoardChange.NOW)
             if (!picker.isOpen) view.wiggle(true)
         }
@@ -1189,6 +1278,8 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
                 val to = target(pos, what) ?: return
                 val next = layout.move(pos, to).layout
                 if (next === layout) return
+                // Its Undo goes back to before this move too, which it does not say
+                message?.dismiss()
                 commit(next)
                 view.cells[key]?.contentDescription = cellDescription(key)
                 view.announceForAccessibility("Moved, ${placeName(layout.posOf(key)!!)}")

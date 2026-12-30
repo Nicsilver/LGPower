@@ -2,6 +2,8 @@ package com.nic.lgpower
 
 import android.animation.ValueAnimator
 import androidx.dynamicanimation.animation.SpringForce
+import kotlin.math.exp
+import kotlin.math.sqrt
 
 /** The motion of the custom-buttons screens. Mass is always 1; times are at animator scale 1. */
 object BoardMotion {
@@ -22,7 +24,6 @@ object BoardMotion {
 
     const val FADE_MS = 120L
     const val PRESS_IN_MS = 70L
-    const val PRESS_OUT_MS = 150L
     /** How long a tapped tile is seen before a swap closes the page. */
     const val SEEN_MS = 110L
     /** A second part of a change, such as the message's disc, starts this much after the first. */
@@ -32,6 +33,18 @@ object BoardMotion {
     const val MESSAGE_MS = 6_000L
 
     const val SCALE_STEP = 0.002f
+
+    /**
+     * How long after the list page starts to leave its top edge is about to pass [share] of the
+     * screen's height, so that a change low on the remote is not played while still covered.
+     */
+    fun pagePast(share: Float): Long {
+        val speed = sqrt(PAGE.stiffness)
+        val to = share.coerceIn(0.65f, 0.92f)
+        var t = 0f
+        while (1f - (1f + speed * t) * exp(-speed * t) < to) t += 0.005f
+        return ((t - 0.030f) * 1000).toLong()
+    }
 
     /** False when animations are removed: then nothing travels or scales. */
     fun moves(): Boolean = ValueAnimator.areAnimatorsEnabled()

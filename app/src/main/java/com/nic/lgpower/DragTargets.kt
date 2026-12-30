@@ -18,6 +18,7 @@ sealed interface Hover {
 private const val ROW_WAIT_MS = 80L
 private const val OUT_WAIT_MS = 150L
 private const val TOO_FAST_DP = 1000f
+private const val TRADE_FAST_DP = 250f
 
 /**
  * Decides where the dragged button belongs. It looks at the middle of the button, not the finger,
@@ -56,7 +57,16 @@ class DragTargets(
             since = now
             return false
         }
-        val found = find(x, y)
+        var found = find(x, y)
+        // The way to a row goes over the dial's buttons, which must not light up one after the other
+        if (found is Hover.Trade && speed > TRADE_FAST_DP) {
+            if (hover !is Hover.Trade) {
+                candidate = hover
+                since = now
+                return false
+            }
+            found = Hover.Home
+        }
         if (found != candidate) {
             if (!sameRow(found, candidate)) since = now
             candidate = found
