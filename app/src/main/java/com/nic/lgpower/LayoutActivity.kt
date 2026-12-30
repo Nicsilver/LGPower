@@ -88,7 +88,7 @@ class LayoutActivity : AppCompatActivity() {
                 addView(text("Every button. All TVs start with this one.", 15f, theme.secondaryText),
                     LinearLayout.LayoutParams(-2, -2).also { it.topMargin = dp(3) })
             }, LinearLayout.LayoutParams(0, -2, 1f).also { it.marginStart = dp(16) })
-            if (ButtonStore.editingOn(prefs) && tv.id == TvStore.activeId(prefs)) addView(pencil(), LinearLayout.LayoutParams(dp(48), dp(48)))
+            if (ButtonStore.remoteEdits(prefs) && tv.id == TvStore.activeId(prefs)) addView(pencil(), LinearLayout.LayoutParams(dp(48), dp(48)))
         }
         content.addView(full, LinearLayout.LayoutParams(-1, -2).also { it.bottomMargin = dp(10) })
 

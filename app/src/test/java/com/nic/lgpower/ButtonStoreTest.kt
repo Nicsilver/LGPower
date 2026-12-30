@@ -82,4 +82,29 @@ class ButtonStoreTest {
         ButtonStore.setEditingOn(prefs, true)
         assertTrue(ButtonStore.editingOn(prefs))
     }
+
+    @Test fun lockedTheRemoteDoesNotLeadToTheEditorAndTheLayoutStays() {
+        val a = tv("Living room", "10.0.0.1")
+        val mine = default.replace(ButtonPos(Zone.TOP, 0, 2), "guide")
+        ButtonStore.setEditingOn(prefs, true)
+        ButtonStore.save(prefs, a.id, mine)
+        assertFalse(ButtonStore.locked(prefs))
+        assertTrue(ButtonStore.remoteEdits(prefs))
+        ButtonStore.setLocked(prefs, true)
+        assertFalse(ButtonStore.remoteEdits(prefs))
+        assertTrue(ButtonStore.editingOn(prefs))
+        assertEquals(mine, ButtonStore.load(prefs, a.id))
+    }
+
+    @Test fun theLockIsKeptWhileEditButtonsIsOff() {
+        ButtonStore.setEditingOn(prefs, true)
+        ButtonStore.setLocked(prefs, true)
+        ButtonStore.setEditingOn(prefs, false)
+        assertFalse(ButtonStore.remoteEdits(prefs))
+        ButtonStore.setEditingOn(prefs, true)
+        assertTrue(ButtonStore.locked(prefs))
+        assertFalse(ButtonStore.remoteEdits(prefs))
+        ButtonStore.setLocked(prefs, false)
+        assertTrue(ButtonStore.remoteEdits(prefs))
+    }
 }

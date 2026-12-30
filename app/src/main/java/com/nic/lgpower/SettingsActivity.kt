@@ -83,7 +83,10 @@ class SettingsActivity : AppCompatActivity() {
             RightPill.set(prefs, if (v) RightPill.CHANNEL else RightPill.BRIGHTNESS)
             showBrightnessSwipeRow(v)
         }
-        listOf(switchKeepScreenOn, switchChannelPill, switchPad, switchVolumeSwipe, switchBrightnessSwipe).forEach { makeRowToggle(it) }
+        val switchLockButtons = findViewById<Switch>(R.id.switch_lock_buttons)
+        switchLockButtons.isChecked = ButtonStore.locked(prefs)
+        switchLockButtons.setOnCheckedChangeListener { _, v -> ButtonStore.setLocked(prefs, v) }
+        listOf(switchKeepScreenOn, switchChannelPill, switchPad, switchVolumeSwipe, switchBrightnessSwipe, switchLockButtons).forEach { makeRowToggle(it) }
         switchKeepScreenOn.setOnCheckedChangeListener { sw, v ->
             if (!v) { prefs.edit().putBoolean("keep_screen_on", false).apply(); return@setOnCheckedChangeListener }
             if (prefs.getBoolean("keep_screen_on", false)) return@setOnCheckedChangeListener
@@ -397,7 +400,7 @@ class SettingsActivity : AppCompatActivity() {
             arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
             intArrayOf(theme.switchThumbOn, theme.switchThumbOff)
         )
-        listOf(R.id.switch_channel_pill, R.id.switch_pad_instead_of_dpad, R.id.switch_volume_swipe, R.id.switch_brightness_swipe, R.id.switch_keep_screen_on)
+        listOf(R.id.switch_channel_pill, R.id.switch_pad_instead_of_dpad, R.id.switch_volume_swipe, R.id.switch_brightness_swipe, R.id.switch_keep_screen_on, R.id.switch_lock_buttons)
             .forEach { id ->
                 val sw = findViewById<Switch>(id) ?: return@forEach
                 sw.trackTintList = trackCsl
@@ -433,6 +436,8 @@ class SettingsActivity : AppCompatActivity() {
         val editing = if (tv != null && ButtonStore.editingOn(prefs)) View.VISIBLE else View.GONE
         findViewById<View>(R.id.divider_edit_remote).visibility = editing
         findViewById<View>(R.id.row_edit_remote).visibility = editing
+        findViewById<View>(R.id.divider_lock_buttons).visibility = editing
+        findViewById<View>(R.id.row_lock_buttons).visibility = editing
     }
 
     private fun refreshTvRows() {

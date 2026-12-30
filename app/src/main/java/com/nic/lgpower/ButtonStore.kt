@@ -10,6 +10,7 @@ object ButtonStore {
     const val VERSION = 1
     private const val LAYOUT = "button_layout"
     private const val EDITING = "edit_buttons"
+    private const val LOCKED = "lock_buttons"
 
     /** Saved as `<key>_<tv id>`, the way shortcuts are; [TvStore.remove] drops them with the TV. */
     val PER_TV_KEYS = listOf(LAYOUT, "apps_cache", "inputs_cache")
@@ -17,6 +18,13 @@ object ButtonStore {
     fun editingOn(prefs: SharedPreferences) = prefs.getBoolean(EDITING, false)
 
     fun setEditingOn(prefs: SharedPreferences, on: Boolean) = prefs.edit().putBoolean(EDITING, on).apply()
+
+    fun locked(prefs: SharedPreferences) = prefs.getBoolean(LOCKED, false)
+
+    fun setLocked(prefs: SharedPreferences, on: Boolean) = prefs.edit().putBoolean(LOCKED, on).apply()
+
+    /** Whether the remote itself leads to the editor; the row in Settings does even while locked. */
+    fun remoteEdits(prefs: SharedPreferences) = editingOn(prefs) && !locked(prefs)
 
     /** With the switch off this is the default, and what was saved waits for it to be on again. */
     fun load(prefs: SharedPreferences, tvId: String?): ButtonLayout =

@@ -203,12 +203,12 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         makeIn(SETTLED_MS)
     }
 
-    /** Somebody is on the way to the editor by another road. */
-    fun expected() = makeIn(0)
+    /** Somebody is on the way to the editor by another road, which may be Settings with the buttons locked. */
+    fun expected() = makeIn(0, ButtonStore.editingOn(screen.prefs))
 
-    private fun makeIn(ms: Long) {
+    private fun makeIn(ms: Long, wanted: Boolean = ButtonStore.remoteEdits(screen.prefs)) {
         stopMaking()
-        if (mode == Mode.CLOSED && ButtonStore.editingOn(screen.prefs)) worker.postDelayed(slice, ms)
+        if (mode == Mode.CLOSED && wanted) worker.postDelayed(slice, ms)
     }
 
     private fun stopMaking() = worker.removeCallbacks(slice)

@@ -118,7 +118,7 @@ class MainActivity : AppCompatActivity(), EditorScreen {
     private var editor: RemoteEditor? = null
     // How many fingers are on the screen
     private var fingers = 0
-    private var builtEditing = false
+    private var builtRemoteEdits = false
     // Whose buttons those are; another TV means building them again
     private var builtForTv: String? = null
     private var fingerDown = false
@@ -415,7 +415,7 @@ class MainActivity : AppCompatActivity(), EditorScreen {
         val layout = ButtonStore.load(appPrefs, tv)
         val find = actionFinder(appPrefs, client, tv, layout)
         builtForTv = tv
-        builtEditing = ButtonStore.editingOn(appPrefs)
+        builtRemoteEdits = ButtonStore.remoteEdits(appPrefs)
         remoteButtons = RemoteButtons(findViewById(R.id.main_root), layout, find, client::loadCachedIcon, client::loadCachedColor)
     }
 
@@ -494,7 +494,7 @@ class MainActivity : AppCompatActivity(), EditorScreen {
         when (hold) {
             is ActionHold.LongPress -> button.setOnLongClickListener { hold.run(remoteActions); true }
             is ActionHold.Repeat -> repeatWhileHeld(button, hold.key(remoteActions))
-            else -> if (builtEditing) editWhenHeld(slot, button) else {
+            else -> if (builtRemoteEdits) editWhenHeld(slot, button) else {
                 button.setOnLongClickListener(null)
                 button.isLongClickable = false
             }
@@ -697,7 +697,7 @@ class MainActivity : AppCompatActivity(), EditorScreen {
             forgetTvState()
         }
         val open = editor?.isOpen == true
-        if (switched || !open && (ButtonStore.editingOn(appPrefs) != builtEditing ||
+        if (switched || !open && (ButtonStore.remoteEdits(appPrefs) != builtRemoteEdits ||
                 ButtonStore.load(appPrefs, tv) != remoteButtons?.layout)) rebuildRemoteButtons()
         // In place behind the screen that is closing, so the layout is never seen to swap
         if (RemoteEditor.requested) LayoutStore.fullForNow = tv
@@ -1166,7 +1166,7 @@ class MainActivity : AppCompatActivity(), EditorScreen {
             val activeId = TvStore.activeId(appPrefs)
             val items = tvs.map { Triple(it.id, it.name, it.id == activeId) } + Triple("__add", "Add another TV…", false)
             val view = LayoutStore.viewSwitchLabel(appPrefs)?.let { "__view" to it }
-            val edit = ("__edit" to "Edit remote").takeIf { ButtonStore.editingOn(appPrefs) }
+            val edit = ("__edit" to "Edit remote").takeIf { ButtonStore.remoteEdits(appPrefs) }
             if (edit != null) editor?.expected()
             showPickerSheet("TVs", items, onLongPress = { id -> if (id != "__add") showTvActions(id) },
                 footer = listOfNotNull(view, edit)) { id ->
