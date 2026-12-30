@@ -427,6 +427,7 @@ class MainActivity : AppCompatActivity(), EditorScreen {
         wireRemoteButtons()
         applyPadMode()
         paintStates()
+        editor?.renew()
     }
 
     // Only repaints: saving here would file one TV's mute under the next
@@ -455,6 +456,7 @@ class MainActivity : AppCompatActivity(), EditorScreen {
         refreshPending = false
         val changed = buttons.refresh(actionFinder(appPrefs, client, builtForTv, buttons.layout))
         if (changed.isEmpty()) return
+        editor?.renew()
         val theme = ThemeManager.getActiveTheme(this)
         changed.forEach { ThemeManager.applyToRoot(it.cell, theme) }
         buttons.tint(theme, changed)
@@ -518,6 +520,7 @@ class MainActivity : AppCompatActivity(), EditorScreen {
                     finger = HeldFinger(event.getPointerId(0), event.rawX, event.rawY, alone = true)
                     animPress(v)
                     v.postDelayed(rise, HOLD_RISE_MS)
+                    editor?.pressed()
                 }
                 MotionEvent.ACTION_MOVE -> {
                     finger = HeldFinger(event.getPointerId(0), event.rawX, event.rawY, alone = true)
@@ -530,6 +533,7 @@ class MainActivity : AppCompatActivity(), EditorScreen {
                     finger = null
                     v.removeCallbacks(rise)
                     if (!taken) animRelease(v)
+                    editor?.released()
                 }
             }
             false
@@ -590,6 +594,8 @@ class MainActivity : AppCompatActivity(), EditorScreen {
     override val prefs: android.content.SharedPreferences get() = appPrefs
     override val buttons: RemoteButtons get() = remoteButtons!!
     override val padMode get() = appPrefs.getBoolean(PREF_PAD_INSTEAD_OF_DPAD, false)
+
+    override val touching get() = fingerDown
 
     override fun prepare() = closeFullRemoteModes()
 
@@ -705,8 +711,12 @@ class MainActivity : AppCompatActivity(), EditorScreen {
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         refreshShortcuts()
         editor?.resume()
+        editor?.shown()
         // In case no transition was run to say when it ended
-        if (RemoteEditor.requested) window.decorView.postScaled(700, openRequested)
+        if (RemoteEditor.requested) {
+            editor?.expected()
+            window.decorView.postScaled(700, openRequested)
+        }
         // Restore cached values immediately so bars aren't empty while network fetches
         val cachedVolume = appPrefs.getInt("last_volume", -1)
         val cachedMuted  = appPrefs.getBoolean("last_muted", false)
@@ -714,6 +724,11 @@ class MainActivity : AppCompatActivity(), EditorScreen {
         val cachedBrightness = appPrefs.getInt("last_brightness", -1)
         if (cachedBrightness >= 0) setBrightnessBar(cachedBrightness)
         startWatching()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        editor?.forget()
     }
 
     override fun onDestroy() {
@@ -1152,6 +1167,7 @@ class MainActivity : AppCompatActivity(), EditorScreen {
             val items = tvs.map { Triple(it.id, it.name, it.id == activeId) } + Triple("__add", "Add another TV…", false)
             val view = LayoutStore.viewSwitchLabel(appPrefs)?.let { "__view" to it }
             val edit = ("__edit" to "Edit remote").takeIf { ButtonStore.editingOn(appPrefs) }
+            if (edit != null) editor?.expected()
             showPickerSheet("TVs", items, onLongPress = { id -> if (id != "__add") showTvActions(id) },
                 footer = listOfNotNull(view, edit)) { id ->
                 when {

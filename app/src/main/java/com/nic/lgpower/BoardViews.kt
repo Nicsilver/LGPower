@@ -15,6 +15,9 @@ fun TextView.setNameSize(sp: Float) = setTextSize(TypedValue.COMPLEX_UNIT_PX,
 private val sizes = HashMap<Triple<String, Float, Int>, Pair<Int, Int>>()
 private var sizesFor: Any? = null
 
+/** Thrown by [TextNameMeasure] once its time is up; what it had measured by then is kept. */
+class OutOfTime : RuntimeException(null, null, false, false)
+
 /**
  * Measures names with the very TextView the remote uses for them. What has been measured is kept for
  * as long as text comes out the same, as measuring is most of the work of opening the editor.
@@ -30,7 +33,11 @@ class TextNameMeasure(context: Context) : NameMeasure {
         sizesFor = text
     }
 
+    /** From this moment, in [System.nanoTime], a name that is new is not measured any more. */
+    var until: Long? = null
+
     override fun size(text: String, sp: Float, maxWidth: Int) = sizes.getOrPut(Triple(text, sp, maxWidth)) {
+        if (until?.let { System.nanoTime() >= it } == true) throw OutOfTime()
         label.setNameSize(sp)
         label.text = text
         label.measure(MeasureSpec.makeMeasureSpec(maxWidth, MeasureSpec.AT_MOST),

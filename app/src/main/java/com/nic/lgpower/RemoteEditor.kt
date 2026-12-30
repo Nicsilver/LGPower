@@ -2,8 +2,10 @@ package com.nic.lgpower
 
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Looper
 import android.os.SystemClock
 import android.util.TypedValue
 import android.view.Choreographer
@@ -22,7 +24,9 @@ import android.widget.TextView
 import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.os.HandlerCompat
 import androidx.core.widget.TextViewCompat
+import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -36,6 +40,8 @@ interface EditorScreen {
     val buttons: RemoteButtons
     /** The touchpad stands in for the arrows, so the Touchpad button shows as D-pad. */
     val padMode: Boolean
+    /** A finger is on the screen. */
+    val touching: Boolean
     /** Closes whatever lies over the plain full remote: numpad, colour and media rows, the locked pad. */
     fun prepare()
     /** Builds the real remote again from what is stored. */
@@ -53,6 +59,14 @@ private const val FLING_CAP_DP = 3000f
 private const val HOLD_TO_DRAG_MS = 150L
 private const val TICK_GAP_MS = 80L
 private const val SLOW_TAP_MS = 500L
+/** Longer than most taps, and well short of a hold. */
+private const val MAYBE_HOLD_MS = 100L
+/** After a touch, or after the editor has closed, before the board may be made. */
+private const val QUIET_MS = 600L
+/** The same after the remote has come up, when there is more going on. */
+private const val SETTLED_MS = 1_500L
+/** How long the board is made at a time, so that a touch or a frame never waits longer than about this. */
+private const val SLICE_NS = 2_000_000L
 
 /**
  * A finger that held a button of the real remote: its pointer id, where it was on the screen, and
@@ -75,7 +89,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
     private val activity = screen.activity
     private val root: FrameLayout = activity.findViewById(R.id.main_root)
     private val scroll: RemoteScroll = activity.findViewById(R.id.main_scroll)
-    private val page: FrameLayout = activity.findViewById(R.id.remote_page)
+    private val page: RemotePage = activity.findViewById(R.id.remote_page)
     private val content: View = page.getChildAt(0)
     private val picker = ButtonPicker(activity, screen.client, screen.prefs)
 
@@ -84,7 +98,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
     private lateinit var original: ButtonLayout
     private lateinit var theme: ThemeConfig
     private lateinit var spec: BoardSpec
-    private lateinit var measure: NameMeasure
+    private lateinit var measure: TextNameMeasure
     private var finder: Pair<ButtonLayout, (String) -> RemoteAction>? = null
     private var tvId: String? = null
 
@@ -112,30 +126,19 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
 
     // ── Opening and leaving ────────────────────────────────────────────────────
 
-    /**
-     * Lays the board over the remote, showing exactly what is there. [ready] runs once it does,
-     * which is right away unless the remote has not been laid out yet.
-     */
+    /** Shows the board over the remote, looking exactly like what is there. */
     private fun cover(ready: () -> Unit) {
         screen.prepare()
         message?.dismiss()
-        tvId = TvStore.activeId(screen.prefs)
-        theme = ThemeManager.getActiveTheme(activity)
-        layout = screen.buttons.layout
+        stopMaking()
+        make()
+        val view = board!!
         original = layout
+        // Names may have come in since
         finder = null
-        measure = TextNameMeasure(activity)
-        // Empty second rows are only offered on request, or nothing could open without moving
-        moreRows = layout.top.size > 1 && layout.bottom.size > 1
-        spec = boardSpec(root)
-
-        // Held at its own size, so empty rows on the board do not stretch the remote under it
-        content.layoutParams = content.layoutParams.also { it.height = content.height }
-        val view = BoardView(activity, theme, this, nameLabel())
-        board = view
-        page.addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
-        view.addAt = { openAdd(it) }
-        view.show(slotsFor(layout), layout, BoardChange.NOW)
+        relight(view)
+        holdContent(view.board!!)
+        view.wakeUp()
         content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         corner().importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         hideReal(true)
@@ -143,6 +146,192 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         scroll.isVerticalScrollBarEnabled = false
         activity.onBackPressedDispatcher.addCallback(activity, back)
         ready()
+    }
+
+    // Held at its own size, so a board that is higher does not stretch the remote under it
+    private fun holdContent(places: Board) {
+        if (contentHeld || places.contentHeight <= content.height) return
+        contentHeld = true
+        content.layoutParams = content.layoutParams.also { it.height = content.height }
+    }
+
+    private var contentHeld = false
+
+    // Mute and Screen off may have been lit or put out since the board was made
+    private fun relight(view: BoardView) = view.cells.values.forEach { cell ->
+        if (cell.paint != screen.buttons.paint(cell.key)) cell.wear(cell.actionId, face(cell, action(cell.actionId)))
+    }
+
+    // ── Made ahead ─────────────────────────────────────────────────────────────
+
+    // A hold has to lift the button at once, and making the board takes many frames' worth of time.
+    // So it is made bit by bit while nobody touches the screen, or at the latest while a finger rests
+    // on a button that may turn out to be held, and kept until it is out of date.
+
+    /** What the board is made from; it is of no use once any of this is different. */
+    private class MadeFor(val tv: String?, val theme: ThemeConfig, val layout: ButtonLayout, val spec: BoardSpec, val pad: Boolean) {
+        // Two equal layouts may still number their buttons differently
+        fun same(other: MadeFor) = tv == other.tv && theme == other.theme && layout === other.layout && spec == other.spec && pad == other.pad
+    }
+
+    private var madeFor: MadeFor? = null
+    private var steps: Iterator<Unit>? = null
+    private var pressed = false
+
+    private fun current() = MadeFor(TvStore.activeId(screen.prefs), ThemeManager.getActiveTheme(activity),
+        screen.buttons.layout, boardSpec(root), screen.padMode)
+
+    private fun laidOut() = content.height > 0 && title().height > 0
+
+    /** A finger is down on a button that opens the editor when held. */
+    fun pressed() {
+        pressed = true
+        makeIn(MAYBE_HOLD_MS)
+    }
+
+    fun released() {
+        pressed = false
+        makeIn(QUIET_MS)
+    }
+
+    /** The remote is in front. */
+    fun shown() = makeIn(SETTLED_MS)
+
+    /** The remote's buttons have changed. */
+    fun renew() {
+        forget()
+        makeIn(SETTLED_MS)
+    }
+
+    /** Somebody is on the way to the editor by another road. */
+    fun expected() = makeIn(0)
+
+    private fun makeIn(ms: Long) {
+        stopMaking()
+        if (mode == Mode.CLOSED && ButtonStore.editingOn(screen.prefs)) worker.postDelayed(slice, ms)
+    }
+
+    private fun stopMaking() = worker.removeCallbacks(slice)
+
+    // Asynchronous, as every slice asks for a frame and an ordinary message would wait for that
+    // frame: one slice a frame is not enough to be done before the hold time
+    private val worker = HandlerCompat.createAsync(Looper.getMainLooper())
+    private val slice = object : Runnable {
+        override fun run() {
+            if (mode != Mode.CLOSED || activity.isDestroyed || TvStore.activeId(screen.prefs) == null || !laidOut()) return
+            if (screen.touching && !pressed) makeIn(QUIET_MS)
+            else if (!make(SLICE_NS)) worker.post(this)
+        }
+    }
+
+    private fun upToDate() = madeFor?.same(current()) == true
+
+    /** Goes on making the board, for as long as [most]; true once it is all there. */
+    private fun make(most: Long? = null): Boolean {
+        val end = most?.let { System.nanoTime() + it }
+        if ((steps == null || most == null) && !upToDate()) {
+            forget()
+            madeFor = current().also { steps = making(it).iterator() }
+        }
+        val left = steps ?: return true
+        if (::measure.isInitialized) measure.until = end
+        while (left.hasNext()) {
+            left.next()
+            measure.until = end
+            if (end != null && System.nanoTime() >= end) return false
+        }
+        measure.until = null
+        steps = null
+        return true
+    }
+
+    private fun making(from: MadeFor) = sequence {
+        tvId = from.tv
+        theme = from.theme
+        layout = from.layout
+        spec = from.spec
+        finder = null
+        // Empty second rows are only offered on request, or nothing could open without moving
+        moreRows = layout.top.size > 1 && layout.bottom.size > 1
+        measure = TextNameMeasure(activity)
+        loadSwitch()
+        yield(Unit)
+        var places: Board? = null
+        while (places == null) {
+            places = try { slotsFor(layout) } catch (_: OutOfTime) { null }
+            yield(Unit)
+        }
+        val view = BoardView(activity, theme, this@RemoteEditor, nameLabel())
+        board = view
+        view.addAt = { openAdd(it) }
+        view.sleep(content.height)
+        page.slipIn(view)
+        yield(Unit)
+        for (spot in places.spots) {
+            view.make(spot, layout.at(spot.pos) ?: continue)
+            view.cells[spot.key]?.let { it.paint = screen.buttons.paint(spot.key) }
+            yield(Unit)
+        }
+        val more = moreSwitch()
+        yield(Unit)
+        addFooter(more)
+        yield(Unit)
+        // Once more, as the page is longer with a footer that is higher than its margin
+        places = slotsFor(layout)
+        yield(Unit)
+        view.show(places, layout, BoardChange.NOW)
+        placeFooter(view.board!!, false)
+        yield(Unit)
+        addPanel()
+        yield(Unit)
+        addHeader()
+        dragLayer = FreeLayer(activity).also { root.addView(it) }
+        newMarker(view)
+        // Nothing in these lies over anything else, so they can fade without a picture of their own,
+        // which would have to be set up in the first frames of the editor
+        for (chrome in arrayOf(title(), corner(), header!!, footer!!)) chrome.forceHasOverlappingRendering(false)
+        view.drawUnseen()
+        yield(Unit)
+    }
+
+    /** The switch of the last footer and its theme; the next footer takes it over. */
+    private var lastSwitch: Pair<ThemeConfig, Switch>? = null
+    @Volatile private var switchParts: List<Drawable?>? = null
+
+    // The system's switch is drawn from a stack of pictures, which take longer to load than a slice
+    // may last. The first switch finds them loaded while they are held here
+    private fun loadSwitch() {
+        if (lastSwitch != null || switchParts != null) return
+        thread {
+            val parts = activity.obtainStyledAttributes(null, intArrayOf(android.R.attr.thumb, android.R.attr.track), android.R.attr.switchStyle, 0)
+            switchParts = List(2) { parts.getDrawable(it) }
+            parts.recycle()
+        }
+    }
+
+    /** The remote is not in front any more, or what was made is out of date. */
+    fun forget() {
+        stopMaking()
+        if (mode != Mode.CLOSED) return
+        madeFor = null
+        steps = null
+        val view = board ?: return
+        board = null
+        page.slipOut(view)
+        clear()
+    }
+
+    private fun clear() {
+        header?.let { root.removeView(it) }
+        header = null
+        footer?.let { shifts.remove(it) }
+        shortcutsPanel?.let { shifts.remove(it) }
+        footer = null
+        warning = null
+        shortcutsPanel = null
+        marker = null
+        dragLayer?.let { root.removeView(it) }
+        dragLayer = null
     }
 
     // The very TextView the remote writes its names with
@@ -153,29 +342,28 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
     fun open() {
         if (mode == Mode.EDITING) return
         if (mode != Mode.CLOSED) finishNow()
-        val laidOut = content.height > 0 && content.findViewById<View>(R.id.tv_main_title).height > 0
-        if (!laidOut) {
+        if (!laidOut()) {
             root.post { open() }
             return
         }
         cover {
             mode = Mode.EDITING
             back.isEnabled = true
-            runFast(true)
             val view = board!!
-            addHeader()
-            addFooter()
-            addPanel()
             title().fadeTo(0f)
             corner().fadeTo(0f)
             showPanel()
-            header!!.alpha = 0f
+            header!!.visibility = View.VISIBLE
             header!!.fadeTo(1f, delay = 60)
-            footer!!.alpha = 0f
             footer!!.fadeTo(1f, delay = 140)
             view.enterEditing(true)
             view.postScaled(200) { if (mode == Mode.EDITING && drag == null && !picker.isOpen) view.wiggle(true) }
-            view.excludeGestures()
+            // Both are calls to the system, and must not hold up the first frames
+            view.postDelayed({
+                if (board !== view || mode != Mode.EDITING) return@postDelayed
+                runFast(true)
+                view.excludeGestures()
+            }, 50)
             view.postScaled(600) { buildListPage(view) }
             view.announceForAccessibility("Editing the remote")
         }
@@ -199,13 +387,10 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
      * one, as from a screen reader, the button only gets the focus.
      */
     fun openOn(key: Int, finger: HeldFinger?, scale: Float) {
+        val wasReady = steps == null && upToDate()
         open()
         val view = board ?: return
         if (mode != Mode.EDITING) return
-        // Laid out on the spot, so the button can be taken off it before the first frame
-        view.measure(View.MeasureSpec.makeMeasureSpec(page.width, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-        view.layout(0, 0, view.measuredWidth, view.measuredHeight)
         val cell = view.cells[key] ?: return
         if (finger == null) {
             view.postDelayed({ cell.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null) }, 100)
@@ -225,7 +410,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         fingerY = finger.y
         view.stirred()
         cell.lightUp()
-        pickUp(key, held = true)
+        pickUp(key, held = true, slowStart = !wasReady)
     }
 
     /**
@@ -314,32 +499,26 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
 
     /** Swaps the board for the real remote at once. */
     fun finishNow() {
+        if (mode == Mode.CLOSED) return
         val view = board ?: return
         holding = false
         cancelDrag()
         board = null
+        madeFor = null
         waiting = null
         if (mode != Mode.CHANGING) runFast(false)
         mode = Mode.CLOSED
         back.remove()
-        header?.let { root.removeView(it) }
-        header = null
-        footer?.let { shifts.remove(it) }
-        shortcutsPanel?.let { shifts.remove(it) }
-        footer = null
-        warning = null
-        shortcutsPanel = null
+        clear()
         glide.stop()
         scroll.isVerticalScrollBarEnabled = true
-        marker = null
-        dragLayer?.let { root.removeView(it) }
-        dragLayer = null
         shifted(dialGroup()).set(0f)
         shifted(shortcuts()).set(0f)
         for (chrome in arrayOf(title(), corner(), shortcuts())) {
             chrome.fadeTo(1f, duration = 0)
             chrome.alpha = 1f
         }
+        contentHeld = false
         content.layoutParams = content.layoutParams.also { it.height = FrameLayout.LayoutParams.MATCH_PARENT }
         content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         corner().importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
@@ -353,6 +532,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
             }
         })
         screen.editorClosed()
+        makeIn(QUIET_MS)
     }
 
     private var usualMode: Int? = null
@@ -441,6 +621,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
 
     private fun show(places: Board, of: ButtonLayout, how: BoardChange) {
         val view = board ?: return
+        holdContent(places)
         view.show(places, of, how)
         // The dial and the shortcuts are the real ones; they go where the rows leave them room
         val dial = dialGroup()
@@ -470,7 +651,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
 
     private fun bar(): UndoBar = message ?: UndoBar(activity, ThemeManager.getActiveTheme(activity)).also {
         it.addTo(root, activity.resources.getDimensionPixelSize(R.dimen.main_pad_h))
-        it.onShowing = { shown -> footer?.let { view -> if (shown) view.fadeTo(0f) else view.fadeTo(1f, delay = 60) } }
+        it.onShowing = { shown -> footer?.takeIf { mode == Mode.EDITING }?.let { view -> if (shown) view.fadeTo(0f) else view.fadeTo(1f, delay = 60) } }
         message = it
     }
 
@@ -664,11 +845,37 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         doneArea.measure(unbounded, unbounded)
         val beside = max(cancel.measuredWidth, doneArea.measuredWidth) + side
         bar.addView(heading, FrameLayout.LayoutParams(max(0, scroll.width - 2 * beside), dp(32f).toInt(), Gravity.CENTER))
+        bar.alpha = 0f
+        bar.visibility = View.INVISIBLE
         root.addView(bar, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, strip))
         header = bar
     }
 
-    private fun addFooter() {
+    private fun moreSwitch(): Switch {
+        val switch = lastSwitch?.takeIf { it.first == theme }?.second ?: newSwitch().also { lastSwitch = theme to it }
+        switchParts = null
+        (switch.parent as? ViewGroup)?.removeView(switch)
+        switch.setOnCheckedChangeListener(null)
+        switch.isChecked = moreRows
+        switch.setOnCheckedChangeListener { button, on ->
+            if (drag != null) return@setOnCheckedChangeListener
+            button.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            setMoreRows(on)
+        }
+        return switch
+    }
+
+    @SuppressLint("UseSwitchCompatOrMaterialCode")
+    private fun newSwitch() = Switch(activity).apply {
+        text = "More rows"
+        textSize = 14f
+        setTextColor(theme.secondaryText)
+        switchPadding = dpPx(8f)
+        minimumHeight = dpPx(48f)
+        tintFor(theme)
+    }
+
+    private fun addFooter(more: Switch) {
         val view = board ?: return
         val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val line = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -683,21 +890,6 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
             if (next !== layout) {
                 commit(next, BoardChange(popDelay = { 120 }, moveSpring = BoardMotion.PAGE))
                 remember(before, "Back to default")
-            }
-        }
-        @SuppressLint("UseSwitchCompatOrMaterialCode")
-        val more = Switch(activity).apply {
-            text = "More rows"
-            textSize = 14f
-            setTextColor(theme.secondaryText)
-            switchPadding = dpPx(8f)
-            minimumHeight = dpPx(48f)
-            tintFor(theme)
-            isChecked = moreRows
-            setOnCheckedChangeListener { button, on ->
-                if (drag != null) return@setOnCheckedChangeListener
-                button.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                setMoreRows(on)
             }
         }
         // Side by side where they fit, else one under the other
@@ -723,9 +915,8 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         }
         box.addView(warning)
         footer = box
+        box.alpha = 0f
         view.put(box, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        view.show(slotsFor(layout), layout, BoardChange.NOW)
-        placeFooter(view.board!!, false)
     }
 
     // The warning under it takes room only while it is on
@@ -787,6 +978,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
             compoundDrawableTintList = android.content.res.ColorStateList.valueOf(theme.secondaryText)
         })
         shortcutsPanel = panel
+        if (mode == Mode.CLOSED) panel.alpha = 0f
         view.put(panel, scroll.width - 2 * spec.margin, min(shortcuts.height, dp(52f).toInt()))
         panel.translationX = spec.margin.toFloat()
         placePanel(panel, view.board!!, false)
@@ -801,7 +993,6 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
     private fun showPanel() {
         val panel = shortcutsPanel ?: return
         shortcuts().fadeTo(0f)
-        panel.alpha = 0f
         panel.fadeTo(1f)
     }
 
@@ -1009,16 +1200,19 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         }
 
         /** Up past the finger, so it shows, and closing what the finger moved before it took hold. */
-        fun rise() {
+        fun rise(frame: Float?) {
             springX.set(offsetX)
             springY.set(offsetY)
             val rise = dp(RISE_DP)
-            if (BoardMotion.moves()) {
-                springX.to(grabX, BoardMotion.SETTLE)
-                springY.to(grabY - rise, BoardMotion.SETTLE)
-            } else {
+            if (!BoardMotion.moves()) {
                 springX.set(grabX)
                 springY.set(grabY - rise)
+            } else if (frame != null) {
+                springX.toAtOnce(grabX, BoardMotion.SETTLE, frame)
+                springY.toAtOnce(grabY - rise, BoardMotion.SETTLE, frame)
+            } else {
+                springX.to(grabX, BoardMotion.SETTLE)
+                springY.to(grabY - rise, BoardMotion.SETTLE)
             }
         }
 
@@ -1143,8 +1337,11 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
 
     private var drag: Drag? = null
 
-    /** [held] on the real remote: its long press has already been felt. */
-    private fun pickUp(key: Int, held: Boolean = false) {
+    /**
+     * [held] on the real remote: its long press has already been felt. With a [slowStart] the board
+     * was only made just now.
+     */
+    private fun pickUp(key: Int, held: Boolean = false, slowStart: Boolean = false) {
         val view = board ?: return
         val cell = view.cells[key] ?: return
         val from = layout.posOf(key) ?: return
@@ -1152,16 +1349,13 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         press = null
         view.parent.requestDisallowInterceptTouchEvent(true)
         message?.dismiss()
-        if (dragLayer == null) dragLayer = FreeLayer(activity).also {
-            root.addView(it, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        }
         if (dragLayer!!.width == 0) {
             val exact = { size: Int -> View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY) }
             dragLayer!!.measure(exact(root.width), exact(root.height))
             dragLayer!!.layout(root.paddingLeft, root.paddingTop, root.width - root.paddingRight, root.height - root.paddingBottom)
         }
         val home = from.zone to from.row
-        val targets = DragTargets(layout, from, density) { slotsFor(it, home) }
+        val targets = DragTargets(layout, from, density, view.board.takeIf { held }) { slotsFor(it, home) }
         val next = Drag(cell, from, targets)
         drag = next
         if (Build.VERSION.SDK_INT >= 35) view.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
@@ -1170,12 +1364,14 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         next.start()
         val lift = Runnable {
             if (drag !== next) return@Runnable
-            next.rise()
-            cell.lifted.to(1.12f, BoardMotion.POP)
+            val frame = frameTime(view).takeIf { held && !slowStart }
+            next.rise(frame)
+            if (frame != null && BoardMotion.moves()) cell.lifted.toAtOnce(1.12f, BoardMotion.POP, frame)
+            else cell.lifted.to(1.12f, BoardMotion.POP)
         }
         // The frame that first draws the board can be slow, and a spring begun before it would
         // arrive in one jump
-        if (held) view.postOnAnimation { view.postOnAnimation(lift) } else lift.run()
+        if (slowStart) view.postOnAnimation { view.postOnAnimation(lift) } else lift.run()
         cell.badged.to(0f, BoardMotion.POP)
         cell.name.fadeTo(0f)
         cell.haloTo(true)
@@ -1207,16 +1403,21 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
     private fun landing(now: Drag) {
         val view = board ?: return
         val spot = now.targets.boardFor(now.targets.hover).spot(now.cell.key) ?: return
-        val ring = marker ?: DashRing(activity, ColorUtil.withAlpha(theme.primaryText, 0x99), false).also {
-            marker = it
-            view.put(it, view.dpPx(TOP_BUTTON), view.dpPx(TOP_BUTTON), 1)
-        }
+        val ring = marker ?: newMarker(view)
         ring.diameter = spot.disc
         ring.translationX = spot.cx - view.dpPx(TOP_BUTTON) / 2f
         ring.translationY = spot.cy - view.dpPx(TOP_BUTTON) / 2f
         ring.alpha = 0f
         ring.fadeTo(1f)
     }
+
+    private fun newMarker(view: BoardView) = DashRing(activity, ColorUtil.withAlpha(theme.primaryText, 0x99), false).also {
+        it.alpha = 0f
+        marker = it
+        view.put(it, view.dpPx(TOP_BUTTON), view.dpPx(TOP_BUTTON), 1)
+    }
+
+    private fun frameTime(view: View) = 1f / (view.display?.refreshRate ?: 60f)
 
     private fun drop(cancel: Boolean = false, animate: Boolean = true) {
         val now = drag ?: return
@@ -1244,7 +1445,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
             val cap = dp(FLING_CAP_DP)
             val fast = floatArrayOf(vx.coerceIn(-cap, cap), vy.coerceIn(-cap, cap))
             // A spring spends its first frame standing still, which would show as a hitch
-            val frame = 1f / (view.display?.refreshRate ?: 60f)
+            val frame = frameTime(view)
             cell.x.set(cell.translationX + fast[0] * frame)
             cell.y.set(cell.translationY + fast[1] * frame)
             cell.x.to(x, spring, fast[0])
@@ -1286,6 +1487,8 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
     /** A call, the shade or another app: a button in the air is at home again when we are back. */
     fun pause() {
         holding = false
+        pressed = false
+        stopMaking()
         release()
         cancelDrag()
         board?.wiggle(false)
@@ -1302,6 +1505,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         content.layoutParams = content.layoutParams.also { it.height = FrameLayout.LayoutParams.MATCH_PARENT }
         content.post {
             val view = board ?: return@post
+            contentHeld = true
             content.layoutParams = content.layoutParams.also { it.height = content.height }
             spec = boardSpec(root)
             shortcutsPanel?.let { shifts.remove(it); view.take(it); shortcutsPanel = null }

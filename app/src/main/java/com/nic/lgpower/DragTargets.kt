@@ -29,6 +29,8 @@ class DragTargets(
     private val layout: ButtonLayout,
     private val from: ButtonPos,
     private val density: Float,
+    /** The resting places as they are now, where those are known. */
+    home: Board? = null,
     /** The resting places for an arrangement; asked for when a target changes, not on every move. */
     private val places: (ButtonLayout) -> Board
 ) {
@@ -37,7 +39,7 @@ class DragTargets(
 
     private var candidate: Hover = Hover.Home
     private var since = 0L
-    private val boards = HashMap<Hover, Board>()
+    private val boards = HashMap<Hover, Board>().also { if (home != null) it[Hover.Home] = home }
 
     private fun dp(value: Float) = value * density
 

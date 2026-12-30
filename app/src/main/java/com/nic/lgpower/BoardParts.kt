@@ -82,6 +82,17 @@ class Sprung<T>(private val target: T, private val property: FloatPropertyCompat
         spring.animateToFinalPosition(value)
     }
 
+    /**
+     * From a standstill, already moving in the next frame: a spring spends its first one, [frame]
+     * seconds long, standing still.
+     */
+    fun toAtOnce(value: Float, how: BoardMotion.Spring, frame: Float) {
+        val way = value - property.getValue(target)
+        val speed = way * how.stiffness * frame
+        set(value - way + speed * frame / 2)
+        to(value, how, speed)
+    }
+
     /** Leaves it where it is. */
     fun stop() {
         spring.cancel()
@@ -225,6 +236,8 @@ class BoardCell(
 
     var actionId = ""
         private set
+    /** What [RemoteButtons.paint] said when it was given its face. */
+    var paint: Any? = null
     /** Its number for this visit, which sets how it wiggles so that neighbours never move alike. */
     var number = 0
 
@@ -271,6 +284,10 @@ class BoardCell(
             setStroke(dpPx(1.5f), ColorUtil.withAlpha(theme.primaryText, 0x40))
         }
         outline.alpha = 0f
+        // Each would be drawn into a picture of its own while it fades, all of them in the very
+        // frames in which the editor opens
+        halo.forceHasOverlappingRendering(false)
+        outline.forceHasOverlappingRendering(false)
         for (view in arrayOf(disc, outline)) spin.addView(view, centred(sizes.base))
         spin.addView(halo, centred(sizes.base))
         spin.addView(badge, centred(sizes.badge))

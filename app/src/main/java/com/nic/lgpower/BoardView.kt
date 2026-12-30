@@ -126,20 +126,11 @@ class BoardView(context: Context, val theme: ThemeConfig, private val host: Boar
 
         wanted.forEach { (key, spot) ->
             val id = layout.at(spot.pos) ?: return@forEach
-            var cell = cells[key]
-            val born = cell == null
-            if (cell == null) {
-                cell = BoardCell(context, key, sizes, theme, label)
-                cell.number = ++numbers
-                cell.id = View.generateViewId()
-                cells[key] = cell
-                put(cell, sizes.width, sizes.height)
-                cell.accessibilityDelegate = reader(key)
-            }
-            val changedFace = cell.actionId != id
-            if (changedFace) {
+            val born = key !in cells
+            val cell = cells[key] ?: create(key, id)
+            if (cell.actionId != id) {
                 val face = host.face(cell, host.action(id))
-                if (born || !animate) cell.wear(id, face) else cell.swapTo(id, face)
+                if (animate) cell.swapTo(id, face) else cell.wear(id, face)
             }
             if (key == held) return@forEach
             arrange(cell, spot, born, how)
@@ -178,9 +169,61 @@ class BoardView(context: Context, val theme: ThemeConfig, private val host: Boar
         showHoles(animate)
     }
 
+    // Dressed before it is added: a view added to it afterwards asks the whole window for a layout
+    private fun create(key: Int, id: String) = BoardCell(context, key, sizes, theme, label).also {
+        it.number = ++numbers
+        it.id = View.generateViewId()
+        it.wear(id, host.face(it, host.action(id)))
+        cells[key] = it
+        put(it, sizes.width, sizes.height)
+        it.accessibilityDelegate = reader(key)
+    }
+
+    // ── Made ahead ─────────────────────────────────────────────────────────────
+
+    /** Made and in its place, but not in use: not seen, not touched, not in the way of the focus. */
+    var asleep = false
+        private set
+
+    /** To be called before it is added; until it wakes it is as high as the remote under it. */
+    fun sleep(height: Int) {
+        asleep = true
+        pageHeight = height
+        // Not hidden: a view that is only see-through has its drawing ready for when it is wanted
+        alpha = 0f
+        descendantFocusability = FOCUS_BLOCK_DESCENDANTS
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    }
+
+    /**
+     * One frame with the least there is of every button, so that their pictures are with the graphics
+     * chip before they are wanted.
+     */
+    fun drawUnseen() {
+        forceHasOverlappingRendering(false)
+        alpha = 1 / 255f
+        postOnAnimation { postOnAnimation { if (asleep) alpha = 0f } }
+    }
+
+    fun wakeUp() {
+        asleep = false
+        alpha = 1f
+        descendantFocusability = FOCUS_BEFORE_DESCENDANTS
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        fitHeight()
+    }
+
+    /** One button ahead of the first [show], which finds it there. */
+    fun make(spot: Spot, id: String) = arrange(create(spot.key, id), spot, true, BoardChange.NOW)
+
+    override fun dispatchTouchEvent(event: MotionEvent) = !asleep && super.dispatchTouchEvent(event)
+
+    // The footer and the shortcuts row are there, unseen, also while this is not an editor
+    override fun onInterceptTouchEvent(event: MotionEvent) = !editing
+
     private fun fitHeight() {
         val height = board?.contentHeight ?: return
-        if (held != 0 || pageHeight == height) return
+        if (held != 0 || asleep || pageHeight == height) return
         pageHeight = height
         requestLayout()
     }
@@ -345,15 +388,16 @@ class BoardView(context: Context, val theme: ThemeConfig, private val host: Boar
         if (!animate) veil.alpha = VEIL else veil.fadeTo(VEIL)
         val board = board ?: return
         val together = !BoardMotion.moves()
+        val slower = animScale(context)
         board.spots.filter { it.key != 0 }.mapNotNull { cells[it.key] }.forEachIndexed { i, cell ->
             cell.outlineTo(1f)
             val id = cell.actionId
             if (id == ButtonActions.POWER && layout.ids.count { it == ButtonActions.POWER } == 1) return@forEachIndexed
             if (!animate || together) cell.badged.set(1f)
-            else postScaled(min(60L + 10L * i, 180L)) {
+            else postDelayed({
                 // A button in the air has put its minus away
                 if (editing && cell.key != held) cell.badged.to(1f, BoardMotion.POP)
-            }
+            }, (min(60L + 10L * i, 180L) * slower).toLong())
             if (animate && together) {
                 cell.badge.alpha = 0f
                 cell.badge.fadeTo(1f)

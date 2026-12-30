@@ -246,6 +246,12 @@ class RemoteButtons(
         return Face(background, icon, picture, if (action.available) 1f else 0.4f)
     }
 
+    /** The colours that tell whether a button is lit: those of its disc and of its icon. */
+    fun paint(key: Int): Pair<Int?, Int?> {
+        val button = slots.firstOrNull { it.key == key }?.button
+        return (button?.background as? GradientDrawable)?.color?.defaultColor to (button as? ImageButton)?.imageTintList?.defaultColor
+    }
+
     /** [picture] is an app's own icon, which grows and shrinks with its disc; other icons keep their size. */
     class Face(val disc: android.graphics.drawable.Drawable?, val icon: View, val picture: Boolean, val alpha: Float)
 
