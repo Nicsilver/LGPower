@@ -43,7 +43,15 @@ class ButtonLayoutTest {
         assertSame(full, full.add(Zone.BOTTOM, 0, 0, "info"))
         assertEquals(listOf("info"), full.add(Zone.BOTTOM, 1, 0, "info").bottom[1])
         assertSame(full, full.add(Zone.BOTTOM, 2, 0, "info"))
-        assertSame(full, full.move(top(1), bottom(2)))
+    }
+
+    @Test fun droppingOnAFullRowTradesPlaces() {
+        val full = default.add(Zone.BOTTOM, 0, 0, "guide")
+        val traded = full.move(top(1), bottom(2))
+        assertEquals(listOf("power", "picture", "keyboard", "play_pause"), traded.top[0])
+        assertEquals(listOf("guide", "screen_off", "touchpad", "numpad", "colors", "sound"), traded.bottom[0])
+        assertEquals("sound", full.move(place(0), bottom(6)).dial[0])
+        assertEquals("home", full.move(place(0), bottom(6)).bottom[0].last())
     }
 
     @Test fun movingInARowMakesRoom() {
@@ -87,8 +95,6 @@ class ButtonLayoutTest {
         val moved = default.move(place(0), bottom(5))
         assertEquals("", moved.dial[0])
         assertEquals("home", moved.bottom[0].last())
-        val full = default.add(Zone.BOTTOM, 0, 0, "guide")
-        assertSame(full, full.move(place(0), bottom(0)))
     }
 
     @Test fun swapAndReset() {

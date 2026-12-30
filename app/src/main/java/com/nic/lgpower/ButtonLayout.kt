@@ -55,7 +55,7 @@ data class ButtonLayout(
 
     /**
      * Takes the button at [from] to [to]. In a row the others make room and [to] is where it ends
-     * up. A dial place cannot make room, so whatever sat there changes places with it.
+     * up. A dial place and a full row cannot make room, so the button there changes places with it.
      */
     fun move(from: ButtonPos, to: ButtonPos): ButtonLayout {
         val id = at(from) ?: return this
@@ -65,10 +65,12 @@ data class ButtonLayout(
             val gone = if (from.zone == Zone.DIAL) set(from, "") else delete(from).dropIfEmpty(from.zone, from.row)
             return gone.set(to, id)
         }
-        if (from.zone == Zone.DIAL) return set(from, "").insert(to.zone, to.row, to.index, id) ?: this
-        val gone = delete(from)
-        val moved = gone.insert(to.zone, to.row, to.index, id) ?: return this
         val sameRow = from.zone == to.zone && from.row == to.row
+        val target = rows(to.zone).getOrNull(to.row)
+        if (!sameRow && target != null && target.size >= MAX_PER_ROW)
+            return swap(from, to.copy(index = to.index.coerceIn(0, target.size - 1)))
+        if (from.zone == Zone.DIAL) return set(from, "").insert(to.zone, to.row, to.index, id) ?: this
+        val moved = delete(from).insert(to.zone, to.row, to.index, id) ?: return this
         return if (sameRow) moved else moved.dropIfEmpty(from.zone, from.row)
     }
 
