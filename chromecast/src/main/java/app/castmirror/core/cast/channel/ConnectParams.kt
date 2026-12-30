@@ -4,22 +4,18 @@ import app.castmirror.core.util.Json
 import app.castmirror.core.util.jsonObj
 
 /**
- * The `senderInfo` sub-object of a `CONNECT` payload.
+ * The `senderInfo` sub-object of a `CONNECT` payload (field names/values from GMS's
+ * `ConnectionControlChannel`). Google's sender writes **`sdkType`**, not openscreen's
+ * `kMessageKeySdkType` constant value `"skdType"` — that constant is an openscreen typo that
+ * never reached the wire.
  *
- * Field names and values are taken from GMS's `ConnectionControlChannel`. Note the spelling:
- * Google's own sender writes **`sdkType`**, not openscreen's `kMessageKeySdkType` constant value
- * `"skdType"`. That constant is a typo in openscreen that never reached the wire.
- *
- * @property sdkType 1 in GMS (the Android Cast SDK); openscreen-style senders use 2.
- * @property version sender version string. GMS puts its numeric GMS version code here.
- * @property platform 1 in GMS (Android).
- * @property systemVersion `Build.VERSION.RELEASE` on Android; `null` omits the key.
- * @property model `Build.MODEL` on Android; `null` omits the key.
+ * @property sdkType 1 in GMS (Android Cast SDK); openscreen-style senders use 2.
+ * @property version sender version string (GMS puts its numeric version code here).
+ * @property platform 1 in GMS (Android); `systemVersion`/`model` from the device (`null` omits).
  * @property connectionType 1 when the receiver is local/on-network, 2 otherwise.
  * @property browserVersion emitted (as `""`) only by openscreen-style senders.
- * @property alsoEmitSkdTypeAlias additionally emit openscreen's misspelled `skdType` alongside
- *   `sdkType`. Off by default now that GMS has settled the question; kept as a belt-and-braces
- *   escape hatch for an unusual receiver.
+ * @property alsoEmitSkdTypeAlias also emit openscreen's misspelled `skdType`; off by default,
+ *   kept as an escape hatch for unusual receivers.
  */
 data class SenderInfo(
     val sdkType: Int = 1,
@@ -45,19 +41,16 @@ data class SenderInfo(
 }
 
 /**
- * The `CONNECT` payload sent on `urn:x-cast:com.google.cast.tp.connection`.
+ * The `CONNECT` payload sent on `urn:x-cast:com.google.cast.tp.connection`. One TLS socket
+ * multiplexes virtual connections keyed by `(source_id, destination_id)`, and **nothing** may be
+ * sent to an endpoint before one is opened to it.
  *
- * A single TLS socket multiplexes many virtual connections keyed by `(source_id, destination_id)`,
- * and **nothing** may be sent to an endpoint before one is opened to it.
- *
- * @property userAgent free-text sender identification. GMS sends
+ * @property userAgent free-text sender id. GMS sends
  *   `"Android CastSDK,<gmsVersionCode>,<Build.MODEL>,<Build.PRODUCT>,<Build.VERSION.RELEASE>"`.
- * @property originPackage the value of `origin.package`. GMS names the calling app's package;
- *   `null` sends an empty `origin` object, which is what old Chrome did and what still works.
- * @property senderInfo optional telemetry; `null` omits the key entirely.
- * @property multiplexed GMS's `multiplexed` flag; `null` omits the key.
- * @property protocolVersion GMS sends 3; the negotiated value is clamped to `[0,3]`. `null` omits.
- * @property connType openscreen's `connType` (0 = strong). GMS does not send it; `null` omits.
+ * @property originPackage `origin.package`; `null` sends an empty `origin` object (old Chrome's
+ *   form, still accepted).
+ * @property senderInfo / @property multiplexed / @property protocolVersion / @property connType
+ *   optional keys; `null` omits. GMS sends protocolVersion 3 (clamped to [0,3]), never `connType`.
  */
 data class ConnectParams(
     val userAgent: String,
@@ -83,16 +76,11 @@ data class ConnectParams(
         const val OPENSCREEN_SENDER_VERSION = "19.0.0"
 
         /**
-         * The CONNECT GMS's system mirroring sends.
+         * The CONNECT GMS's system mirroring sends. The core is Android-free, so device strings
+         * are injected by the Android layer; defaults are honest placeholders.
          *
-         * The core is Android-free, so the device strings have to be injected by the Android
-         * layer; the defaults are honest placeholders rather than a spoofed device.
-         *
-         * @param appPackage the calling app's package name, for `origin.package`.
-         * @param senderVersion the value GMS fills with its version code.
-         * @param deviceModel `Build.MODEL`.
-         * @param deviceProduct `Build.PRODUCT`.
-         * @param androidRelease `Build.VERSION.RELEASE`.
+         * @param appPackage calling app's package for `origin.package`.
+         * @param senderVersion value GMS fills with its version code.
          * @param localNetwork true when the receiver is on the local network (`connectionType` 1).
          */
         fun gms(

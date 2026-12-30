@@ -9,14 +9,10 @@ import java.util.concurrent.CopyOnWriteArrayList
 /**
  * A process-wide ring buffer of human-readable log lines, mirrored to logcat.
  *
- * The cast session, the discovery layer and the encoder all run on background threads and all
- * need to surface progress to a UI that may not exist yet, so the buffer is the single rendezvous
- * point: writers append from any thread, and LGPower's cast UI replays [snapshot] on resume
- * before subscribing to [Listener].
- *
- * Keeping this an object rather than a service-owned member is deliberate — a line logged during
- * teardown must survive the service that logged it, otherwise the reason a session died is gone
- * by the time the user looks.
+ * The cast session and encoder run on background threads and surface progress to a UI that may not
+ * exist yet: writers append from any thread, and the cast UI replays [snapshot] on resume before
+ * subscribing to [Listener]. Kept as an object so a line logged during teardown survives the
+ * service that logged it.
  */
 object AppLog {
 

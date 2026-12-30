@@ -13,8 +13,8 @@ android {
         applicationId "com.nic.lgpower"
         minSdk 26
         targetSdk 36
-        versionCode 58
-        versionName "1.45.0"
+        versionCode 59
+        versionName "1.45.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -49,12 +49,10 @@ android {
         buildConfig true
     }
 
-    // ConnectSDK still references org.apache.http.* (ServiceCommand/Util). The
-    // legacy library is provided by the platform and must be declared by the app.
+    // ConnectSDK references the platform's legacy org.apache.http classes.
     useLibrary 'org.apache.http.legacy'
 
-    // JSch (TV log SSH) and BouncyCastle both ship a Java-9 OSGi manifest under
-    // META-INF/versions/9; identical-path resources must be picked once at merge.
+    // JSch and BouncyCastle ship duplicate OSGi manifests under META-INF/versions.
     packaging {
         resources {
             excludes += [
@@ -85,14 +83,10 @@ dependencies {
     implementation 'androidx.palette:palette:1.0.0'
     implementation 'androidx.recyclerview:recyclerview:1.3.2'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
-    // Optional "System logs (Shizuku)" feature: runs read-only logcat/dumpsys/ip/getprop
-    // commands as the ADB shell user through a Shizuku UserService. Default off; the
-    // provider AAR contributes ShizukuProvider + the API_V23 permission + V3 meta-data.
+    // Optional System logs (Shizuku): read-only ADB-shell commands.
     implementation 'dev.rikka.shizuku:api:13.1.5'
     implementation 'dev.rikka.shizuku:provider:13.1.5'
-    // Optional "TV logs (root / Dev mode)" feature: reads TV /var/log/legacy-log + messages
-    // over a dedicated root SSH key (or Developer Mode password) using JSch. Pure Java, no
-    // mandatory transitive dependencies; pinned to JCE algorithms Android can verify.
+    // Optional TV logs over SSH (per-install key or Developer Mode password).
     implementation 'com.github.mwiede:jsch:0.2.18'
 
     testImplementation 'junit:junit:4.13.2'

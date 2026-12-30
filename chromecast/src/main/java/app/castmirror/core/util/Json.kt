@@ -1,17 +1,13 @@
 package app.castmirror.core.util
 
 /**
- * A minimal, dependency-free JSON model, recursive-descent parser and writer.
- *
- * `org.json` is an Android platform class and is not present on a plain JDK, and the project
- * takes no third-party dependencies, so this is hand-rolled. It is deliberately small but
- * complete enough for the Cast control protocol:
+ * A minimal, dependency-free JSON model, recursive-descent parser and writer (`org.json` is an
+ * Android platform class, absent from a plain JDK).
  *
  *  * Object key order is preserved (`LinkedHashMap`), which matters because the OFFER JSON is
  *    compared field-by-field against the reference implementation's output in tests.
- *  * Numbers keep their original text so that an integer round-trips as an integer and never
- *    acquires a `.0` suffix — receivers parse `udpPort` and `ssrc` as integers.
- *  * Parsing is strict about structure but tolerant about trailing whitespace.
+ *  * Numbers keep their original text so integers round-trip without `.0` (`udpPort`, `ssrc`).
+ *  * Parsing is strict about structure but tolerates trailing whitespace.
  */
 sealed class Json {
 
@@ -21,9 +17,7 @@ sealed class Json {
     /** JSON `true` / `false`. */
     data class Bool(val value: Boolean) : Json()
 
-    /**
-     * A JSON number, stored as its literal source text so that formatting is lossless.
-     */
+    /** A JSON number stored as its literal source text so formatting is lossless. */
     class Num(val text: String) : Json() {
         override fun equals(other: Any?): Boolean = other is Num && other.text == text
         override fun hashCode(): Int = text.hashCode()
@@ -146,10 +140,7 @@ sealed class Json {
         /** Wraps a [Long]. */
         fun of(v: Long): Num = Num(v.toString())
 
-        /**
-         * Wraps a [Double]. Whole values are emitted without a fractional part so that e.g.
-         * a resolution width never appears as `1920.0`.
-         */
+        /** Wraps a [Double]; whole values omit the fraction so e.g. 1920 never becomes `1920.0`. */
         fun of(v: Double): Num =
             if (v == Math.floor(v) && !v.isInfinite() && Math.abs(v) < 9.0e15) Num(v.toLong().toString())
             else Num(v.toString())
@@ -163,14 +154,7 @@ sealed class Json {
         /** Builds an array of strings. */
         fun arrayOfStrings(values: List<String>): Arr = Arr(values.map { Str(it) as Json }.toMutableList())
 
-        /** Builds an array of ints. */
-        fun arrayOfInts(values: List<Int>): Arr = Arr(values.map { of(it) as Json }.toMutableList())
-
-        /**
-         * Parses [text] as a single JSON value.
-         *
-         * @throws JsonException on any syntax error.
-         */
+        /** Parses [text] as a single JSON value; @throws JsonException on syntax errors. */
         fun parse(text: String): Json {
             val p = Parser(text)
             p.skipWs()
@@ -352,6 +336,3 @@ class JsonException(message: String) : RuntimeException(message)
 
 /** Builds a [Json.Obj] with a small DSL: `jsonObj { put("a", 1) }`. */
 inline fun jsonObj(build: Json.Obj.() -> Unit): Json.Obj = Json.Obj().apply(build)
-
-/** Builds a [Json.Arr] with a small DSL. */
-inline fun jsonArr(build: Json.Arr.() -> Unit): Json.Arr = Json.Arr().apply(build)

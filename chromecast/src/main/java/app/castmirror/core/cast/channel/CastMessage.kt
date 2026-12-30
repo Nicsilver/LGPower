@@ -45,20 +45,10 @@ enum class PayloadType(val wire: Int) {
 /**
  * A Cast v2 control-channel message.
  *
- * Wire format (proto2, hand-rolled — no protobuf runtime dependency):
- *
- * | # | name | type |
- * |---|---|---|
- * | 1 | `protocol_version` | enum (varint) |
- * | 2 | `source_id` | string |
- * | 3 | `destination_id` | string |
- * | 4 | `namespace` | string |
- * | 5 | `payload_type` | enum (varint) |
- * | 6 | `payload_utf8` | string (optional) |
- * | 7 | `payload_binary` | bytes (optional) |
- *
- * Fields 8/9 (`continued`, `remaining_length`) belong to the deprecated chunking protocol and
- * are skipped on decode and never emitted.
+ * Wire format (proto2, hand-rolled — no protobuf runtime dependency): field 1
+ * `protocol_version` (enum), 2 `source_id`, 3 `destination_id`, 4 `namespace`, 5 `payload_type`
+ * (enum), 6 `payload_utf8` (string), 7 `payload_binary` (bytes). Fields 8/9 belong to the
+ * deprecated chunking protocol; skipped on decode and never emitted.
  */
 data class CastMessage(
     /** Sender-side endpoint id, e.g. `sender-0` or `sender-8371`. */
@@ -91,10 +81,8 @@ data class CastMessage(
     }
 
     /**
-     * Serializes this message with the mandatory 4-byte big-endian length prefix used on the
-     * TLS control channel (`message_framer.cc`).
-     *
-     * @throws IllegalStateException if the body exceeds [MAX_BODY_SIZE].
+     * Serializes with the 4-byte big-endian length prefix used on the TLS channel
+     * (`message_framer.cc`). Throws if the body exceeds [MAX_BODY_SIZE].
      */
     fun encodeFramed(): ByteArray {
         val body = encode()
@@ -138,28 +126,15 @@ data class CastMessage(
         const val MAX_BODY_SIZE = 65536
 
         /**
-         * Decodes a protobuf-encoded `CastMessage` body (no length prefix).
+         * Decodes a protobuf `CastMessage` body (no length prefix); unknown fields are skipped so
+         * newer receivers cannot break the parser.
          *
-         * Unknown fields are skipped so that newer receivers cannot break the parser.
-         *
-         * ### Why the payload is resolved by `payload_type`, not by field number
-         *
-         * The proto defines field 6 (`payload_utf8`, string) and field 7 (`payload_binary`,
-         * bytes), and the *intent* is that `payload_type` selects between them. Real Chromecast
-         * firmware exploits that: it sends `payload_type = STRING` (field 5 = 0) but puts the
-         * UTF-8 JSON in **field 7**, the `payload_binary` slot, and emits no field 6 at all —
-         * captured verbatim from a device (see the CONNECT-response and RECEIVER_STATUS frames in
-         * `ProtobufTest`). A field-number-driven decoder files that under `payloadBinary`, leaves
-         * `payloadUtf8` null, and every JSON dispatch/`requestId` correlation silently fails while
-         * the socket stays healthy — which is exactly the "all requests time out, no error"
-         * symptom seen on the first device.
-         *
-         * So both length-delimited payload fields are captured raw, then resolved by
-         * `payload_type` (defaulting to STRING when field 5 is absent): STRING takes the text from
-         * whichever of field 6/7 is present, BINARY takes the bytes. This decodes the standard
-         * layout, this receiver's field-7-for-STRING quirk, and deviceauth's field-7 BINARY, all
-         * symmetrically. `encode()` is unchanged — we still emit field 6 for text, which every
-         * receiver accepts.
+         * Payloads are resolved by `payload_type`, not field number: real Chromecast firmware sends
+         * `payload_type = STRING` but puts the UTF-8 JSON in field 7 (`payload_binary`) and omits
+         * field 6. A field-number-driven decoder leaves `payloadUtf8` null and every JSON
+         * dispatch/`requestId` correlation silently fails while the socket stays healthy. So both
+         * length-delimited slots are captured raw, then STRING takes text from whichever is
+         * present and BINARY takes bytes. `encode()` still emits field 6 for text.
          *
          * @throws IllegalArgumentException on malformed input or a missing required field.
          */
@@ -294,23 +269,17 @@ private class ProtoReader(val buf: ByteArray, var pos: Int, val end: Int) {
 }
 
 /**
- * Incremental de-framer for the TLS control channel's 4-byte big-endian length prefix.
- *
- * TCP is a stream, so a read may deliver a partial message or several messages at once. Feed
- * every byte received into [append] and drain complete messages with [next].
+ * Incremental de-framer for the TLS channel's 4-byte big-endian length prefix. TCP may deliver
+ * partial or multiple messages per read: feed bytes to [append], drain with [next].
  */
 class CastMessageFramer {
     private var buf = ByteArray(8192)
     private var len = 0
 
     /**
-     * Optional pre-decode hook: invoked with a **copy** of each complete frame's raw protobuf body
-     * (the `bodyLen` slice, i.e. exactly the bytes at offset 4) *before* [CastMessage.decode] runs.
-     *
-     * `null` by default, so the decode path is completely unchanged in normal operation. It exists
-     * for the capture tool, which needs the bytes exactly as the receiver sent them — decode is
-     * lossy for anything it does not model, and a field it silently drops is precisely what a
-     * capture is meant to reveal.
+     * Optional pre-decode hook: gets a **copy** of each complete frame's raw protobuf body (the
+     * bytes after the 4-byte length) before [CastMessage.decode]. For the capture tool, which
+     * needs bytes decode does not model; `null` by default.
      */
     var onRawBody: ((ByteArray) -> Unit)? = null
 
@@ -326,10 +295,8 @@ class CastMessageFramer {
     }
 
     /**
-     * Returns the next complete message, or `null` when more bytes are needed.
-     *
-     * @throws IllegalStateException if a declared body length exceeds [CastMessage.MAX_BODY_SIZE],
-     *   which is a protocol error and must close the socket.
+     * Next complete message, or `null` when more bytes are needed. Throws if a declared body
+     * length exceeds [CastMessage.MAX_BODY_SIZE] (protocol error; close the socket).
      */
     fun next(): CastMessage? {
         if (len < 4) return null

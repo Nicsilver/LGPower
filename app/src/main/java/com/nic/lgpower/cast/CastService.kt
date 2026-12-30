@@ -63,19 +63,16 @@ import java.util.concurrent.Executors
 /**
  * Runs one native AirPlay mirroring session in the foreground.
  *
- * The TV is the AirPlay receiver: LGPower captures the screen and internal app
- * audio, encodes them, and speaks the AirPlay mirroring protocol directly to
- * the TV's receiver on port 7000. No browser, cast receiver app or root access
- * is involved on the TV.
+ * The TV is the AirPlay receiver: LGPower captures screen and app audio, encodes them and
+ * speaks AirPlay mirroring to the TV's receiver on port 7000 (no browser, receiver app or root).
  */
 class CastService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     /**
-     * AirPlay audio is captured and sent on its own urgent-audio thread. With a
-     * 30 Mbps HEVC video encode running, Dispatchers.Default can schedule the
-     * audio collector late; each late 10.9 ms ELD frame is a gap at the TV.
+     * Audio gets its own urgent-audio thread: with a 30 Mbps HEVC encode, Dispatchers.Default
+     * schedules the collector late and each late 10.9 ms ELD frame is a gap at the TV.
      */
     private val audioSendExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "kite-airplay-audio-send").apply {
@@ -87,13 +84,10 @@ class CastService : Service() {
     @Volatile private var serviceTvName: String = "TV"
 
     /**
-     * Everything one runSession owns. A new start never overwrites the previous
-     * session's fields: the old runtime is cancelled, torn down (sending its
-     * TEARDOWN) and joined before the new session connects. That makes rapid
-     * stop -> start reliable instead of letting the old cleanup close the new
-     * session's sockets/projection.
+     * Everything one runSession owns. A new start never overwrites the previous session's
+     * fields: the old runtime is cancelled, torn down (TEARDOWN) and joined before connecting.
      */
-    private class SessionRuntime(val generation: Long) {
+    private class SessionRuntime {
         var sessionJob: Job? = null
         var audioJob: Job? = null
         var metricJob: Job? = null
@@ -112,11 +106,9 @@ class CastService : Service() {
         @Volatile var audioFramesSent = 0L
         @Volatile var lastAudioLogAtMs = 0L
         @Volatile var stopping = false
-        @Volatile var audioStatusActive = false
     }
 
     private var runtime: SessionRuntime? = null
-    private var generation = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -178,7 +170,7 @@ class CastService : Service() {
             stopSelf()
             return
         }
-        val newRuntime = SessionRuntime(++generation)
+        val newRuntime = SessionRuntime()
         newRuntime.projection = mediaProjection
         acquireWakeLock(newRuntime)
         val previous = synchronized(this) {
@@ -191,8 +183,7 @@ class CastService : Service() {
                 Log.i(TAG, "New cast requested; shutting down previous session first")
                 previous.stopping = true
                 previous.sessionJob?.cancel()
-                // Close its sockets first so a blocked RTSP read unblocks promptly,
-                // then wait for its coroutine to finish its TEARDOWN/cleanup.
+                // Close sockets first so a blocked RTSP read unblocks, then join its coroutine.
                 runCatching { cleanupRuntime(previous) }
                 withTimeoutOrNull(PREVIOUS_SESSION_JOIN_MS) { previous.sessionJob?.join() }
                 if (runtime !== newRuntime) return@launch
@@ -214,13 +205,10 @@ class CastService : Service() {
             if (runtime !== rt) return
             publish(rt, SessionState.Connecting(placeholderReceiver(tvIp, tvName)))
 
-            // A phone with a VPN can otherwise send the AirPlay sockets through
-            // the tunnel, where the TV never sees them. Bind this process to the
-            // local Wi-Fi/Ethernet network for the session and undo it afterwards.
-            // This must happen BEFORE the receiver probe below: Android only
-            // binds sockets created after bindProcessToNetwork(). If a secure
-            // (non-bypassable) VPN blocks the binding, the helper logs the exact
-            // reason and the session continues over the VPN's route as before.
+            // A VPN could otherwise route AirPlay sockets through the tunnel; bind the process to
+            // the local network for the session and undo it after. Must happen BEFORE the probe:
+            // Android only binds sockets created after bindProcessToNetwork(). If a non-bypassable
+            // VPN blocks it, the session continues over the VPN route as before.
             rt.boundToWifi = WifiNetworkResolver
                 .bindProcessToLocalNetwork(applicationContext, TAG).bound
 
@@ -251,19 +239,12 @@ class CastService : Service() {
                 receiver = probed,
                 credentialStore = SharedPrefsCredentialStore(applicationContext),
                 clientName = deviceName(),
-                // Enables the receiver's volume control (GET/SET_PARAMETER on
-                // the audio stream), which the phone-volume bridge uses. LG
-                // preserves its current level when the session opens.
+                // Enables receiver volume control (GET/SET_PARAMETER), used by the volume bridge.
                 allowAudioFeedback = true,
-                // Deliberately NOT rt.boundToWifi: that flag only says this phone's
-                // process was bound to Wi-Fi so sockets bypass a VPN. `wirelessNetwork`
-                // selects the WIFI playout profile (170 ms audio / 100 ms video),
-                // which is a receiver-link hint (a TV reached over Wi-Fi), not a
-                // statement about the phone's routing. Passing the bind result here
-                // would make AirPlay 85 ms slower as soon as the bind starts working.
-                // The LG G4 uses the legacy HAP path where MirrorPlayout is not
-                // applied at all; keep NORMAL for modern receivers until a real
-                // receiver-side link hint is available.
+                // Deliberately NOT rt.boundToWifi: `wirelessNetwork` selects the WIFI playout
+                // profile (170 ms audio / 100 ms video), a receiver-link hint, not the phone's
+                // routing; passing the bind result would make AirPlay 85 ms slower once the bind
+                // works. The G4 uses legacy HAP where MirrorPlayout is not applied; keep NORMAL.
                 wirelessNetwork = false,
             )
             rt.session = mirrorSession
@@ -316,8 +297,7 @@ class CastService : Service() {
                 maxLongEdge = maxLongEdge,
                 bitRateOverride = bitRateOverride,
                 hevc = capture.hevc,
-                // AirPlay receivers expect full-range video like an iPhone;
-                // Main/CABAC compresses better than Baseline at 16 Mbps.
+                // Full-range like an iPhone; Main/CABAC beats Baseline at 16 Mbps.
                 fullRange = true,
                 avcMainProfile = true,
             ).also { codec ->
@@ -327,14 +307,9 @@ class CastService : Service() {
             }
             rt.encoder = screenEncoder
 
-            // Internal playback capture is policy-limited by Android: apps
-            // that opt out (and DRM audio) simply stay silent while video
-            // continues. AirPlay mirroring audio is AAC-ELD only: ALAC was
-            // removed because LG's receiver accepts it but plays it silently,
-            // and no ALAC encoder is shipped. Encoders were resolved before
-            // SETUP in hardware-first order; a runtime create/start failure
-            // falls back to the next candidate (bundled FDK), and if none works
-            // the cast continues video-only.
+            // Internal capture is policy-limited: apps that opt out and DRM audio stay silent
+            // while video continues. Audio is AAC-ELD only (ALAC plays silently on LG's receiver);
+            // a runtime start failure falls back to the next encoder (FDK), else video-only.
             val audio = if (
                 audioAllowed &&
                 (mirrorSession.modernAudio != null || mirrorSession.audioStream != null)
@@ -377,9 +352,8 @@ class CastService : Service() {
                 scope.launch(audioSendDispatcher) { pumpAudio(rt, source, mirrorSession) }
             }
 
-            // Phone volume keys -> TV, and mute the phone's media stream while
-            // the session is live. Only mute when audio is actually being sent,
-            // so a video-only cast does not silence the phone with nothing on TV.
+            // Phone volume keys -> TV, and mute the phone's media stream while live. Only mute
+            // when audio is actually being sent, so a video-only cast does not silence the phone.
             val volume = CastVolumeBridge(
                 context = applicationContext,
                 readTvPercent = {
@@ -392,9 +366,7 @@ class CastService : Service() {
             )
             rt.volumeBridge = volume
             volume.start(audioPathActive = audio != null)
-            // TV-originated volume changes: LG pushes them on the event channel
-            // (wired through MirrorSession), with a slow GET_PARAMETER poll as a
-            // fallback when the receiver has no event channel or an event is lost.
+            // TV-originated volume: LG events via MirrorSession, plus a slow GET_PARAMETER poll.
             mirrorSession.onReceiverVolumeChanged = { percent ->
                 rt.volumeBridge?.onTvVolumeChanged(percent)
             }
@@ -417,7 +389,7 @@ class CastService : Service() {
             }
 
             if (stream != null) {
-                pumpMirrorVideo(screenEncoder, stream, format, automaticRate = true)
+                pumpMirrorVideo(screenEncoder, stream, format)
             } else {
                 delay(Long.MAX_VALUE)
             }
@@ -516,14 +488,9 @@ class CastService : Service() {
     }
 
     /**
-     * Resolves the AirPlay AAC-ELD encoder order before SETUP:
-     *  1. verified hardware MediaCodec AAC-ELD;
-     *  2. bundled software FDK AAC-ELD;
-     *  3. verified software MediaCodec AAC-ELD only when FDK is unavailable.
-     *
-     * The obsolete `airplay_audio_codec` picker pref is deleted on the next
-     * cast: every old value (auto/alac/aac_eld) now means AAC-ELD only, and
-     * ALAC is never negotiated. An empty list means the cast runs video-only.
+     * Resolves the AirPlay AAC-ELD encoder order before SETUP: verified hardware MediaCodec,
+     * bundled FDK, then verified software MediaCodec only if FDK is unavailable; empty means
+     * video-only. The obsolete `airplay_audio_codec` pref is deleted; ALAC is never negotiated.
      */
     private fun prepareAirPlayAudio(audioAllowed: Boolean, rt: SessionRuntime) {
         val prefs = getSharedPreferences("cast", MODE_PRIVATE)
@@ -563,8 +530,7 @@ class CastService : Service() {
         }
         rt.stopping = true
         rt.sessionJob?.cancel()
-        // Tear down (and send TEARDOWN) off the main thread. The runSession
-        // finally also calls finishRuntime(); both paths are idempotent.
+        // Tear down (and send TEARDOWN) off the main thread; finishRuntime() is idempotent.
         scope.launch(Dispatchers.IO) { finishRuntime(rt) }
     }
 
@@ -600,8 +566,7 @@ class CastService : Service() {
         rt.encoder = null
         runCatching { rt.audioEncoder?.close() }
         rt.audioEncoder = null
-        // Closing the session writes TEARDOWN and closes the control socket,
-        // which also unblocks any in-flight RTSP read.
+        // Closing the session writes TEARDOWN and closes the control socket, unblocking RTSP reads.
         runCatching { rt.session?.close() }
         rt.session = null
         runCatching { rt.projection?.stop() }
@@ -666,7 +631,7 @@ class CastService : Service() {
         is SessionState.Mirroring ->
             "${state.width}×${state.height} @ ${state.frameRate} fps · ${rateText(state.kilobitsPerSecond)}"
         is SessionState.StreamingAudio -> rateText(state.kilobitsPerSecond)
-        is SessionState.Failed -> "Cast failed — tap for details"
+        is SessionState.Failed -> "Cast failed, tap for details"
         SessionState.Idle -> "Ready"
     }
 
@@ -771,13 +736,12 @@ class CastService : Service() {
 
     private fun friendlyError(tvIp: String, error: Throwable): String = when (error) {
         is SocketTimeoutException ->
-            "Couldn't reach the TV's AirPlay receiver at $tvIp. Make sure the TV is on and on the same " +
-                "network, then try again. If the TV's AirPlay setting was turned off (for example by an older " +
-                "version of this app), turn AirPlay back on in the TV's AirPlay settings."
+            "Couldn't reach the TV's AirPlay receiver at $tvIp. Make sure the TV is on and reachable from this " +
+                "phone, then try again. If the TV's AirPlay setting was turned off " +
+                "(for example by an older version of this app), turn AirPlay back on in the TV's AirPlay settings."
 
         is UnknownHostException, is ConnectException, is NoRouteToHostException ->
-            "Couldn't reach the TV's AirPlay receiver at $tvIp. Make sure the TV is on and reachable from this " +
-                "phone (same network or a routed VLAN)."
+            "Couldn't reach the TV's AirPlay receiver at $tvIp. Make sure the TV is on and reachable from this phone."
 
         is PairingException -> when {
             error.message?.contains("cancelled", ignoreCase = true) == true -> "AirPlay pairing was cancelled."

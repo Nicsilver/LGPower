@@ -6,20 +6,14 @@ import android.os.Process
 import com.nic.lgpower.cast.DiagLog
 
 /**
- * Application entry point that starts own-process log capture as early as possible.
- *
- * "Logs & diagnostics" must still show what happened during a cast after the cast has
- * stopped, so a lightweight logcat reader is started here, before the remote or cast
- * services are created. It only reads this app's own PID (no root, ADB or special
- * permission) and keeps a bounded in-memory ring plus a rotating file under
- * `filesDir/diag/`. All capture failures are non-fatal; export falls back to a one-shot
- * `logcat -d` dump.
+ * Starts own-process log capture at startup so "Logs & diagnostics" still shows what
+ * happened during a cast after the cast has stopped. Capture failures are non-fatal.
  */
 class LgPowerApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        // Both are defensive: Diagnostics never throws and DiagLog degrades to logcat-only.
+        // Defensive: keep startup alive even if capture/DiagLog init misbehaves.
         runCatching { DiagLog.init(this) }
         runCatching { Diagnostics.ensureCapture(this) }
         runCatching {

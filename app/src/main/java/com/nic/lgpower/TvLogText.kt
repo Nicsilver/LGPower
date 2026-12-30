@@ -4,29 +4,18 @@ import java.util.Base64
 import java.util.Locale
 
 /**
- * Pure text/logic helpers for the optional "TV logs (root / Dev mode)" feature.
+ * Pure text/logic helpers for "TV logs (root / Dev mode)": command plans, credential selection,
+ * sanitising/capping, TV-line filters, dedupe/merge and file rendering; SSH lives in [TvDiagnostics].
  *
- * Everything here is plain JVM code so the command plans, detection status formatting,
- * credential/password selection, output sanitising/capping, TV-line filters, dedupe/merge
- * rules and the tv-diagnostics / tv-legacy-log / tv-messages rendering are pinned by unit
- * tests. The Android + JSch SSH transport lives in [TvDiagnostics].
- *
- * Detection probes SSH ports 22 (Homebrew root dropbear) and 9922 (Developer Mode SSH), and
- * capture runs a fixed list of bounded commands. Root SSH uses the per-install key generated
- * once on this phone (public comment `lgpower-app@android`; see [TvDiagnostics]). If root
- * SSH is unavailable and a Developer Mode password is saved, capture falls back to user
- * `prisoner` on port 9922.
- *
- * Detection and capture are read-only except for optional post-fetch TV log cleanup: on a
- * rooted TV, when clearing is enabled and at least one legacy-log/messages section was
- * fetched successfully with content, one bounded command truncates `/var/log/legacy-log` and
- * `/var/log/messages`, removes their rotated files and syncs. No other TV file is touched.
+ * Root SSH uses the per-install key generated on this phone (`lgpower-app@android`); if root
+ * SSH is unavailable and a Developer Mode password is saved, capture falls back to `prisoner`
+ * on port 9922. Detection and capture are read-only except the optional post-fetch cleanup: on
+ * a rooted TV it truncates `/var/log/legacy-log` + `/var/log/messages`, removes their rotated
+ * files and syncs; no other TV file is touched.
  */
 object TvLogText {
 
-    // ── Budgets and caps ──────────────────────────────────────────────────────
-
-    /** Detection must stay snappy (~1-3 s): port probes + one key auth attempt + quick checks. */
+    /** Detection stays snappy (~1-3 s): port probes + one key auth + quick checks. */
     const val DETECT_BUDGET_MS = 3_000L
     const val DETECT_CONNECT_TIMEOUT_MS = 1_200L
     const val PROBE_TIMEOUT_MS = 450
@@ -65,8 +54,6 @@ object TvLogText {
 
     const val MAX_DIAGNOSTICS_CHARS = 1_200_000
 
-    // ── Ports, users and command ids ──────────────────────────────────────────
-
     const val ROOT_SSH_PORT = 22
     const val DEV_MODE_SSH_PORT = 9922
     const val ROOT_USER = "root"
@@ -99,9 +86,8 @@ object TvLogText {
     const val PATH_APPCASTING_LIB = "/usr/lib/libpf-appcastingplugin.so"
 
     /**
-     * Markers/patterns for the one post-fetch cleanup command. It truncates only the current
-     * legacy-log + messages files, removes only their rotated files and syncs; it creates no
-     * temp files and touches nothing else on the TV. The trailing marker confirms completion.
+     * Post-fetch cleanup truncates only current logs, removes only rotated files and syncs;
+     * the trailing marker confirms completion. No temp files are created on the TV.
      */
     const val CLEAR_TV_LOGS_MARKER = "lgpower_tv_logs_cleared"
     const val CLEAR_TV_LOGS_ROTATED_LEGACY_GLOB = "/var/log/legacy-log.[0-9]*.gz"
@@ -119,8 +105,6 @@ object TvLogText {
     /** One-line recovery advice when per-install key generation/storage fails. */
     const val KEY_RECOVERY_HINT =
         "free app storage or clear app data (this resets LGPower settings), then tap Refresh to retry key generation"
-
-    // ── Command plans ─────────────────────────────────────────────────────────
 
     data class CommandSpec(
         val id: String,
@@ -264,10 +248,8 @@ object TvLogText {
     )
 
     /**
-     * Capture runs these in order: metadata first, then newest log first and older rotated
-     * files after it (fetching current before `.0.gz` prefers a duplicated boundary over a
-     * gap if the TV rotates mid-capture), then optional dmesg. Rendering orders the sections
-     * oldest-first.
+     * Capture order: metadata, newest log first (current before `.0.gz` prefers a duplicated
+     * boundary over a gap on rotation), then optional dmesg. Rendering is oldest-first.
      */
     val CAPTURE_COMMANDS: List<CommandSpec> = listOf(
         ID_SPEC,
@@ -288,10 +270,7 @@ object TvLogText {
         it.id in setOf(ID_ID, ID_SYSTEM, ID_CHECKS, ID_LOG_LISTING, ID_NETSTAT)
     }
 
-    /**
-     * Post-fetch TV log cleanup. Run at most once, only after a successful fetch on a rooted
-     * TV (uid=0) when clearing is enabled, and always inside the capture's total budget.
-     */
+    /** Post-fetch cleanup spec; run at most once, after a successful fetch on a rooted TV. */
     val CLEAR_TV_LOGS_SPEC = CommandSpec(
         id = ID_CLEAR_LOGS,
         title = "Clear fetched TV logs (root only)",
@@ -308,14 +287,9 @@ object TvLogText {
     fun specById(id: String): CommandSpec? =
         CAPTURE_COMMANDS.firstOrNull { it.id == id } ?: CLEAR_TV_LOGS_SPEC.takeIf { it.id == id }
 
-    // ── Credential / fallback selection ───────────────────────────────────────
-
     enum class AuthMode { KEY, PASSWORD }
 
-    /**
-     * Which root SSH key authenticated on port 22. The per-install key is generated once per
-     * install and kept in app-private storage; it is the only root key source.
-     */
+    /** Root SSH key source that authenticated; per-install is the only source. */
     enum class KeySource(
         val shortLabel: String,
         val displayName: String,
@@ -362,10 +336,7 @@ object TvLogText {
         val keyError: String?,
     )
 
-    /**
-     * Summarises the root SSH key attempts: the connected key wins, all-rejected becomes the
-     * documented `key rejected` reason, and a mixed failure list names each key source.
-     */
+    /** Connected key wins; all-rejected becomes `key rejected`; mixed failures name each source. */
     fun summarizeKeyAttempts(attempts: List<KeyAttempt>): KeyAttemptSummary {
         val winner = attempts.firstOrNull { it.connected }?.source
         if (winner != null) return KeyAttemptSummary(winner, keyRejected = false, keyError = null)
@@ -393,9 +364,8 @@ object TvLogText {
     )
 
     /**
-     * Orders the SSH candidates for capture: the per-install root key on port 22 first, then —
-     * if port 9922 is open and a Developer Mode password is saved — user `prisoner` on 9922.
-     * Returns a human-readable [CredentialPlan.skipReason] when nothing can be tried.
+     * Orders SSH candidates: per-install root key on 22, then `prisoner` on 9922 when a password
+     * is saved. Otherwise returns the skip reason.
      */
     fun planCredentials(
         tvIp: String,
@@ -437,10 +407,7 @@ object TvLogText {
         return CredentialPlan(emptyList(), reason, keyUnavailable = orderedSources.isEmpty())
     }
 
-    /**
-     * Explains why capture could not get in after the candidate connections were attempted.
-     * Never includes the password itself.
-     */
+    /** Explains why capture could not connect after trying candidates; never includes the password. */
     fun fallbackSkipReason(
         port22Open: Boolean,
         port9922Open: Boolean,
@@ -462,8 +429,6 @@ object TvLogText {
         }
     }
 
-    // ── Key lines, setup help and shell commands ──────────────────────────────
-
     /** Builds an OpenSSH public key line: `<type> <base64 blob>[ <comment>]`. */
     fun formatPublicKeyLine(
         keyType: String,
@@ -476,11 +441,7 @@ object TvLogText {
         return if (cleanComment.isEmpty()) "$type $encoded" else "$type $encoded $cleanComment"
     }
 
-    /**
-     * True when [line] is a single well-formed OpenSSH public key line (optionally with a
-     * comment). Checks the key type, base64 blob, SSH wire-format fields, and that a comment
-     * has no control characters or quotes that would break the copyable authorized_keys command.
-     */
+    /** True when [line] is one well-formed OpenSSH key line safe to embed in authorized_keys. */
     fun isValidPublicKeyLine(line: String): Boolean {
         val trimmed = line.trim()
         if (trimmed.isEmpty() || trimmed.contains('\n') || trimmed.contains('\r')) return false
@@ -534,11 +495,7 @@ object TvLogText {
         return true
     }
 
-    /**
-     * One-line shell command that appends [publicKeyLine] to the TV's root authorized_keys.
-     * Returns null when the key line or path is unsafe, so the UI never copies a broken or
-     * injected command.
-     */
+    /** Shell command appending [publicKeyLine] to the TV's root authorized_keys, or null if unsafe. */
     fun authorizedKeysAppendCommand(
         publicKeyLine: String,
         authorizedKeysPath: String = AUTHORIZED_KEYS_PATH,
@@ -570,11 +527,7 @@ object TvLogText {
     private fun keyErrorSuffix(error: String?): String =
         error?.takeIf { it.isNotBlank() }?.let { " (${DiagText.redact(it)})" } ?: ""
 
-    /**
-     * In-app "Set up TV access for logs" guide. Explains what works without TV setup, the
-     * Developer Mode path (Path A), the rooted-TV per-install key path (Path B) and the no-SSH
-     * case (Path C), with the copyable public key line and authorized_keys command when available.
-     */
+    /** In-app setup guide: no-setup features, Developer Mode, rooted per-install key and no-SSH. */
     fun buildSetupGuide(input: SetupGuideInput): String = buildString {
         val tv = input.tvIp.trim()
         appendLine("Saved TV: " + tv.ifBlank { "none yet — pair your TV in Setup first" })
@@ -643,26 +596,22 @@ object TvLogText {
         appendLine("• The Developer Mode password is stored unencrypted in app-private settings and can be cleared in its dialog.")
     }
 
-    // ── Detection model and status text ───────────────────────────────────────
-
     data class Detection(
         val tvIp: String,
         val port22Open: Boolean = false,
         val port9922Open: Boolean = false,
-        /** SSH authentication succeeded on port 22 with the LGPower root key. */
+        /** Key auth succeeded on port 22 with the per-install root key. */
         val sshAuth: Boolean = false,
         val uid: Int? = null,
-        /** SSH key auth succeeded AND the TV reported `uid=0`. */
+        /** Key auth succeeded and the TV reported `uid=0`. */
         val rootAuth: Boolean = false,
-        /** Port 22 is open but key authentication was rejected. */
         val keyRejected: Boolean = false,
-        /** No per-install root SSH key was usable. */
         val keyUnavailable: Boolean = false,
         /** Non-auth SSH failure on port 22 (connect timeout, handshake error, ...). */
         val keyError: String? = null,
-        /** Which root SSH key authenticated on port 22; null when none did. */
+        /** Root SSH key that authenticated on port 22; null when none did. */
         val keySource: KeySource? = null,
-        /** Outcome of every root SSH key tried, in attempt order. */
+        /** Outcome of each root SSH key attempt, in order. */
         val keyAttempts: List<KeyAttempt> = emptyList(),
         val homebrew: Boolean? = null,
         val devModeFlag: Boolean? = null,
@@ -677,8 +626,6 @@ object TvLogText {
         val note: String? = null,
     ) {
         val reachable: Boolean get() = port22Open || port9922Open || sshAuth
-        val rootReady: Boolean get() = rootAuth
-        val devModeSshReady: Boolean get() = port9922Open
 
         /** Developer Mode SSH is reachable while root SSH is not: offer the password dialog. */
         val needsDevModePassword: Boolean get() = port9922Open && !rootAuth
@@ -785,8 +732,6 @@ object TvLogText {
         return ports.filter { it == ROOT_SSH_PORT || it == DEV_MODE_SSH_PORT }.sorted()
     }
 
-    // ── Output parsing ────────────────────────────────────────────────────────
-
     private val UID_PATTERN = Regex("""(?:^|\s)uid=(\d+)""")
 
     fun parseUid(idOutput: String): Int? = UID_PATTERN.find(idOutput)?.groupValues?.get(1)?.toIntOrNull()
@@ -850,8 +795,6 @@ object TvLogText {
                 Regex("""^\d{1,2}:\d{2}:\d{2}\s+up\b""").containsMatchIn(line)
         }
 
-    // ── Sanitising and line preparation ───────────────────────────────────────
-
     // CSI/OSC/character-set escapes; C0 controls except \t and \n; DEL and C1 controls.
     private val ANSI_ESCAPE = Regex(
         "\u001B(?:\\[[0-?]*[ -/]*[@-~]|\\][^\u0007]*(?:\u0007|\u001B\\\\)|[()][0-9A-Za-z]|[=>])",
@@ -870,9 +813,8 @@ object TvLogText {
     }
 
     /**
-     * Drops a leading partial line: `tail -c N` / `zcat | tail -c N` start mid-record when
-     * the source is larger than N bytes. If there is no newline at all the output was one
-     * partial record and is dropped entirely.
+     * Drops a leading partial line: `tail -c N` starts mid-record when the source exceeds N
+     * bytes. Output with no newline is one partial record and is dropped.
      */
     fun trimPartialFirstLine(text: String): String {
         val newline = text.indexOf('\n')
@@ -880,9 +822,8 @@ object TvLogText {
     }
 
     /**
-     * Sanitises, optionally drops a leading partial tail record, splits lines, trims trailing
-     * whitespace, drops blank lines, redacts every line with [DiagText.redact] and keeps the
-     * last [maxLines] / [maxChars].
+     * Sanitises, optionally drops a partial tail record, trims/redacts lines and keeps the tail
+     * within [maxLines] / [maxChars].
      */
     fun cleanLines(
         raw: String,
@@ -903,77 +844,10 @@ object TvLogText {
         return DiagText.capTail(lines, maxLines, maxChars)
     }
 
-    /**
-     * Fixed-budget byte sink for SSH command output. With [keepTail] the last [maxBytes]
-     * bytes are retained in a ring buffer; otherwise the first [maxBytes] bytes are kept.
-     * Not thread-safe; one instance per command.
-     */
-    class BoundedBytes(private val maxBytes: Int, private val keepTail: Boolean) {
-        private val cap = maxBytes.coerceAtLeast(0)
-        private val buffer = ByteArray(cap)
-        private var size = 0
-        private var start = 0
-        private var truncated = false
-
-        var totalBytes: Long = 0L
-            private set
-
-        val isTruncated: Boolean get() = truncated
-
-        fun append(source: ByteArray, offset: Int = 0, length: Int = source.size) {
-            if (length <= 0) return
-            totalBytes += length
-            if (cap == 0) {
-                truncated = true
-                return
-            }
-            var off = offset
-            var remaining = length
-            if (!keepTail) {
-                if (size >= cap) {
-                    truncated = true
-                    return
-                }
-                val n = minOf(remaining, cap - size)
-                System.arraycopy(source, off, buffer, size, n)
-                size += n
-                if (n < remaining) truncated = true
-                return
-            }
-            while (remaining > 0) {
-                if (size < cap) {
-                    val n = minOf(remaining, cap - size)
-                    System.arraycopy(source, off, buffer, size, n)
-                    size += n
-                    off += n
-                    remaining -= n
-                } else {
-                    val n = minOf(remaining, cap)
-                    val first = minOf(n, cap - start)
-                    System.arraycopy(source, off, buffer, start, first)
-                    if (n > first) System.arraycopy(source, off + first, buffer, 0, n - first)
-                    start = (start + n) % cap
-                    off += n
-                    remaining -= n
-                    truncated = true
-                }
-            }
-        }
-
-        fun toByteArray(): ByteArray {
-            if (size == 0) return ByteArray(0)
-            if (!keepTail || start == 0) return buffer.copyOf(size)
-            val out = ByteArray(size)
-            val first = minOf(size, cap - start)
-            System.arraycopy(buffer, start, out, 0, first)
-            if (size > first) System.arraycopy(buffer, 0, out, first, size - first)
-            return out
-        }
-
+    /** Bounded SSH command-output sink; implementation shared in [DiagText]. */
+    class BoundedBytes(maxBytes: Int, keepTail: Boolean) : DiagText.BoundedBytes(maxBytes, keepTail) {
         fun text(): String = String(toByteArray(), Charsets.UTF_8)
     }
-
-    // ── TV line filters and view merge ────────────────────────────────────────
 
     private val VIDEO_TV = Regex(
         "(?i)(gst_lx_videodec|lxvideodec|\\bvdec\\b|errmbs|video[ _-]?underrun|\\bh\\.?264\\b|" +
@@ -1013,24 +887,15 @@ object TvLogText {
         return keywordRegex(category).containsMatchIn(trimmed)
     }
 
-    fun filterTvLines(lines: List<String>, category: DiagText.Category): List<String> =
-        lines.filter { matchesCategory(it, category) }
-
     data class TvMergeResult(
         /** TV lines to append after the own-process/Shizuku matches (capped, deduped). */
         val lines: List<String>,
-        val tvSourceLines: Int,
         val tvMatching: Int,
         val tvNew: Int,
         val droppedByCap: Int,
     )
 
-    /**
-     * Selects TV-side lines matching [category], drops lines already present in
-     * [existingLogcat] (own-process + Shizuku matches) and caps the tail at
-     * [maxTvLines] / [maxTvChars]. Callers append [TvMergeResult.lines] after the logcat
-     * matches, so TV-side evidence is immediately visible at the end of the view.
-     */
+    /** Selects matching TV lines, drops ones already in [existingLogcat] and caps the tail for appending. */
     fun mergeTvMatches(
         existingLogcat: List<String>,
         tvLines: List<String>,
@@ -1038,27 +903,23 @@ object TvLogText {
         maxTvLines: Int = MAX_TV_MERGE_LINES,
         maxTvChars: Int = MAX_TV_MERGE_CHARS,
     ): TvMergeResult {
-        if (tvLines.isEmpty()) return TvMergeResult(emptyList(), 0, 0, 0, 0)
+        if (tvLines.isEmpty()) return TvMergeResult(emptyList(), 0, 0, 0)
         val matching = tvLines.filter { matchesCategory(it, category) }
         val fresh = DiagText.onlyIn(matching, existingLogcat)
         val capped = DiagText.capTail(fresh, maxTvLines, maxTvChars)
         return TvMergeResult(
             lines = capped,
-            tvSourceLines = tvLines.size,
             tvMatching = matching.size,
             tvNew = fresh.size,
             droppedByCap = fresh.size - capped.size,
         )
     }
 
-    // ── Log file rendering (tv-legacy-log.txt / tv-messages.txt) ──────────────
-
     data class SessionInfo(
         val user: String,
         val port: Int,
         val auth: String,
         val uid: Int? = null,
-        val idOutput: String? = null,
         /** Root SSH key source that authenticated; null for Developer Mode password sessions. */
         val keySource: KeySource? = null,
     ) {
@@ -1108,13 +969,7 @@ object TvLogText {
         val lines: List<String>,
     )
 
-    // ── Post-fetch TV log cleanup gating and reporting ────────────────────────
-
-    /**
-     * True when [section] is a legacy-log/messages section that was fetched successfully and
-     * produced at least one line. Empty/absent rotated files and skipped, failed or timed-out
-     * sections do not count toward clearing.
-     */
+    /** True when [section] was fetched successfully and produced at least one line. */
     fun fetchedLogSectionSucceeded(section: LogSectionInput): Boolean =
         section.lines.isNotEmpty() &&
             section.error == null &&
@@ -1126,10 +981,8 @@ object TvLogText {
         sections.count { fetchedLogSectionSucceeded(it) }
 
     /**
-     * Returns null when post-fetch TV log cleanup may run, otherwise a short reason why it is
-     * skipped. Clearing requires the toggle, a connected root SSH session (`uid=0`), at least
-     * one successfully fetched non-empty legacy-log/messages section and at least
-     * [CLEAR_TV_LOGS_MIN_BUDGET_MS] of the capture budget left.
+     * Null when post-fetch cleanup may run, otherwise why it is skipped. Requires the toggle, a
+     * connected root SSH session (`uid=0`), one fetched non-empty log section and enough budget.
      */
     fun clearLogsSkipReason(
         clearAfterFetch: Boolean,
@@ -1151,25 +1004,6 @@ object TvLogText {
         remainingBudgetMs < CLEAR_TV_LOGS_MIN_BUDGET_MS -> "capture budget reached"
         else -> null
     }
-
-    /** Pure gate mirroring [clearLogsSkipReason]: cleanup runs only when there is no skip reason. */
-    fun shouldClearFetchedLogs(
-        clearAfterFetch: Boolean,
-        rootAuth: Boolean,
-        uid: Int?,
-        fetchedLogSections: Int,
-        remainingBudgetMs: Long,
-        developerMode: Boolean = false,
-        sessionConnected: Boolean = true,
-    ): Boolean = clearLogsSkipReason(
-        clearAfterFetch = clearAfterFetch,
-        rootAuth = rootAuth,
-        uid = uid,
-        fetchedLogSections = fetchedLogSections,
-        remainingBudgetMs = remainingBudgetMs,
-        developerMode = developerMode,
-        sessionConnected = sessionConnected,
-    ) == null
 
     /** True only when the cleanup command exited cleanly and printed [CLEAR_TV_LOGS_MARKER]. */
     fun clearLogsCommandSucceeded(outcome: CommandOutcome): Boolean =
@@ -1216,9 +1050,8 @@ object TvLogText {
     )
 
     /**
-     * Concatenates sections in the given order and keeps the last [maxLines]/[maxChars]
-     * lines, trimming the oldest sections first. Per-section shown/dropped counts are
-     * reported so the file header and each section stay coherent.
+     * Concatenates sections and keeps the last [maxLines]/[maxChars], trimming oldest first, with
+     * per-section shown/dropped counts.
      */
     fun combineLogSections(
         sections: List<LogSectionInput>,
@@ -1267,11 +1100,7 @@ object TvLogText {
         val warnings: List<String> = emptyList(),
     )
 
-    /**
-     * Renders one combined TV log file (legacy-log or messages): header with source, access,
-     * caps and exact line counts, then an explicit "rotated file" / "current log" section
-     * separator for every source (oldest first), including empty/absent ones.
-     */
+    /** Renders one TV log file: header, line counts and oldest-first separators for every source. */
     fun buildLogFileText(info: LogFileInfo): String = buildString {
         appendLine("${info.title} — ${info.primarySource} (+ rotated history)")
         appendLine("=".repeat(64))
@@ -1338,8 +1167,6 @@ object TvLogText {
         sb.appendLine()
     }
 
-    // ── tv-diagnostics.txt rendering ──────────────────────────────────────────
-
     data class DiagnosticsInput(
         val generated: String,
         val app: String,
@@ -1361,14 +1188,7 @@ object TvLogText {
         val clearLogsNote: String? = null,
     )
 
-    /**
-     * Renders logs/tv-diagnostics.txt: detection/access details, SSH attempts, a compact
-     * result table for every bounded command and the output of the metadata commands
-     * (identity, system info, Homebrew/devmode/appcasting checks, /var/log listing, listening
-     * ports, dmesg, optional post-fetch cleanup). Log-tail contents live in the separate
-     * tv-legacy-log/tv-messages files. Warnings, notes and the cleanup result are placed near
-     * the top so they survive the size cap.
-     */
+    /** Renders logs/tv-diagnostics.txt; warnings, notes and cleanup status sit near the top to survive capping. */
     fun buildDiagnosticsText(input: DiagnosticsInput): String = buildString {
         appendLine("TV diagnostics — detection, access checks and command results")
         appendLine("=".repeat(64))
@@ -1469,16 +1289,11 @@ object TvLogText {
     private fun commandResultLine(outcome: CommandOutcome): String =
         "[${outcome.statusLabel}] ${outcome.spec.title} · ${outcomeResultSummary(outcome)} · command: ${outcome.spec.command}"
 
-    // ── Small helpers ─────────────────────────────────────────────────────────
-
     fun durationText(ms: Long): String = when {
         ms < 0 -> "0 ms"
         ms < 1_000 -> "$ms ms"
         else -> String.format(Locale.US, "%.2f s", ms / 1000.0)
     }
-
-    fun countLines(text: String): Int =
-        if (text.isEmpty()) 0 else text.count { it == '\n' } + if (text.endsWith("\n")) 0 else 1
 
     fun truncateForMerge(lines: List<String>): List<String> =
         DiagText.capTail(lines, MAX_TV_MERGE_SOURCE_LINES, MAX_TV_MERGE_SOURCE_CHARS)

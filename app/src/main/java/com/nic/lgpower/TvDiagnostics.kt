@@ -13,50 +13,24 @@ import java.io.FileOutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
 
 /**
  * Optional TV-side logs for the "TV logs (root / Dev mode)" toggle (default on).
  *
- * [detect] probes the saved TV for Homebrew root SSH (port 22) and Developer Mode SSH (port
- * 9922), tries the per-install root SSH key on 22, and reports which key source worked,
- * whether the TV answers with `uid=0`, plus Developer Mode flag, Homebrew channel service,
- * uname/uptime, `/var/log` sizes and listening SSH ports. It is bounded to ~3 s and never
- * throws.
+ * [detect] probes ports 22/9922 and reports access plus `/var/log` sizes. [capture] runs bounded,
+ * read-only commands over root SSH, falling back to `prisoner@9922` with a saved Developer Mode
+ * password. Output is sanitised and redacted; failures degrade to notes/warnings.
  *
- * [capture] runs for ZIP exports when the toggle is on. It connects as `root@TV:22` with the
- * per-install key (public line `lgpower-app@android`, appended once to the TV's
- * `/home/root/.ssh/authorized_keys`), falling back to a Developer Mode password, and runs a
- * fixed list of bounded, read-only commands:
- * `id`, system info, Homebrew/Developer Mode/appcasting checks, `/var/log` listing, listening
- * ports, current + rotated `/var/log/legacy-log` and `/var/log/messages` tails and optional
- * `dmesg | tail -n 3000`. If root SSH fails and a Developer Mode password is saved
- * (`tv_ssh_password`), it falls back to user `prisoner` on port 9922. Every command has a hard
- * timeout and byte cap, the whole capture is bounded to ~18 s, output is stripped of
- * NUL/control/ANSI bytes and redacted with [DiagText.redact], and `tail -c` output is trimmed
- * to a record boundary.
+ * The only TV-side write is the optional post-fetch cleanup: after a successful non-empty root
+ * fetch, when "Clear TV logs after fetching" is on, one bounded command truncates
+ * `/var/log/legacy-log` + `/var/log/messages`, removes rotated files and syncs; nothing else is
+ * touched and no temp files are created.
  *
- * The only TV-side write is the optional post-fetch log cleanup: after a successful non-empty
- * fetch, only when root SSH authenticated (`uid=0`) and "Clear TV logs after fetching" is on
- * (default on), one bounded command in the same SSH session truncates `/var/log/legacy-log`
- * and `/var/log/messages`, removes their rotated files and syncs. It is skipped for Developer
- * Mode (non-root), failed/empty captures, a disabled toggle and insufficient budget; the
- * outcome is reported in [CaptureResult] and `logs/tv-diagnostics.txt`. No other TV file is
- * touched and no temp files are created on the TV.
- *
- * No Android permission is needed beyond INTERNET. The per-install private key is generated
- * once on this phone and kept in app-private `filesDir` ([TV_ACCESS_KEY_FILE]); it is never
- * written to logs, SharedPreferences or the ZIP. Only its OpenSSH public line is shown/copied
- * for the TV. Revoke access by removing the `lgpower-app@android` line from the TV's
- * `/home/root/.ssh/authorized_keys`. The Developer Mode password is stored in the app's
- * private `diagnostics` SharedPreferences (not in logs/ZIP).
+ * Security: the per-install private key is generated once and kept in app-private `filesDir`
+ * ([TV_ACCESS_KEY_FILE]); it is never logged, exported or put in SharedPreferences, and only its
+ * public line is shown/copied. The Developer Mode password stays in private `diagnostics` prefs.
  */
 object TvDiagnostics {
-
-    // ── Preference keys ───────────────────────────────────────────────────────
 
     const val PREFS_NAME = "diagnostics"
     const val PREF_TV_LOGS_ENABLED = "tv_logs_enabled"
@@ -74,9 +48,7 @@ object TvDiagnostics {
     private val captureLock = Any()
     private val keyLock = Any()
 
-    // ── Result types ──────────────────────────────────────────────────────────
-
-    /** Outcome of one ZIP export's TV capture; disabled/toggle-off returns an empty result. */
+    /** Outcome of one ZIP export's TV capture; toggle-off returns an empty disabled result. */
     data class CaptureResult(
         val enabled: Boolean,
         val active: Boolean,
@@ -84,8 +56,6 @@ object TvDiagnostics {
         val diagnosticsText: String?,
         val legacyLogText: String?,
         val messagesText: String?,
-        val legacyLines: List<String>,
-        val messagesLines: List<String>,
         /** Sanitised/redacted legacy + messages lines (capped) for the audio/video/cast views. */
         val mergeLines: List<String>,
         val legacyLineCount: Int,
@@ -94,8 +64,6 @@ object TvDiagnostics {
         val note: String,
         val session: String? = null,
         val access: String? = null,
-        /** Root SSH key source that authenticated; null when no root key was used. */
-        val keySource: TvLogText.KeySource? = null,
         /** True only when the post-fetch TV log cleanup ran successfully on a rooted TV. */
         val logsCleared: Boolean = false,
         /** Cleanup success detail or the reason clearing was skipped/failed. */
@@ -109,14 +77,10 @@ object TvDiagnostics {
         val publicKeyLine: String,
     )
 
-    /**
-     * Result of loading/creating the TV access key for the "Set up TV access" flow. Contains
-     * only the public key line and status — never private key bytes.
-     */
+    /** Public key line and status for the "Set up TV access" flow; never private key bytes. */
     data class AccessKeyInfo(
         val publicKeyLine: String?,
         val source: TvLogText.KeySource?,
-        val perInstallAvailable: Boolean,
         val error: String? = null,
     )
 
@@ -134,12 +98,10 @@ object TvDiagnostics {
         /** Sanitised stdout, not redacted yet (used to build log lines and parse fields). */
         val rawOutput: String,
         val totalBytes: Long,
-        val stderr: String,
     )
 
     private class ParsedState {
         var uid: Int? = null
-        var idOutput: String? = null
         var uname: String? = null
         var uptime: String? = null
         var homebrew: Boolean? = null
@@ -148,12 +110,10 @@ object TvDiagnostics {
         var listeningPorts: Set<Int> = emptySet()
     }
 
-    // ── Preferences and key helpers ───────────────────────────────────────────
-
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    /** TV logs are on by default: the user explicitly asked for TV logs in the ZIP. */
+    /** TV logs are on by default: the user asked for them in the ZIP. */
     fun isEnabled(context: Context): Boolean =
         runCatching { prefs(context).getBoolean(PREF_TV_LOGS_ENABLED, true) }.getOrDefault(true)
 
@@ -169,13 +129,13 @@ object TvDiagnostics {
         runCatching { prefs(context).edit().putBoolean(PREF_TV_CLEAR_AFTER_FETCH, enabled).apply() }
     }
 
-    /** Saved Developer Mode SSH password for user `prisoner` on port 9922; blank when unset. */
+    /** Saved Developer Mode password (`prisoner@9922`); blank when unset. */
     fun savedPassword(context: Context): String =
         runCatching { prefs(context).getString(PREF_TV_SSH_PASSWORD, "").orEmpty() }.getOrDefault("")
 
     fun hasPassword(context: Context): Boolean = savedPassword(context).isNotBlank()
 
-    /** Stores the Developer Mode password in normal app-private SharedPreferences; blank clears it. */
+    /** Stores the Developer Mode password in app-private prefs; blank clears it. */
     fun setPassword(context: Context, password: String?) {
         val clean = password?.trim().orEmpty()
         runCatching {
@@ -190,10 +150,7 @@ object TvDiagnostics {
         context.applicationContext.getSharedPreferences(WEBOS_PREFS, Context.MODE_PRIVATE)
             .getString(PREF_TV_IP, "").orEmpty().trim()
 
-    /**
-     * Verifies that [keyBytes] is an OpenSSH/PEM private key JSch can load. Returns null when
-     * usable, otherwise a short reason. Exposed for JVM tests and the live self-test.
-     */
+    /** Null when JSch can load [keyBytes] as an OpenSSH/PEM private key, otherwise a short reason. */
     internal fun validateKeyBytes(keyBytes: ByteArray): String? = try {
         val jsch = JSch()
         jsch.addIdentity(IDENTITY_NAME, keyBytes, null, null)
@@ -202,10 +159,7 @@ object TvDiagnostics {
         "${t.javaClass.simpleName}: ${t.message ?: "invalid OpenSSH private key"}"
     }
 
-    /**
-     * Derives an OpenSSH public key line (`ssh-rsa AAAA... <comment>`) from private key bytes
-     * JSch can load. Android-free; returns null on any failure and never exposes private data.
-     */
+    /** Derives the OpenSSH public line from private key bytes; null on failure, never exposes private data. */
     internal fun derivePublicKeyLine(privateKeyBytes: ByteArray, comment: String): String? = try {
         val jsch = JSch()
         val pair = KeyPair.load(jsch, privateKeyBytes, null)
@@ -220,9 +174,8 @@ object TvDiagnostics {
     }
 
     /**
-     * Generates a fresh per-install RSA key pair with JSch and returns its private key bytes
-     * (persisted by the Android path) and OpenSSH public key line. Android-free so JVM tests
-     * can pin the key/public-key format; throws only on a real generation failure.
+     * Generates a fresh per-install RSA key pair with JSch, returning private key bytes and the
+     * OpenSSH public line. Android-free for JVM tests; throws only on a real generation failure.
      */
     internal fun generateAccessKey(bits: Int = TV_ACCESS_KEY_BITS): AccessKey {
         val jsch = JSch()
@@ -246,10 +199,9 @@ object TvDiagnostics {
     }
 
     /**
-     * Loads the per-install key or generates + persists it once in app-private `filesDir`.
-     * An existing valid file is always reused; an unreadable/corrupt file is replaced only
-     * after a new key has been generated. Any failure returns no key plus the reason (there
-     * is no fallback key). Blocking; call off the main thread.
+     * Loads the per-install key or generates + persists it once in `filesDir`. A valid file is
+     * always reused; a corrupt file is replaced only after a new key is generated. There is no
+     * fallback key. Blocking; call off the main thread, and never throws.
      */
     private fun ensurePerInstallKey(app: Context): KeyLoad = synchronized(keyLock) {
         try {
@@ -322,10 +274,7 @@ object TvDiagnostics {
         }
     }
 
-    /**
-     * Loads the per-install root SSH key set and records a load error for diagnostics/notes.
-     * The per-install key is the only root key source. Never throws.
-     */
+    /** Loads the per-install root key set and records any load error for diagnostics/notes. */
     private fun loadKeySet(app: Context): KeySet {
         val perInstall = ensurePerInstallKey(app)
         val candidates = TvLogText.orderKeySources(perInstallAvailable = perInstall.key != null)
@@ -343,10 +292,8 @@ object TvDiagnostics {
     }
 
     /**
-     * Blocking helper for the "Set up TV access" help flow: returns the OpenSSH public key line
-     * to show/copy for the per-install key, its source and any error (with recovery advice when
-     * generation/storage fails). Never throws and never returns private key bytes. Call off
-     * the main thread.
+     * Blocking helper for the "Set up TV access" flow: returns the public key line and any error
+     * (with recovery advice). Never throws or returns private key bytes; call off the main thread.
      */
     fun ensureAccessKey(context: Context): AccessKeyInfo {
         val app = context.applicationContext
@@ -362,29 +309,19 @@ object TvDiagnostics {
             AccessKeyInfo(
                 publicKeyLine = perInstall?.publicKeyLine,
                 source = perInstall?.source,
-                perInstallAvailable = perInstall != null,
                 error = error?.takeIf { it.isNotBlank() }?.let { DiagText.redact(it) },
             )
         } catch (t: Throwable) {
             AccessKeyInfo(
                 publicKeyLine = null,
                 source = null,
-                perInstallAvailable = false,
                 error = "per-install key unavailable: ${t.javaClass.simpleName}: ${t.message ?: "key setup failed"}. " +
                     "Recovery: ${TvLogText.KEY_RECOVERY_HINT}.",
             )
         }
     }
 
-    /** Convenience: the OpenSSH public key line for the TV access key, or null when none is usable. */
-    fun accessPublicKeyLine(context: Context): String? = ensureAccessKey(context).publicKeyLine
-
-    // ── Detection ─────────────────────────────────────────────────────────────
-
-    /**
-     * Probes the TV (blocking; call on a background thread). Bounded to [TvLogText.DETECT_BUDGET_MS]
-     * and never throws. Pass `null` for [tvIp] to use the saved TV IP.
-     */
+    /** Probes the TV (blocking, bounded to [TvLogText.DETECT_BUDGET_MS], never throws). */
     fun detect(context: Context, tvIp: String? = null, logEvent: Boolean = true): TvLogText.Detection {
         val app = context.applicationContext
         val ip = (tvIp ?: savedTvIp(app)).trim()
@@ -401,9 +338,8 @@ object TvDiagnostics {
     }
 
     /**
-     * Android-free detection entry point used by the `LG_LIVE_TEST=1` JVM test: [keyBytes] is
-     * an externally supplied private key (e.g. `LG_TV_TEST_KEY`) authorized on the TV. No
-     * repository key is used; null/empty bytes mean no key was supplied.
+     * Android-free detection entry for the `LG_LIVE_TEST=1` JVM test: [keyBytes] is an external
+     * private key authorized on the TV; null/empty bytes mean no key was supplied.
      */
     internal fun detectForTest(tvIp: String, keyBytes: ByteArray?): TvLogText.Detection {
         return runDetection(tvIp.trim(), singleKeySet(resolveTestKey(keyBytes)), logEvent = false)
@@ -579,13 +515,10 @@ object TvDiagnostics {
         }
     }
 
-    // ── Capture ───────────────────────────────────────────────────────────────
-
     /**
-     * Captures TV logs for a ZIP export when the toggle is on. Blocking and serialized by
-     * [captureLock]; call from the background export path. Never throws: every failure returns
-     * a [CaptureResult] with a note/warnings and, when enabled, a `logs/tv-diagnostics.txt`
-     * explaining what was detected and why logs were skipped.
+     * Captures TV logs for a ZIP export when the toggle is on. Blocking, serialized by
+     * [captureLock] and never throws: every failure returns a [CaptureResult] with notes/warnings
+     * and a `logs/tv-diagnostics.txt` explaining what was detected and why logs were skipped.
      */
     fun capture(context: Context, progress: ((String) -> Unit)? = null): CaptureResult {
         val app = context.applicationContext
@@ -614,10 +547,8 @@ object TvDiagnostics {
     }
 
     /**
-     * Android-free capture entry point used by the `LG_LIVE_TEST=1` JVM test: [keyBytes] is an
-     * externally supplied private key authorized on the TV (no repository key). Cleanup
-     * defaults to off so a live fetch test stays read-only; pass `clearAfterFetch = true` to
-     * exercise the post-fetch cleanup on a rooted TV.
+     * Android-free capture entry for the `LG_LIVE_TEST=1` JVM test. Cleanup defaults to off so a
+     * live fetch stays read-only; pass `clearAfterFetch = true` to exercise post-fetch cleanup.
      */
     internal fun captureForTest(
         tvIp: String,
@@ -643,8 +574,6 @@ object TvDiagnostics {
         diagnosticsText = null,
         legacyLogText = null,
         messagesText = null,
-        legacyLines = emptyList(),
-        messagesLines = emptyList(),
         mergeLines = emptyList(),
         legacyLineCount = 0,
         messagesLineCount = 0,
@@ -656,17 +585,68 @@ object TvDiagnostics {
         clearLogsNote = "TV logs are turned off",
     )
 
+    /** Shared result for the pre-connection skip paths: diagnostics report, warning and note. */
+    private fun notCapturedResult(
+        generated: String,
+        appLabel: String,
+        tvName: String,
+        tvIp: String,
+        detection: TvLogText.Detection?,
+        attempts: List<String>,
+        notes: List<String>,
+        warnings: List<String>,
+        reason: String,
+    ): CaptureResult {
+        val diagnostics = TvLogText.buildDiagnosticsText(
+            TvLogText.DiagnosticsInput(
+                generated = generated,
+                app = appLabel,
+                tvName = tvName,
+                tvIp = tvIp,
+                detection = detection,
+                session = null,
+                attempts = attempts,
+                outcomes = emptyList(),
+                legacyLineCount = 0,
+                messagesLineCount = 0,
+                legacyFileIncluded = false,
+                messagesFileIncluded = false,
+                warnings = warnings,
+                notes = notes,
+                logsCleared = false,
+                clearLogsNote = "TV logs were not captured",
+            ),
+        )
+        return CaptureResult(
+            enabled = true,
+            active = false,
+            detection = detection,
+            diagnosticsText = diagnostics,
+            legacyLogText = null,
+            messagesText = null,
+            mergeLines = emptyList(),
+            legacyLineCount = 0,
+            messagesLineCount = 0,
+            warnings = warnings.toList(),
+            note = "not captured: $reason",
+            session = null,
+            access = null,
+            logsCleared = false,
+            clearLogsNote = "TV logs were not captured",
+        )
+    }
+
     /** Last-resort result when TV capture threw unexpectedly; never aborts the ZIP. */
     fun failureCapture(context: Context, error: Throwable): CaptureResult {
         val app = context.applicationContext
         val tvIp = runCatching { savedTvIp(app) }.getOrDefault("")
         val reason = "TV log capture failed (${error.javaClass.simpleName}: ${error.message ?: "no detail"})"
         val warnings = listOf("TV logs were not captured: ${DiagText.redact(reason)} (see logs/tv-diagnostics.txt)")
-        val generated = stamp(System.currentTimeMillis())
+        val generated = DiagText.timestamp(System.currentTimeMillis())
         val diagnostics = TvLogText.buildDiagnosticsText(
             TvLogText.DiagnosticsInput(
                 generated = generated,
-                app = appInfo(),
+                app = DiagText.appInfo(),
                 tvName = DEFAULT_TV_NAME,
                 tvIp = tvIp,
                 detection = null,
@@ -691,8 +671,6 @@ object TvDiagnostics {
             diagnosticsText = diagnostics,
             legacyLogText = null,
             messagesText = null,
-            legacyLines = emptyList(),
-            messagesLines = emptyList(),
             mergeLines = emptyList(),
             legacyLineCount = 0,
             messagesLineCount = 0,
@@ -715,8 +693,8 @@ object TvDiagnostics {
     ): CaptureResult {
         val started = System.currentTimeMillis()
         val deadline = started + TvLogText.TOTAL_BUDGET_MS
-        val generated = stamp(started)
-        val appLabel = appInfo()
+        val generated = DiagText.timestamp(started)
+        val appLabel = DiagText.appInfo()
         val warnings = ArrayList<String>()
         val notes = ArrayList<String>()
         val attempts = ArrayList<String>()
@@ -731,46 +709,19 @@ object TvDiagnostics {
             val reason = "no TV IP is saved (open Setup and pick the TV first)"
             val detection = TvLogText.Detection(tvIp = "", note = reason)
             warnings.add("TV logs were not captured: $reason (see logs/tv-diagnostics.txt)")
-            val diagnostics = TvLogText.buildDiagnosticsText(
-                TvLogText.DiagnosticsInput(
-                    generated = generated,
-                    app = appLabel,
-                    tvName = tvName,
-                    tvIp = "",
-                    detection = detection,
-                    session = null,
-                    attempts = emptyList(),
-                    outcomes = emptyList(),
-                    legacyLineCount = 0,
-                    messagesLineCount = 0,
-                    legacyFileIncluded = false,
-                    messagesFileIncluded = false,
-                    warnings = warnings,
-                    notes = listOfNotNull(reason, keys.note?.takeIf { it.isNotBlank() }).distinct(),
-                    logsCleared = false,
-                    clearLogsNote = "TV logs were not captured",
-                ),
+            val result = notCapturedResult(
+                generated = generated,
+                appLabel = appLabel,
+                tvName = tvName,
+                tvIp = "",
+                detection = detection,
+                attempts = emptyList(),
+                notes = listOfNotNull(reason, keys.note?.takeIf { it.isNotBlank() }).distinct(),
+                warnings = warnings,
+                reason = reason,
             )
             runCatching { DiagLog.event("tv_logs", "skipped", "reason" to "no_tv_ip") }
-            return CaptureResult(
-                enabled = true,
-                active = false,
-                detection = detection,
-                diagnosticsText = diagnostics,
-                legacyLogText = null,
-                messagesText = null,
-                legacyLines = emptyList(),
-                messagesLines = emptyList(),
-                mergeLines = emptyList(),
-                legacyLineCount = 0,
-                messagesLineCount = 0,
-                warnings = warnings.toList(),
-                note = "not captured: $reason",
-                session = null,
-                access = null,
-                logsCleared = false,
-                clearLogsNote = "TV logs were not captured",
-            )
+            return result
         }
 
         val port22 = probePort(tvIp, TvLogText.ROOT_SSH_PORT)
@@ -791,25 +742,16 @@ object TvDiagnostics {
             )
             logDetected(detection)
             warnings.add("TV logs were not captured: $reason (see logs/tv-diagnostics.txt)")
-            val diagnostics = TvLogText.buildDiagnosticsText(
-                TvLogText.DiagnosticsInput(
-                    generated = generated,
-                    app = appLabel,
-                    tvName = tvName,
-                    tvIp = tvIp,
-                    detection = detection,
-                    session = null,
-                    attempts = emptyList(),
-                    outcomes = emptyList(),
-                    legacyLineCount = 0,
-                    messagesLineCount = 0,
-                    legacyFileIncluded = false,
-                    messagesFileIncluded = false,
-                    warnings = warnings,
-                    notes = listOfNotNull(reason, keyLoadError?.takeIf { it.isNotBlank() }),
-                    logsCleared = false,
-                    clearLogsNote = "TV logs were not captured",
-                ),
+            val result = notCapturedResult(
+                generated = generated,
+                appLabel = appLabel,
+                tvName = tvName,
+                tvIp = tvIp,
+                detection = detection,
+                attempts = emptyList(),
+                notes = listOfNotNull(reason, keyLoadError?.takeIf { it.isNotBlank() }),
+                warnings = warnings,
+                reason = reason,
             )
             runCatching {
                 DiagLog.event(
@@ -820,25 +762,7 @@ object TvDiagnostics {
                     "ssh9922" to port9922,
                 )
             }
-            return CaptureResult(
-                enabled = true,
-                active = false,
-                detection = detection,
-                diagnosticsText = diagnostics,
-                legacyLogText = null,
-                messagesText = null,
-                legacyLines = emptyList(),
-                messagesLines = emptyList(),
-                mergeLines = emptyList(),
-                legacyLineCount = 0,
-                messagesLineCount = 0,
-                warnings = warnings.toList(),
-                note = "not captured: $reason",
-                session = null,
-                access = null,
-                logsCleared = false,
-                clearLogsNote = "TV logs were not captured",
-            )
+            return result
         }
 
         var session: Session? = null
@@ -923,25 +847,16 @@ object TvDiagnostics {
             )
             logDetected(detection)
             warnings.add("TV logs were not captured: $reason (see logs/tv-diagnostics.txt)")
-            val diagnostics = TvLogText.buildDiagnosticsText(
-                TvLogText.DiagnosticsInput(
-                    generated = generated,
-                    app = appLabel,
-                    tvName = tvName,
-                    tvIp = tvIp,
-                    detection = detection,
-                    session = null,
-                    attempts = attempts.toList(),
-                    outcomes = emptyList(),
-                    legacyLineCount = 0,
-                    messagesLineCount = 0,
-                    legacyFileIncluded = false,
-                    messagesFileIncluded = false,
-                    warnings = warnings,
-                    notes = (listOf(reason) + notes).distinct(),
-                    logsCleared = false,
-                    clearLogsNote = "TV logs were not captured",
-                ),
+            val result = notCapturedResult(
+                generated = generated,
+                appLabel = appLabel,
+                tvName = tvName,
+                tvIp = tvIp,
+                detection = detection,
+                attempts = attempts.toList(),
+                notes = (listOf(reason) + notes).distinct(),
+                warnings = warnings,
+                reason = reason,
             )
             runCatching {
                 DiagLog.event(
@@ -953,28 +868,9 @@ object TvDiagnostics {
                     "key_rejected" to keyAuthFailed,
                 )
             }
-            return CaptureResult(
-                enabled = true,
-                active = false,
-                detection = detection,
-                diagnosticsText = diagnostics,
-                legacyLogText = null,
-                messagesText = null,
-                legacyLines = emptyList(),
-                messagesLines = emptyList(),
-                mergeLines = emptyList(),
-                legacyLineCount = 0,
-                messagesLineCount = 0,
-                warnings = warnings.toList(),
-                note = "not captured: $reason",
-                session = null,
-                access = null,
-                logsCleared = false,
-                clearLogsNote = "TV logs were not captured",
-            )
+            return result
         }
 
-        // Connected. Run the fixed command plan; every command is bounded and isolated.
         val activeSession = session
         val credentials = used
         val state = ParsedState()
@@ -1043,7 +939,7 @@ object TvDiagnostics {
                     val lines = TvLogText.cleanLines(result.rawOutput, dropPartialFirstLine = partial, redact = true)
                     sectionInputs[spec.id] = TvLogText.LogSectionInput(
                         spec = spec,
-                        role = if (isCurrentLog(spec.id)) "current log" else "rotated file",
+                        role = logRole(spec.id),
                         roleNote = roleNote(spec.id),
                         source = logSourcePath(spec.id),
                         exitCode = outcome.exitCode,
@@ -1066,8 +962,7 @@ object TvDiagnostics {
                 }
             }
 
-            // Optional post-fetch cleanup in the same root SSH session, bounded by the
-            // remaining capture budget. Skipped with a recorded reason in every other case.
+            // Optional post-fetch cleanup in the same root SSH session, inside the capture budget.
             val fetchedUid = state.uid
             val fetchedRootAuth = keySession && fetchedUid == 0
             val fetchedLogSections = (TvLogText.LEGACY_SECTION_IDS + TvLogText.MESSAGES_SECTION_IDS)
@@ -1124,7 +1019,6 @@ object TvDiagnostics {
                 "Developer Mode password"
             },
             uid = uid,
-            idOutput = state.idOutput,
             keySource = keyUsed,
         )
         val access = when {
@@ -1291,8 +1185,6 @@ object TvDiagnostics {
             diagnosticsText = diagnosticsText,
             legacyLogText = legacyLogText,
             messagesText = messagesText,
-            legacyLines = legacyLines,
-            messagesLines = messagesLines,
             mergeLines = mergeLines,
             legacyLineCount = legacyLineCount,
             messagesLineCount = messagesLineCount,
@@ -1300,18 +1192,12 @@ object TvDiagnostics {
             note = note,
             session = sessionLabel,
             access = access,
-            keySource = keyUsed,
             logsCleared = logsCleared,
             clearLogsNote = clearLogsNote,
         )
     }
 
-    // ── SSH transport (JSch) ──────────────────────────────────────────────────
-
-    /**
-     * Probes one TCP port with a short timeout; the socket is always closed.
-     * Port 9922 on webOS often drops packets instead of refusing, so the timeout matters.
-     */
+    /** Probes one TCP port; port 9922 on webOS often drops packets instead of refusing. */
     internal fun probePort(ip: String, port: Int, timeoutMs: Int = TvLogText.PROBE_TIMEOUT_MS): Boolean {
         var socket: Socket? = null
         return try {
@@ -1327,10 +1213,8 @@ object TvDiagnostics {
     }
 
     /**
-     * Pins JSch to algorithms Android's JCE can verify on API 26+ without BouncyCastle:
-     * webOS Homebrew dropbear also offers RSA/ECDSA host keys, so Ed25519 is excluded (JSch
-     * needs Java 15 or BouncyCastle for it, neither of which exists on older Android).
-     * `ssh-rsa` is kept last for older dropbear builds; modern ones negotiate rsa-sha2-*.
+     * Pins JSch to algorithms Android's JCE can verify on API 26+ without BouncyCastle. Ed25519
+     * is excluded (JSch needs Java 15 or BouncyCastle); `ssh-rsa` stays last for older dropbear.
      */
     private fun configureSession(session: Session) {
         session.setConfig("StrictHostKeyChecking", "no")
@@ -1378,14 +1262,13 @@ object TvDiagnostics {
     }
 
     /**
-     * Runs one bounded command over an established session. Reads the output through a
-     * fixed byte sink, enforces a hard deadline/socket timeout, always disconnects the channel
-     * and captures stderr separately. Never throws.
+     * Runs one bounded command over an established session through a fixed byte sink with a hard
+     * deadline/socket timeout, captures stderr for error reporting and never throws.
      */
     private fun runCommand(session: Session, spec: TvLogText.CommandSpec, remainingBudgetMs: Long): ExecResult {
         if (remainingBudgetMs < TvLogText.MIN_COMMAND_BUDGET_MS) {
             val skipped = TvLogText.CommandOutcome(spec, skippedReason = "total TV log capture budget reached")
-            return ExecResult(skipped, "", 0L, "")
+            return ExecResult(skipped, "", 0L)
         }
         val started = System.currentTimeMillis()
         val timeoutMs = minOf(spec.timeoutMs, remainingBudgetMs).coerceAtLeast(1L)
@@ -1475,7 +1358,7 @@ object TvDiagnostics {
             output = outputText,
             error = error?.let { DiagText.redact(it) },
         )
-        return ExecResult(outcome = outcome, rawOutput = rawOutput, totalBytes = sink.totalBytes, stderr = stderr)
+        return ExecResult(outcome = outcome, rawOutput = rawOutput, totalBytes = sink.totalBytes)
     }
 
     private fun isAuthFailure(t: Throwable): Boolean {
@@ -1507,14 +1390,9 @@ object TvDiagnostics {
         }
     }
 
-    // ── Parsing / small helpers ───────────────────────────────────────────────
-
     private fun applyMetadata(specId: String, rawOutput: String, state: ParsedState) {
         when (specId) {
-            TvLogText.ID_ID -> {
-                state.uid = TvLogText.parseUid(rawOutput)
-                state.idOutput = rawOutput.trim().takeIf { it.isNotEmpty() }
-            }
+            TvLogText.ID_ID -> state.uid = TvLogText.parseUid(rawOutput)
             TvLogText.ID_SYSTEM -> {
                 state.uname = TvLogText.parseUname(rawOutput)
                 state.uptime = TvLogText.parseUptime(rawOutput)
@@ -1530,6 +1408,8 @@ object TvDiagnostics {
 
     private fun isCurrentLog(specId: String): Boolean =
         specId == TvLogText.ID_LEGACY_CURRENT || specId == TvLogText.ID_MESSAGES_CURRENT
+
+    private fun logRole(specId: String): String = if (isCurrentLog(specId)) "current log" else "rotated file"
 
     private fun logLabel(specId: String): String =
         if (specId == TvLogText.ID_LEGACY_CURRENT) "legacy-log" else "messages"
@@ -1552,7 +1432,7 @@ object TvDiagnostics {
     private fun emptyLogSection(spec: TvLogText.CommandSpec, reason: String?): TvLogText.LogSectionInput =
         TvLogText.LogSectionInput(
             spec = spec,
-            role = if (isCurrentLog(spec.id)) "current log" else "rotated file",
+            role = logRole(spec.id),
             roleNote = roleNote(spec.id),
             source = logSourcePath(spec.id),
             exitCode = null,
@@ -1572,17 +1452,4 @@ object TvDiagnostics {
             .containsMatchIn(text)
     }
 
-    private fun appInfo(): String =
-        "LG Power ${BuildConfig.VERSION_NAME} (versionCode ${BuildConfig.VERSION_CODE})"
-
-    private fun stamp(timeMs: Long): String {
-        val format = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-        val zone = TimeZone.getDefault()
-        format.timeZone = zone
-        val offsetMin = zone.getOffset(timeMs) / 60_000
-        val sign = if (offsetMin >= 0) "+" else "-"
-        val abs = kotlin.math.abs(offsetMin)
-        val offset = String.format(Locale.US, "UTC%s%02d:%02d", sign, abs / 60, abs % 60)
-        return "${format.format(Date(timeMs))} ($offset)"
-    }
 }

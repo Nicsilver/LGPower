@@ -5,8 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.widget.Toast
 import android.os.Build
+import android.widget.Toast
 
 object ContactMail {
     const val ISSUES_URL = "https://github.com/tirth0jain/LGPower/issues/new"

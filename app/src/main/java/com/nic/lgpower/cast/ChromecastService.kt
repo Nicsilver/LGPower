@@ -68,17 +68,14 @@ import kotlin.math.roundToInt
 /**
  * Runs one Chromecast mirroring session in the foreground.
  *
- * Chromecast is the TV's built-in Google Cast receiver: LGPower captures the screen and app
- * audio, encodes H.264 + AAC-LC, and streams them with the Cast Streaming protocol to the TV's
- * receiver on TCP 8009 and the UDP ports it answers in the OFFER/ANSWER exchange. No PIN or
- * pairing is involved. The protocol implementation lives in the `:chromecast` module (ported from
- * CastMirror, MIT-0); this service supplies the Android capture, encoder and lifecycle pieces.
+ * The TV's built-in Google Cast receiver takes H.264 + AAC-LC via Cast Streaming (TCP 8009 and
+ * UDP ports from OFFER/ANSWER), with no pairing. The protocol lives in `:chromecast` (ported
+ * from CastMirror, MIT-0); this service supplies capture, encoders and lifecycle.
  */
 class ChromecastService : Service() {
 
     private val stopping = AtomicBoolean(false)
     private var captureThread: HandlerThread? = null
-    private var sessionThread: Thread? = null
     private var statsThread: Thread? = null
 
     private var projection: MediaProjection? = null
@@ -145,31 +142,27 @@ class ChromecastService : Service() {
         serviceTvName = tvName
         sessionStartRealtimeMs = SystemClock.elapsedRealtime()
         audioStartedAtMs = 0L
-        // Keep the phone's Wi-Fi radio out of power-save while mirroring. The old Cast screen
-        // released MainActivity's lock when it paused, so small audio packets and video bursts
-        // could be batched for up to a beacon interval on the uplink.
+        // Keep the Wi-Fi radio out of power-save while mirroring: small audio packets and video
+        // bursts could otherwise be batched for up to a beacon interval on the uplink.
         runCatching { LowLatencyWifi.acquire(applicationContext, LOW_LATENCY_WIFI_HOLDER) }
 
         val longEdge = intent.getIntExtra(EXTRA_LONG_EDGE, 1920).let { if (it >= 1920) 1920 else 1280 }
         offeredResolution = Resolution(longEdge, longEdge * 9 / 16)
-        // EXTRA_BITRATE_KBPS is in kilobits per second; the encoder and OFFER
-        // take bits per second. Passing the raw value here once made the stream
-        // run at 6-8 kbps (the "9-12 kbps" status) instead of 6-8 Mbps.
+        // EXTRA_BITRATE_KBPS is kilobits/s; the encoder and OFFER take bits/s (passing the raw
+        // value once made the stream run at 6-8 kbps instead of 6-8 Mbps).
         val requestedKbps = intent.getIntExtra(EXTRA_BITRATE_KBPS, 0)
         bitrateBps = CastQuality.chromecastBitrateBps(
             longEdge = longEdge,
             bitrateKbps = requestedKbps.takeIf { it > 0 },
         )
         mirrorAudio = intent.getBooleanExtra(EXTRA_AUDIO, true) && hasAudioPermission()
-        // 60 fps at 1080p is the smoothest mode the TV's built-in Cast receiver
-        // decodes cleanly; 1440p/4K H.264 render black and HEVC/VP9 are rejected.
+        // 60 fps at 1080p is the smoothest mode the TV's built-in receiver decodes cleanly.
         frameRate = 60
 
         val audioFgs = mirrorAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
         val serviceTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
             if (audioFgs) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-        // A startForegroundService() caller expects startForeground within five
-        // seconds, so claim the foreground before any validation or consent work.
+        // A startForegroundService() caller expects startForeground within five seconds.
         ServiceCompat.startForeground(
             this,
             NOTIFICATION_ID,
@@ -207,15 +200,14 @@ class ChromecastService : Service() {
         val screen = ScreenCapture(mediaProjection, Handler(worker.looper))
         capture = screen
 
-        sessionThread = Thread({ runSession(tvIp, tvName, mediaProjection) }, "lgpower-chromecast-session")
+        Thread({ runSession(tvIp, tvName) }, "lgpower-chromecast-session")
             .apply { isDaemon = true; start() }
     }
 
-    private fun runSession(tvIp: String, tvName: String, mediaProjection: MediaProjection) {
+    private fun runSession(tvIp: String, tvName: String) {
         try {
-            // Bind before any receiver socket exists (CONNECT to TCP 8009 below): Android
-            // only routes sockets created after bindProcessToNetwork(). Done here rather
-            // than in handleStart so the binder calls stay off the main thread.
+            // Bind before any receiver socket exists (TCP 8009 below): Android only routes sockets
+            // created after bindProcessToNetwork(). Kept off the main thread.
             bindToLocalNetwork()
             Log.i(
                 TAG,
@@ -235,8 +227,7 @@ class ChromecastService : Service() {
                         OfferProfile.GMS_SYSTEM_MIRRORING,
                     ),
                 ),
-                // The single-rung GMS ladder cannot be narrowed by GET_APP_AVAILABILITY and GMS
-                // itself never probes, so skip that round trip before LAUNCH.
+                // The single-rung GMS ladder cannot be narrowed and GMS itself never probes.
                 probeAppAvailability = false,
                 targetDelayMs = TARGET_PLAYOUT_DELAY_MS,
                 videoCodecs = listOf("h264"),
@@ -351,12 +342,10 @@ class ChromecastService : Service() {
                 }
             })
 
-            // The Cast receiver reports its own volume (often 1.0) rather than the TV's master
-            // volume, and the bridge must not mistake that for "TV is at 100%". Read the real
-            // pre-cast level over SSAP in parallel with session bring-up: doing it sequentially
-            // delayed LAUNCH by ~80 ms (up to the 6 s SSAP timeout on a slow TV), and the Cast
-            // receiver does not touch TV master volume, so a read completing during or just after
-            // launch still reflects the pre-cast level.
+            // The Cast receiver reports its own volume (often 1.0), not the TV's master level.
+            // Read the real pre-cast level over SSAP in parallel with bring-up (sequential reads
+            // delayed LAUNCH by up to 6 s); the receiver does not touch TV master volume, so a
+            // late read still reflects the pre-cast level.
             val preCastVolume = AtomicReference<WebOsClient.VolumeState?>(null)
             val volumeReadDone = CountDownLatch(1)
             Thread({
@@ -378,9 +367,7 @@ class ChromecastService : Service() {
             var restoredPercent: Int? = preCastTv?.volume?.coerceIn(0, 100)
                 ?: fallbackLevel?.let { (it * 100.0).roundToInt().coerceIn(0, 100) }
             preCastPercent = restoredPercent
-            // If the pre-cast SSAP read failed, retry now: the Cast receiver
-            // does not touch TV master volume, so this still reflects the
-            // volume the user had before starting.
+            // If the overlapped SSAP read failed, retry now; TV master volume is still pre-cast.
             if (preCastTv == null) {
                 preCastTv = readTvVolume(tvIp)
                 if (preCastTv != null) {
@@ -581,9 +568,7 @@ class ChromecastService : Service() {
                 updatedAtMs = now,
             ),
         )
-        // How far behind real time the capture/read/encode path is: elapsed wall time minus the
-        // PCM duration actually read. Blocking 160 ms reads used to hold this near 160 ms; one
-        // AAC-LC access unit (~21 ms) per read keeps it near the chunk duration.
+        // Lag = elapsed wall time minus PCM duration read; one AAC-LC AU (~21 ms) per read keeps it low.
         val pcmLagMs = if (audioStartedAtMs > 0L) {
             (now - audioStartedAtMs) - a.pcmBytesRead / AUDIO_CAPTURE_BYTES_PER_MS
         } else {
@@ -599,7 +584,6 @@ class ChromecastService : Service() {
         }
     }
 
-    /** elapsedRealtime() - start dispatch, for startup/state log timestamps. */
     private fun sinceStartMs(): Long = SystemClock.elapsedRealtime() - sessionStartRealtimeMs
 
     /** Logs where the startup time went: connect, probe, launch, negotiate, capture, first RTCP. */
@@ -628,10 +612,7 @@ class ChromecastService : Service() {
         )
     }
 
-    /**
-     * Periodic sender diagnostics: one concise line to logcat every 5 s plus a matching app diag
-     * event. No per-frame logging.
-     */
+    /** Periodic sender diagnostics: one logcat line every 5 s plus a matching diag event. */
     private fun logSenderStats(
         session: SessionController,
         nowMonoMs: Long,
@@ -652,11 +633,12 @@ class ChromecastService : Service() {
         val kbps = windowBytes * 8L / windowMs
         val audioFps = windowAudioFrames * 1000L / windowMs
         val audioLagMs = audioPcmLagMs()
-        val targetDelayMs = video?.sender?.targetPlayoutDelayMs ?: -1
-        val videoLine = if (vs == null || video == null) {
+        val videoTargetDelayMs = video?.sender?.targetPlayoutDelayMs ?: -1
+        val audioTargetDelayMs = audio?.sender?.targetPlayoutDelayMs ?: -1
+        val videoLine = if (vs == null) {
             "video=-"
         } else {
-            "video{targetDelay=${video.sender.targetPlayoutDelayMs}ms receiverPlayout=${vs.receiverPlayoutDelayMs}ms " +
+            "video{targetDelay=${videoTargetDelayMs}ms receiverPlayout=${vs.receiverPlayoutDelayMs}ms " +
                 "rtt=${vs.roundTripTimeMs}ms fps=$fps kbps=$kbps checkpoint=${vs.checkpointFrameId} " +
                 "lag=${vs.lastEnqueuedFrameId - vs.checkpointFrameId} inFlight=${vs.framesInFlight} " +
                 "enq=${vs.framesEnqueued} dropped=${vs.framesDropped} retx=${vs.packetsRetransmitted} " +
@@ -664,10 +646,10 @@ class ChromecastService : Service() {
                 "firstEnq=${at(vs.firstEnqueueTimeMs)}ms firstRtp=${at(vs.firstRtpSendTimeMs)}ms " +
                 "capEnq=${vs.lastCaptureToEnqueueMs}ms enqRtp=${vs.lastEnqueueToRtpMs}ms}"
         }
-        val audioLine = if (as_ == null || audio == null) {
+        val audioLine = if (as_ == null) {
             "audio=-"
         } else {
-            "audio{targetDelay=${audio.sender.targetPlayoutDelayMs}ms receiverPlayout=${as_.receiverPlayoutDelayMs}ms " +
+            "audio{targetDelay=${audioTargetDelayMs}ms receiverPlayout=${as_.receiverPlayoutDelayMs}ms " +
                 "rtt=${as_.roundTripTimeMs}ms queue=${as_.framesInFlight} " +
                 "lag=${as_.lastEnqueuedFrameId - as_.checkpointFrameId} enq=${as_.framesEnqueued} " +
                 "fps=$audioFps pcmLag=${audioLagMs}ms dropped=${as_.framesDropped} " +
@@ -681,7 +663,7 @@ class ChromecastService : Service() {
         )
         DiagLog.event(
             "cast", "chromecast_stats",
-            "target_delay_ms" to targetDelayMs,
+            "target_delay_ms" to videoTargetDelayMs,
             "receiver_playout_ms" to (vs?.receiverPlayoutDelayMs ?: -1),
             "video_rtt_ms" to (vs?.roundTripTimeMs ?: -1),
             "checkpoint_lag" to (vs?.let { it.lastEnqueuedFrameId - it.checkpointFrameId } ?: -1),
@@ -704,7 +686,6 @@ class ChromecastService : Service() {
         )
     }
 
-    /** One-line session summary logged as the session enters STOPPING (before streams are torn down). */
     private fun logSenderSummary(session: SessionController, reason: String) {
         val video = session.streams.firstOrNull { !it.isAudio } ?: return
         val audio = session.streams.firstOrNull { it.isAudio }
@@ -745,7 +726,6 @@ class ChromecastService : Service() {
         )
     }
 
-    /** PCM read lag in milliseconds: elapsed capture time minus the PCM duration read so far. */
     private fun audioPcmLagMs(): Long {
         val source = audioSource ?: return -1L
         val started = audioStartedAtMs
@@ -794,42 +774,10 @@ class ChromecastService : Service() {
 
     private fun stopSession() {
         if (!stopping.compareAndSet(false, true)) return
-        volumeBridge?.stop()
-        volumeBridge = null
-        statsThread?.interrupt()
-        statsThread = null
-        val screen = capture
-        val comp = compositor
-        val audio = audioSource
-        val session = controller
-        val worker = captureThread
-        capture = null
-        compositor = null
-        audioSource = null
-        controller = null
-        encoder = null
-        projection = null
-        sessionThread = null
-        unregisterDisplayListener()
-        releaseWakeLock()
-        unbindFromLocalNetwork()
-        runCatching { LowLatencyWifi.release(LOW_LATENCY_WIFI_HOLDER) }
-
-        CastAudioMonitor.reset()
         if (!ChromecastController.status.value.failed) {
             ChromecastController.publish(ChromecastController.Status())
         }
-        runCatching { NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID) }
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
-
-        Thread({
-            runCatching { screen?.release() }
-            runCatching { comp?.release() }
-            runCatching { audio?.close() }
-            runCatching { session?.stop() }
-            runCatching { worker?.quitSafely() }
-        }, "lgpower-chromecast-teardown").apply { isDaemon = true; start() }
+        teardownSession()
     }
 
     private fun finishWithError(message: String) {
@@ -841,6 +789,11 @@ class ChromecastService : Service() {
             return
         }
         stopping.set(true)
+        teardownSession()
+    }
+
+    /** Releases session resources, drops foreground state, and tears down off the main thread. */
+    private fun teardownSession() {
         volumeBridge?.stop()
         volumeBridge = null
         statsThread?.interrupt()
@@ -851,17 +804,17 @@ class ChromecastService : Service() {
         val session = controller
         val worker = captureThread
         capture = null
+        captureThread = null
         compositor = null
         audioSource = null
         controller = null
         encoder = null
         projection = null
-        sessionThread = null
-        CastAudioMonitor.reset()
         unregisterDisplayListener()
         releaseWakeLock()
         unbindFromLocalNetwork()
         runCatching { LowLatencyWifi.release(LOW_LATENCY_WIFI_HOLDER) }
+        CastAudioMonitor.reset()
         runCatching { NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID) }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -959,9 +912,8 @@ class ChromecastService : Service() {
     }
 
     /**
-     * Reads the TV's real master volume through the webOS remote's SSAP
-     * connection. The Cast receiver's own reported volume is not reliable
-     * (it commonly reports 1.0 regardless of the TV's master level).
+     * Reads the TV's real master volume over SSAP; the Cast receiver's reported level is not
+     * reliable (commonly 1.0 regardless of master volume).
      */
     private fun readTvVolume(tvIp: String): WebOsClient.VolumeState? = runCatching {
         val client = WebOsClient(applicationContext)
@@ -1008,12 +960,14 @@ class ChromecastService : Service() {
             }
         ) {
             return "Couldn't reach the TV's Chromecast service at $tvIp. " +
-                "Make sure the TV is on and reachable from this phone (same network or a routed VLAN)."
+                "Make sure the TV is on and reachable from this phone."
         }
         val message = chain.mapNotNull { it.message }.joinToString(" ")
         return when {
             message.contains("no RTCP", ignoreCase = true) ->
-                "The TV accepted the stream but no video arrived. Check that the phone and TV are on the same network without client isolation."
+                "The TV accepted the stream but no video arrived. Check that the TV is reachable from " +
+                    "this phone and that client isolation is not " +
+                    "blocking phone-to-TV traffic."
 
             message.contains("rejected the OFFER", ignoreCase = true) ->
                 "The TV refused the screen-mirroring offer. Make sure Chromecast is enabled on the TV, then try again."
@@ -1049,40 +1003,27 @@ class ChromecastService : Service() {
         private const val AUDIO_LOG_INTERVAL_MS = 5_000L
         private const val SENDER_STATS_LOG_INTERVAL_MS = 5_000L
 
-        /** Holder name for the shared [LowLatencyWifi] lock. */
         private const val LOW_LATENCY_WIFI_HOLDER = "chromecast"
 
         /** How long to wait for the overlapped pre-cast SSAP volume read after streaming starts. */
         private const val SSAP_VOLUME_JOIN_MS = 1_500L
 
         /**
-         * End-to-end playout delay offered to the Cast receiver, in milliseconds.
+         * End-to-end playout delay offered to the Cast receiver.
          *
-         * GMS's own system-mirroring preset offers 100 ms; this 40 ms offer removes 60 ms of
-         * receiver buffering from the mirroring path. Verified against the G4's built-in receiver
-         * (app `674A0243`) with 1080p60 H.264 + AAC-LC: an OFFER of 100, 60 or 40 ms makes the
-         * receiver report `receiverPlayout` 100, 60 or 40 ms respectively in its RTCP Cast
-         * feedback for **both** audio and video, and the 60/40 ms runs decoded with 0 errMbs (only
-         * a start-up video underrun while the decoder opens). A separate 17 Mbps/host-fixture
-         * probe at 40/60/30 ms also came back receiver-exact with 1 start-up underrun and 0 errMbs
-         * (the 24 Mbps full-motion fixture is too heavy to judge any offer by; it underran at
-         * every delay).
+         * GMS's system-mirroring preset offers 100 ms; 40 ms removes 60 ms of receiver buffering.
+         * Verified on the G4 receiver (app `674A0243`, 1080p60 H.264 + AAC-LC): `receiverPlayout`
+         * matches the offer (100/60/40 ms; 30 ms also honoured on a 17 Mbps fixture) for both
+         * streams, with 0 errMbs apart from one start-up underrun.
          *
-         * 40 ms is the lowest value with a positive sender margin at 60 fps: two frames are
-         * 33 ms, which is now the in-flight floor in `Sender.inFlightBudgetMs()` (the old 66 ms
-         * floor exceeded the whole playout window and let the pacer queue frames past their
-         * deadline). 30 ms would leave less than two frames for capture (14–19 ms), enqueue→RTP
-         * (3–9 ms), LAN RTT (4–7 ms) and retransmits, so 40 ms is the safe floor. Adaptive playout
-         * (`adaptive_playout_delay`) stays offered so the receiver can still add delay if the
-         * link jitters. Both offers use this one constant via [SessionConfig.targetDelayMs],
-         * so audio and video stay lip-synced.
+         * 40 ms is the lowest offer with positive sender margin at 60 fps: two frames are 33 ms,
+         * the in-flight floor in `Sender.inFlightBudgetMs()`. 30 ms leaves too little for capture
+         * (14-19 ms), enqueue to RTP (3-9 ms), LAN RTT (4-7 ms) and retransmits. Adaptive playout
+         * stays offered; both streams share this constant via [SessionConfig.targetDelayMs].
          */
         const val TARGET_PLAYOUT_DELAY_MS = 40
 
-        /**
-         * Bytes/second of the Chromecast audio capture (48 kHz stereo PCM16) per millisecond:
-         * 48 000 * 2 channels * 2 bytes / 1000. Used only for the PCM read-lag diagnostic.
-         */
+        /** Bytes per ms of 48 kHz stereo PCM16 (48000 * 2 * 2 / 1000), for the read-lag diagnostic. */
         private const val AUDIO_CAPTURE_BYTES_PER_MS = 192L
 
         const val ACTION_START = "com.nic.lgpower.cast.CHROMECAST_START"

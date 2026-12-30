@@ -35,13 +35,13 @@ import java.util.concurrent.atomic.AtomicLong
 
 /** The states a mirroring session moves through. */
 enum class SessionState {
-    /** Nothing has been started yet. */
+    /** Nothing started yet. */
     IDLE,
 
-    /** TCP/TLS connect and the platform virtual connection are being established. */
+    /** TCP/TLS connect and platform virtual connection setup. */
     CONNECTING,
 
-    /** The control channel is up; app availability is being probed. */
+    /** Control channel is up; app availability is being probed. */
     CONNECTED,
 
     /** A `LAUNCH` is outstanding. */
@@ -65,7 +65,6 @@ enum class SessionState {
 
 /** Everything that went wrong, with the state it went wrong in. */
 class SessionException(
-    /** The state the session was in. */
     val state: SessionState,
     message: String,
     cause: Throwable? = null,
@@ -79,17 +78,9 @@ class SessionException(
  * durations ([availabilityProbeMs], [launchRequestMs], [negotiateRequestMs]) are elapsed times of
  * that specific round trip. A milestone is `-1` when it did not happen.
  *
- * @property connectMs time until the control channel and platform virtual connection were up.
- * @property availabilityProbeMs time spent in the optional `GET_APP_AVAILABILITY` probe, or -1.
- * @property launchRequestMs time spent waiting for the `LAUNCH` reply, or -1.
- * @property launchMs time until the launched app's `transportId` was known.
- * @property negotiateRequestMs time spent waiting for the `ANSWER`, or -1.
- * @property negotiateMs time until OFFER/ANSWER completed and media streams were built.
- * @property streamingMs time until capture/encoders were created and the pumps were running.
- * @property firstFeedbackMs time until the first parsed inbound RTCP feedback, or -1.
- * @property backpressureStalls number of times a pump held a frame for sender room.
- * @property backpressureWaitMs total time pumps spent waiting for sender room.
- * @property feedbackCount parsed inbound RTCP feedback datagrams so far.
+ * [launchMs] ends when the app's `transportId` is known, [negotiateMs] when OFFER/ANSWER completes
+ * and media streams are built, [streamingMs] when the capture pumps are running. The back-pressure
+ * fields count pump stalls while a sender was at its in-flight budget.
  */
 data class StartupTiming(
     val connectMs: Long,
@@ -106,23 +97,19 @@ data class StartupTiming(
 )
 
 /**
- * Decides whether to retry a session with the Android-TV RTP payload-type quirk values.
+ * Decides whether to retry a session with the Android-TV RTP payload-type quirk values
+ * (audio PT 127 / video PT 96).
  *
- * SPEC-UNVERIFIED: which receiver firmwares still require audio PT 127 / video PT 96 is unknown —
- * openscreen's own TODO (issuetracker.google.com/184438154) says "we need to figure out what
- * receivers need this still, if any" (spec §3.3, §10.2, §11 item 3). The spec's recommended
- * heuristic, implemented by [DefaultPayloadTypeFallbackPolicy], is: if the ANSWER was fine but no
- * RTCP ever arrives within ~2 s of starting to send RTP, retry with the quirk values.
+ * SPEC-UNVERIFIED: which receiver firmwares still need these is unknown (openscreen TODO,
+ * issuetracker.google.com/184438154). The spec's heuristic, implemented by
+ * [DefaultPayloadTypeFallbackPolicy]: if the ANSWER was fine but no RTCP arrives within ~2 s of
+ * sending RTP, retry with the quirk values.
  */
 interface PayloadTypeFallbackPolicy {
     /** How long to wait for the first inbound RTCP before deciding. */
     val probeWindowMs: Long
 
-    /**
-     * @param attempt 0 for the first negotiation, 1 after one retry, and so on.
-     * @param rtcpReceived whether any RTCP arrived within [probeWindowMs].
-     * @return true to renegotiate with the Android-TV payload types.
-     */
+    /** @param attempt 0 for the first negotiation, 1 after one retry, ...; @param rtcpReceived whether RTCP arrived within [probeWindowMs]. */
     fun shouldRetryWithAndroidTvPayloadTypes(attempt: Int, rtcpReceived: Boolean): Boolean
 }
 
@@ -134,61 +121,37 @@ class DefaultPayloadTypeFallbackPolicy(
         attempt == 0 && !rtcpReceived
 }
 
-/** A policy that never retries. Use when the receiver family is known-good. */
-object NoPayloadTypeFallback : PayloadTypeFallbackPolicy {
-    override val probeWindowMs: Long = 0
-    override fun shouldRetryWithAndroidTvPayloadTypes(attempt: Int, rtcpReceived: Boolean): Boolean = false
-}
-
-/**
- * One rung of the launch ladder: an app id paired with the OFFER dialect it expects.
- *
- * @property appId the receiver application id to LAUNCH.
- * @property profile the OFFER dialect that app understands.
- */
+/** One rung of the launch ladder: an app id paired with the OFFER dialect it expects. */
 data class LaunchRung(val appId: String, val profile: OfferProfile)
 
 /**
  * Tunables for a mirroring session.
  *
- * Every codec/resolution/timing knob defaults to `null`, meaning "take it from the profile of
- * whichever ladder rung succeeded". Set one to pin it across both rungs.
+ * Codec/resolution/timing knobs default to `null`, taking values from the profile of whichever
+ * launch rung succeeds; setting one pins it across rungs.
  *
- * @property launchLadder rungs to try, most-preferred first. The default is what GMS does first
- *   (`674A0243` with the GMS OFFER dialect) followed by the Chrome/openscreen pairing as a
- *   safety net. GMS itself has **no** fallback — it launches exactly one app id — so reaching
- *   rung 2 is a signal worth logging rather than a routine event.
+ * @property launchLadder rungs to try, most-preferred first: GMS (`674A0243` with the GMS OFFER
+ *   dialect) then the Chrome/openscreen pairing as a safety net. GMS has **no** fallback (it
+ *   launches exactly one app id), so reaching rung 2 is worth logging.
  * @property probeAppAvailability send `GET_APP_AVAILABILITY` before launching and skip ids the
- *   receiver reports unavailable. GMS does not probe; off by default to match, and because a
- *   `LAUNCH_ERROR{NOT_FOUND}` already drives the ladder. A single-rung ladder never probes: the
- *   probe cannot change which app is launched and would only add a round trip before `LAUNCH`.
+ *   receiver reports unavailable. GMS does not probe; off by default. A single-rung ladder never
+ *   probes, since it cannot change which app is launched.
  * @property requestCapabilities send `GET_CAPABILITIES` after connecting to the app. GMS never
- *   sends it. Informative only; **never** pick a mirroring codec from the response.
+ *   sends it; informative only, **never** pick a mirroring codec from the response.
  * @property videoCodecs video codecs to offer, most-preferred first; `null` uses the profile's.
- * @property audioCodecs audio codecs to offer; `null` means **video only**.
- *
- *   GMS always offers audio, but system audio is not capturable on GrapheneOS the way GMS does
- *   it (`REMOTE_SUBMIX` needs `CAPTURE_AUDIO_OUTPUT`, the `AudioPolicy` route needs
- *   `MODIFY_AUDIO_ROUTING`; both are signature|privileged). Video-only is therefore the default,
- *   and every other field of the OFFER stays identical — the audio stream simply disappears and
- *   video moves to index 0.
- * @property resolutions offered capture resolutions; `null` uses the profile's.
- * @property maxFrameRate rational frame rate string; `null` uses the profile's.
- * @property maxBitRate video bitrate ceiling; `null` uses the profile's.
- * @property audioBitRate audio bitrate; `null` uses the profile's.
- * @property targetDelayMs end-to-end playout delay; `null` uses the profile's (100 ms for GMS).
- * @property receiverRtcpDscp DSCP to request, or `null` to omit. All streams must share one
- *   value; GMS omits the key entirely, which sidesteps the "Mixed DSCP values" rejection.
- * @property receiverRtcpEventLog request RTCP event logs; `null` uses the profile's.
- * @property connectParams the CONNECT payload shape; defaults to GMS's.
- * @property fallbackPolicy the Android-TV payload-type retry strategy. It only applies to
- *   profiles that do not already use those payload types, i.e. never to the GMS profile.
+ * @property audioCodecs audio codecs to offer; `null` means **video only**. System-audio capture
+ *   needs privileged routes (`REMOTE_SUBMIX`/`CAPTURE_AUDIO_OUTPUT`, `AudioPolicy`/
+ *   `MODIFY_AUDIO_ROUTING`), so video-only is the default; the audio stream disappears and video
+ *   moves to index 0, leaving every other OFFER field identical.
+ * @property receiverRtcpDscp DSCP to request, or `null` to omit. All streams must share one value;
+ *   GMS omits the key to avoid the "Mixed DSCP values" rejection.
+ * @property fallbackPolicy Android-TV payload-type retry strategy; only applies to profiles that
+ *   do not already use the quirk payload types (never GMS).
  * @property legacyTls enable old ciphers/TLSv1 for 2013-era receivers.
- * @property mediaTimeoutMs tear the session down after this long with no inbound RTCP once RTP is
- *   flowing; `0` disables the check. A receiver that answered the OFFER but never sends RTCP is
- *   not receiving media at all — AP client isolation, a firewalled UDP path or a rejected payload
- *   type all look like this — and without the timeout the session sits in
- *   [SessionState.STREAMING] forever in front of a black screen.
+ * @property mediaTimeoutMs tear down after this long with no inbound RTCP once RTP flows; `0`
+ *   disables. A receiver that answered the OFFER but never sends RTCP is not receiving media
+ *   (AP client isolation, firewalled UDP, rejected payload type), and without the timeout the
+ *   session sits in [SessionState.STREAMING] forever in front of a black screen.
  */
 data class SessionConfig(
     val launchLadder: List<LaunchRung> = DEFAULT_LAUNCH_LADDER,
@@ -215,29 +178,16 @@ data class SessionConfig(
             LaunchRung(CastAppIds.CAST_STREAMING_AUDIO_VIDEO, OfferProfile.OPENSCREEN_CHROME),
         )
 
-        /** The same ladder for a Cast-for-audio device (`ca & 0x01 == 0`). */
+        /** Ladder for an audio-only Cast device (`ca & 0x01 == 0`). */
         val AUDIO_ONLY_LAUNCH_LADDER = listOf(
             LaunchRung(CastAppIds.ANDROID_MIRRORING_AUDIO_ONLY, OfferProfile.GMS_SYSTEM_MIRRORING),
             LaunchRung(CastAppIds.CAST_STREAMING_AUDIO_ONLY, OfferProfile.OPENSCREEN_CHROME),
         )
-
-        /**
-         * Picks the ladder for a device, from its mDNS `ca` bitfield.
-         *
-         * This is exactly GMS's rule: any device with video output gets the A/V app id, and a
-         * device with audio output but no video output gets the audio-only one.
-         */
-        fun ladderFor(hasVideoOutput: Boolean): List<LaunchRung> =
-            if (hasVideoOutput) DEFAULT_LAUNCH_LADDER else AUDIO_ONLY_LAUNCH_LADDER
     }
 }
 
 /**
  * One negotiated stream: the OFFER stream the receiver accepted, paired with its receiver SSRC.
- *
- * @property offerStream the stream as offered.
- * @property receiverSsrc the receiver's SSRC for it, from the ANSWER.
- * @property sender the [Sender] driving it.
  */
 class NegotiatedStream(
     val offerStream: OfferStream,
@@ -246,10 +196,8 @@ class NegotiatedStream(
     /** The dialect this stream was offered in. */
     val profile: OfferProfile = OfferProfile.DEFAULT,
     /**
-     * The resolution to encode at.
-     *
-     * Equal to the offered resolution unless the receiver's `display.dimensions` was smaller in
-     * **both** axes, in which case GMS's rule replaces it. `null` for an audio stream.
+     * Resolution to encode at: the offered resolution unless the receiver's `display.dimensions`
+     * was smaller in **both** axes, in which case GMS's rule replaces it. `null` for audio.
      */
     val effectiveResolution: Resolution? = null,
 ) {
@@ -277,12 +225,7 @@ interface SessionListener {
     /** Negotiation succeeded. */
     fun onNegotiated(answer: Answer, streams: List<NegotiatedStream>) {}
 
-    /**
-     * The first inbound RTCP feedback arrived [delayMs] after streaming began.
-     *
-     * Its arrival proves the receiver is hearing the media path; paired with the startup timings
-     * it separates control-channel latency from media-path latency.
-     */
+    /** First inbound RTCP feedback arrived [delayMs] after streaming began. */
     fun onFirstRtcp(delayMs: Long) {}
 
     /** `GET_CAPABILITIES` returned. */
@@ -309,16 +252,12 @@ interface SessionListener {
  *             -> STOP + CLOSE
  * ```
  *
- * Entirely Android-free: sockets are injected, so the whole flow is exercisable in memory.
+ * Android-free: sockets are injected, so the flow is exercisable in memory.
  *
- * @param host the receiver address.
- * @param port the receiver's Cast port, from the mDNS SRV record.
- * @param config session tunables.
  * @param frameSourceProvider builds the encoder-backed frame source for a negotiated stream. It
- *   is called again after a renegotiation, so implementations must be able to restart from frame
- *   id 0.
- * @param channelProvider builds the control channel; overridden in tests.
- * @param udpProvider builds the media transport; overridden in tests.
+ *   is called again after renegotiation, so implementations must restart from frame id 0.
+ * @param channelProvider builds the control channel; @param udpProvider the media transport
+ *   (both overridden in tests).
  */
 class SessionController(
     val host: String,
@@ -489,15 +428,14 @@ class SessionController(
             startStreaming()
             maybeApplyPayloadTypeFallback()
         } catch (e: Throwable) {
-            // stop() tears the media path down, sends STOP/CLOSE if an app was launched, moves to
-            // FAILED and notifies listeners.
+            // stop() tears down media, sends STOP/CLOSE, moves to FAILED and notifies listeners.
             stop(e)
             if (e is SessionException) throw e
             throw SessionException(state, "session failed: ${e.message}", e)
         }
     }
 
-    // ---- phase 1: control channel -----------------------------------------------------------
+    // ---- phase 1: control channel ----
 
     private fun connect() {
         transition(SessionState.CONNECTING)
@@ -522,18 +460,17 @@ class SessionController(
         transition(SessionState.CONNECTED)
     }
 
-    // ---- phase 2: launch --------------------------------------------------------------------
+    // ---- phase 2: launch ----
 
     private fun launch() {
         val ch = channel ?: throw SessionException(state, "no channel")
         transition(SessionState.LAUNCHING)
 
         var rungs = config.launchLadder
-        // A single-rung ladder cannot be narrowed by the probe, so probing would only add a round
-        // trip before LAUNCH. (The GMS system-mirroring ladder is normally one rung.)
+        // A single-rung ladder cannot be narrowed by the probe; skip the extra round trip.
         if (shouldProbeAppAvailability(config)) {
-            // GMS never probes; this is an optional diagnostic. An id the receiver reports as
-            // unavailable is skipped, but an empty or unanswered probe changes nothing.
+            // Optional diagnostic: skip ids reported unavailable; an empty/unanswered probe
+            // changes nothing.
             val probeStart = monotonicMs()
             val availability = runCatching { ch.getAppAvailability(rungs.map { it.appId }) }
                 .getOrDefault(emptyMap())
@@ -557,15 +494,12 @@ class SessionController(
                 ).also { launchRequestMs = monotonicMs() - launchStart }
             } catch (e: Throwable) {
                 launchRequestMs = monotonicMs() - launchStart
-                // LAUNCH_ERROR{NOT_FOUND} means this device does not know the app id, so fall to
-                // the next rung. GMS has no ladder at all, so needing rung 2 is worth logging.
+                // LAUNCH_ERROR{NOT_FOUND}: this device does not know the app id; try the next rung.
                 lastError = e
                 continue
             }
-            // Some receivers answer LAUNCH with a RECEIVER_STATUS taken before the app has
-            // finished registering its transportId, and only name it in a later status. Falling
-            // straight through to the next ladder rung there would STOP an app that did launch
-            // and try a different one, so poll GET_STATUS a few times first.
+            // Some receivers answer LAUNCH with a RECEIVER_STATUS taken before the app registers
+            // its transportId. Falling through would STOP an app that did launch, so poll first.
             var app = status.applicationFor(rung.appId)
             var polls = 0
             while (app?.transportId == null && polls < LAUNCH_STATUS_POLLS) {
@@ -585,8 +519,7 @@ class SessionController(
             launchedAtMs = monotonicMs()
             listeners.forEach { runCatching { it.onApplicationLaunched(rung.appId, status) } }
 
-            // Virtual connection 2: to the app itself. Skipping this makes the receiver silently
-            // drop the OFFER, which is the single most common bug in a mirroring sender.
+            // Virtual connection 2: to the app itself. Without it the receiver drops the OFFER.
             sessionSenderId = CastChannel.uniqueSenderId()
             ch.openVirtualConnection(app.transportId, sessionSenderId)
             messenger = SessionMessenger(
@@ -604,7 +537,7 @@ class SessionController(
         )
     }
 
-    // ---- phase 3: negotiate -----------------------------------------------------------------
+    // ---- phase 3: negotiate ----
 
     private fun negotiate(profile: OfferProfile, androidTvPayloadTypeHack: Boolean) {
         val m = messenger ?: throw SessionException(state, "no session messenger")
@@ -617,8 +550,7 @@ class SessionController(
         val offer = OfferBuilder.build(
             profile = profile,
             videoCodecs = config.videoCodecs ?: profile.videoCodecs,
-            // null means video-only: the audio stream simply disappears and video moves to
-            // index 0, leaving every other field of the OFFER identical.
+            // null means video-only: audio disappears and video moves to index 0.
             audioCodecs = config.audioCodecs ?: emptyList(),
             resolutions = config.resolutions ?: profile.resolutions,
             maxFrameRate = config.maxFrameRate ?: profile.maxFrameRate,
@@ -648,8 +580,8 @@ class SessionController(
 
     private fun buildMediaPath(offer: Offer, a: Answer) {
         answer = a
-        // GMS lets the receiver's advertised `ipaddr` override the control-channel address for
-        // the media destination, which is what makes a multi-homed receiver reachable.
+        // The receiver's advertised `ipaddr` overrides the control-channel address for media,
+        // which is what makes a multi-homed receiver reachable.
         mediaHost = a.ipaddr ?: host
         val udp = udpProvider(mediaHost, a.udpPort)
         transport = udp
@@ -702,7 +634,7 @@ class SessionController(
         listeners.forEach { runCatching { it.onNegotiated(a, negotiated) } }
     }
 
-    // ---- phase 4: stream --------------------------------------------------------------------
+    // ---- phase 4: stream ----
 
     private fun startStreaming() {
         val r = router ?: throw SessionException(state, "no packet router")
@@ -721,12 +653,7 @@ class SessionController(
         streamingAtMs = monotonicMs()
     }
 
-    /**
-     * A snapshot of the session's startup-phase timings, for diagnostics.
-     *
-     * Relative milestones are measured from [startedAtMs]; [firstFeedbackMs] is `-1` until the
-     * receiver's first RTCP feedback arrives.
-     */
+    /** A snapshot of the session's startup-phase timings, for diagnostics. */
     fun startupTiming(): StartupTiming {
         val base = startedAtMs.takeIf { it != 0L } ?: monotonicMs()
         fun rel(t: Long): Long = if (t == 0L) -1L else t - base
@@ -747,9 +674,7 @@ class SessionController(
 
     /**
      * True when RTP has been flowing for longer than [SessionConfig.mediaTimeoutMs] without a
-     * single inbound RTCP datagram.
-     *
-     * Both readings are on the monotonic clock, which is what [SenderPacketRouter] records.
+     * single inbound RTCP datagram (both readings use the monotonic clock).
      */
     private fun mediaTimedOut(): Boolean {
         val timeout = config.mediaTimeoutMs
@@ -764,19 +689,11 @@ class SessionController(
      * Drives one stream: pull encoded frames and enqueue them, applying backpressure at the
      * encoder input rather than by discarding encoder output.
      *
-     * ### Why video frames are never dropped after encoding
-     *
-     * An H.264 stream is a reference chain: frame N+1 is a delta against frame N. If the sender
-     * sheds an *already-encoded* frame N (because its in-flight budget is momentarily full), the
-     * receiver still gets a contiguous, renumbered id stream — so it reports no loss — but every
-     * following P-frame now references content it never received, and the picture datamoshes until
-     * the next key frame. Audio can be dropped like this; video cannot.
-     *
-     * So the pump holds at most one [pending] encoded frame and only pulls the next one once the
-     * sender has room ([Sender.canEnqueue]). When the sender is full it simply stops draining the
-     * encoder; MediaCodec then backpressures its input surface and the *capture* frames are dropped
-     * pre-encode, which costs nothing — the encoded frames it does produce still form an unbroken
-     * chain. Every encoded frame the encoder emits is transmitted, in order, with contiguous ids.
+     * Dropping an already-encoded H.264 frame after the sender's in-flight budget fills would
+     * leave the receiver's P-frames referencing content it never got (ids stay contiguous, so no
+     * loss is reported, and the picture datamoshes until the next key frame). Holding one
+     * [pending] frame until [Sender.canEnqueue] stops draining MediaCodec instead, so capture
+     * frames drop pre-encode and every encoded frame is transmitted in order.
      */
     private fun pump(stream: NegotiatedStream, source: FrameSource) {
         var pending: EncodedFrame? = null
@@ -800,23 +717,18 @@ class SessionController(
                 val frame = try {
                     source.nextFrame(100, expectedFrameId)
                 } catch (e: Throwable) {
-                    // A video source failure is fatal — video is the session. An AUDIO source
-                    // failure is not: Tier A capture (AudioPlaybackCapture) can fail at any moment
-                    // (no route, a format the encoder rejects, the app opting out of capture), and
-                    // that must never tear down the video the user is watching. End just this pump;
-                    // the audio Sender then sits idle (harmless), video keeps flowing.
+                    // Video source failure is fatal; audio capture can fail at any moment (no
+                    // route, rejected format, app opting out) and must never tear down video.
                     if (stream.isAudio) { runCatching { source.close() }; return }
                     stop(e); return
                 } ?: continue
-                // A source that ignores the requested id would break the sender's contiguity check;
-                // skip rather than crash the pump thread. With the contract honoured this never fires.
+                // A source ignoring the requested id would break the sender's contiguity check.
                 if (frame.frameId != expectedFrameId) continue
                 pending = frame
             }
             val frame = pending
 
-            // Backpressure: if the sender is at its in-flight budget, do NOT discard this encoded
-            // frame. Hold it and wait; not draining the encoder drops capture frames pre-encode.
+            // Sender at its in-flight budget: hold this frame, do not discard it.
             if (!stream.sender.canEnqueue(frame.rtpTimestamp)) {
                 if (stallStartMs == 0L) {
                     stallStartMs = monotonicMs()
@@ -832,10 +744,8 @@ class SessionController(
 
             when (stream.sender.enqueue(frame)) {
                 EnqueueResult.OK -> pending = null
-                // Unreachable after canEnqueue() for the two pacing limits; reached only on a
-                // genuine anomaly (a frame too large to packetize). An encoded frame is being lost,
-                // so the reference chain is about to break — force an immediate key frame so the
-                // corruption cannot outlive one GOP, and drop only this un-sendable frame.
+                // Unreachable after canEnqueue() except for an un-sendable frame; the reference
+                // chain is about to break, so force a key frame and drop this one.
                 EnqueueResult.REACHED_ID_SPAN_LIMIT,
                 EnqueueResult.MAX_DURATION_IN_FLIGHT,
                 EnqueueResult.PAYLOAD_TOO_LARGE -> {
@@ -847,16 +757,14 @@ class SessionController(
     }
 
     /**
-     * Applies the Android-TV payload-type fallback if the policy asks for it.
-     *
-     * Waits [PayloadTypeFallbackPolicy.probeWindowMs] for the first inbound RTCP; if none arrives,
-     * the media path is torn down and renegotiated with the quirk payload types.
+     * Applies the Android-TV payload-type fallback if the policy asks for it: wait
+     * [PayloadTypeFallbackPolicy.probeWindowMs] for RTCP; if none arrives, tear down media and
+     * renegotiate with the quirk payload types.
      */
     private fun maybeApplyPayloadTypeFallback() {
         val policy = config.fallbackPolicy
         if (policy.probeWindowMs <= 0) return
-        // The GMS dialect already uses those payload types on every stream, so there is nothing
-        // to fall back to; the policy only applies to the openscreen dialect.
+        // The GMS dialect already uses the quirk payload types; only openscreen can fall back.
         if (activeProfile.androidTvPayloadTypes) return
         val r = router ?: return
         val deadline = System.currentTimeMillis() + policy.probeWindowMs
@@ -873,15 +781,11 @@ class SessionController(
         startStreaming()
     }
 
-    // ---- teardown ---------------------------------------------------------------------------
+    // ---- teardown ----
 
     /**
-     * Changes the TV's volume through the Cast platform receiver.
-     *
-     * Chromecast's receiver namespace accepts SET_VOLUME with a level in
-     * [0,1] and replies with RECEIVER_STATUS. This works independently of the
-     * TV's webOS pairing; a TV that ignores the message simply reports the old
-     * volume in its status.
+     * Changes the TV's volume through the Cast platform receiver: `SET_VOLUME` with a level in
+     * [0,1] and a `RECEIVER_STATUS` reply. Independent of webOS pairing.
      */
     fun setVolume(level: Double, muted: Boolean? = null, timeoutMs: Long = 2_000L): Boolean {
         val ch = channel ?: return false
@@ -907,8 +811,8 @@ class SessionController(
         }
         val sid = sessionId ?: return
         if (state != SessionState.STREAMING && state != SessionState.NEGOTIATING) return
-        // An unsolicited status that no longer lists our session means the user pressed Home or
-        // another sender took over.
+        // Our session vanished from the receiver's list: user pressed Home or another sender
+        // took over.
         val stillRunning = status.applications.any { it.sessionId == sid }
         if (!stillRunning && status.applications.isNotEmpty()) {
             stop(SessionException(state, "session terminated on the receiver"))
@@ -916,11 +820,9 @@ class SessionController(
     }
 
     private fun teardownMediaPath() {
-        // Never interrupt the calling thread. A pump thread is a legitimate caller of stop() —
-        // it is where an encoder failure and the media-inactivity timeout surface — and
-        // self-interrupting would set its interrupt flag, so the very next blocking call in the
-        // teardown (the channel's write queue) would throw InterruptedException and abandon the
-        // session in STOPPING: no STOP, no CLOSE, no FAILED transition, no listener callback.
+        // Never interrupt the calling thread: a pump thread may be the one calling stop(), and
+        // self-interrupting would make the next blocking teardown call throw InterruptedException,
+        // abandoning the session in STOPPING (no STOP/CLOSE, no FAILED transition, no listeners).
         val self = Thread.currentThread()
         pumpThreads.forEach { if (it !== self) it.interrupt() }
         pumpThreads.clear()
@@ -939,8 +841,7 @@ class SessionController(
         transition(SessionState.STOPPING)
         failure = cause
         runCatching { teardownMediaPath() }
-        // Every step below is best-effort: a control channel that is already dead must not stop
-        // the session from reaching a terminal state and notifying its listeners.
+        // Best-effort: a dead control channel must not stop the terminal transition or listeners.
         val ch = channel
         runCatching { sessionId?.let { ch?.stop(it) } }
         runCatching { transportId?.let { ch?.closeVirtualConnection(it, sessionSenderId) } }
@@ -968,11 +869,7 @@ class SessionController(
         /** Poll interval while the sender is at its in-flight budget and the pump is backpressured. */
         const val BACKPRESSURE_POLL_MS = 2L
 
-        /**
-         * How many `GET_STATUS` polls to make while waiting for a launched app's transportId.
-         * Together with [LAUNCH_STATUS_POLL_INTERVAL_MS] this keeps the same 1.5 s fallback window
-         * the original 5 x 300 ms schedule had, while checking sooner after LAUNCH.
-         */
+        /** 10 x 150 ms keeps the original 1.5 s fallback window for a launched app's transportId. */
         const val LAUNCH_STATUS_POLLS = 10
 
         /** Delay between those polls, in milliseconds. */

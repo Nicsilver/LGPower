@@ -24,7 +24,7 @@ Open **Logs & diagnostics** → **How to set up TV logs**. The app detects root 
 
 The app connects as user `prisoner` on SSH port 9922. On webOS, `/var/log/legacy-log` and `/var/log/messages` are world-readable, so the non-root user can read them; root-only paths and usually `dmesg` are unavailable.
 
-Developer Mode is time-limited and LG controls it — the passphrase can expire or change, and the app is not offered on every model or region. If SSH stops authenticating, re-open the Developer Mode app for the current passphrase and enter it again. The app cannot enable Developer Mode for you.
+Developer Mode is time-limited and LG controls it: the passphrase can expire or change, and the app is not offered on every model or region. If SSH stops authenticating, re-open the Developer Mode app for the current passphrase and enter it again. The app cannot enable Developer Mode for you.
 
 ### Rooted TV (root SSH on port 22)
 
@@ -44,7 +44,7 @@ Only the public key line is added to the TV. The private key never leaves the ph
 
 ### No TV SSH
 
-Leave **TV logs (root / Dev mode)** off, or expect only the metadata detection report. Casting and app-side diagnostics are unaffected. The app cannot read the TV's logs through AirPlay, Cast or SSAP — there is no public API for them.
+Leave **TV logs (root / Dev mode)** off, or expect only the metadata detection report. Casting and app-side diagnostics are unaffected. The app cannot read the TV's logs through AirPlay, Cast or SSAP; there is no public API for them.
 
 ## Per-install key and security
 
@@ -69,7 +69,7 @@ Turn the switch off if you want the TV's logs left in place (for example, while 
 
 ## Limits and caveats
 
-- TV logs need reachable SSH (port 22 with the per-install key, or port 9922 with a saved Developer Mode passphrase). The TV must be on and on the same network.
+- TV logs need reachable SSH (port 22 with the per-install key, or port 9922 with a saved Developer Mode passphrase). The TV must be on and reachable from the phone's network.
 - The app cannot enable Developer Mode or root, install keys, change TV settings, or restart TV services.
 - Developer Mode alone gives the world-readable logs and metadata, not root-level visibility. Some models or firmware may expose less.
 - TV logs can contain LAN IPs, MACs, SSIDs, app names and TV state. The app redacts and bounds them, but **review the ZIP before sharing**.

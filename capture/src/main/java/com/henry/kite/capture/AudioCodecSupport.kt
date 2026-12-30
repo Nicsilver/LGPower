@@ -5,14 +5,10 @@ import android.media.MediaCodecInfo.CodecProfileLevel
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
-import android.util.Log
 
 /**
- * A concrete encoder path for AirPlay mirroring's AAC-ELD audio.
- *
- * AirPlay mirroring audio is AAC-ELD only in LGPower: ALAC was removed because
- * LG's receiver accepts it but plays it silently, and no ALAC encoder is
- * bundled. [label] is the human-readable path shown in logs and device.txt.
+ * A concrete encoder path for AirPlay AAC-ELD audio. ALAC was removed because LG's receiver
+ * accepts it but plays it silently; [label] is shown in logs and device.txt.
  */
 sealed class AirPlayEldEncoder {
     abstract val label: String
@@ -40,35 +36,24 @@ sealed class AirPlayEldEncoder {
 /**
  * What AAC-ELD encoders are available to AirPlay on this phone.
  *
- * AirPlay negotiates AAC-ELD as compression type 8 with 480 samples per frame
- * at 44.1 kHz stereo. Android phones are inconsistent here: many (including
- * Vivo/MediaTek) expose no verified AAC-ELD profile at all, and the stock
- * software encoder emits 512-sample frames. LGPower therefore tries encoders in
- * this order:
- *
- *  1. verified **hardware** MediaCodec AAC-ELD (fastest, lowest battery);
- *  2. the bundled software FDK AAC-ELD encoder ([FdkEldNative]);
- *  3. a verified software MediaCodec ELD encoder, only if FDK is unavailable.
- *
- * A verification probe requires an AudioSpecificConfig of f8e85000 (44.1 kHz,
- * stereo, 480 samples) and a real encoded frame, rejecting stock 512-sample
- * encoders. There is no ALAC fallback.
+ * AirPlay negotiates AAC-ELD as compression type 8, 480 samples per frame, 44.1 kHz stereo, but
+ * Android encoders are inconsistent (many phones expose no ELD; stock software warns 512 samples).
+ * Order: verified **hardware** MediaCodec ELD, bundled software FDK ([FdkEldNative]), then a
+ * verified software MediaCodec ELD only if FDK is unavailable. Verification requires an
+ * AudioSpecificConfig of f8e85000 and a real frame. No ALAC fallback.
  */
 object AudioCodecSupport {
 
-    private const val TAG = "AudioCodecSupport"
     private const val MIME_AAC = MediaFormat.MIMETYPE_AUDIO_AAC
 
     /** One encoder and the AAC profiles it claims. */
     data class EncoderInfo(val name: String, val isHardwareAccelerated: Boolean, val profiles: Set<Int>) {
         val supportsEld: Boolean get() = CodecProfileLevel.AACObjectELD in profiles
-        val supportsLc: Boolean get() = CodecProfileLevel.AACObjectLC in profiles
     }
 
     /**
-     * Label of the encoder path most recently selected by an AirPlay cast in
-     * this process, for logs and device.txt diagnostics. Null before the first
-     * cast selects a path.
+     * Label of the encoder path last selected in this process, for logs and device.txt; null
+     * before the first cast.
      */
     @Volatile
     var lastSelectedEncoderPath: String? = null
@@ -94,19 +79,11 @@ object AudioCodecSupport {
             }
     }.getOrDefault(emptyList())
 
-    /** True when some MediaCodec encoder on this device offers the ELD profile. */
-    fun hasEldEncoder(): Boolean = aacEncoders().any { it.supportsEld }
-
     /**
-     * AirPlay AAC-ELD encoder candidates for this phone, in selection order:
-     * verified hardware MediaCodec ELD first, then the bundled software FDK
-     * encoder, then a verified software MediaCodec ELD only when FDK is
-     * unavailable. Empty means no AAC-ELD encoder exists (cast video only; never
-     * fall back to ALAC).
-     *
-     * Software MediaCodec encoders are not probed while hardware or FDK is
-     * available, so the common paths stay fast and the stock 512-sample encoder
-     * is never exercised unless it is the last resort.
+     * AirPlay AAC-ELD candidates in selection order: verified hardware MediaCodec, bundled FDK,
+     * verified software MediaCodec only when FDK is unavailable. Empty means video-only.
+     * Software encoders are not probed while hardware or FDK works, so the stock 512-sample
+     * encoder is never exercised unless it is the last resort.
      */
     fun findAirPlayEldEncoders(): List<AirPlayEldEncoder> {
         val encoders = aacEncoders()
@@ -125,16 +102,9 @@ object AudioCodecSupport {
         return selectAirPlayEldEncoders(emptyList(), fdkAvailable = false, software)
     }
 
-    /** First candidate from [findAirPlayEldEncoders], or null when none works. */
-    fun findAirPlayEldEncoder(): AirPlayEldEncoder? = findAirPlayEldEncoders().firstOrNull()
-
-    /** True when AirPlay can supply AAC-ELD frames from at least one encoder. */
-    fun hasAirPlayEldEncoder(): Boolean = findAirPlayEldEncoders().isNotEmpty()
-
     /**
-     * Pure ordering rule, pinned by [AudioCodecSelectionTest]:
-     * verified hardware MediaCodec ELD > bundled software FDK > verified
-     * software MediaCodec ELD.
+     * Pure ordering rule (pinned by [AudioCodecSelectionTest]): verified hardware > bundled FDK >
+     * verified software MediaCodec.
      */
     internal fun selectAirPlayEldEncoders(
         hardwareEldNames: List<String>,
@@ -147,10 +117,8 @@ object AudioCodecSupport {
     }
 
     /**
-     * Builds the ordered AAC-ELD capture pipeline for one cast. Hardware is
-     * tried first and [AirPlayEldAudioSource] falls back to the next candidate
-     * at runtime if creation/start fails; the last candidate's failure is
-     * propagated so the service can continue video-only (never ALAC).
+     * Builds the ordered AAC-ELD pipeline for one cast; [AirPlayEldAudioSource] falls back at
+     * runtime, and the last failure propagates so the service can continue video-only.
      */
     fun airPlayAudioSource(
         encoders: List<AirPlayEldEncoder>,
@@ -181,8 +149,8 @@ object AudioCodecSupport {
             .map { it.name }
 
     /**
-     * Configures, starts and runs one MediaCodec AAC-ELD encoder on silence to
-     * prove it emits AirPlay's 480-sample config (f8e85000) and real frames.
+     * Configures, starts and runs one MediaCodec AAC-ELD encoder on silence to prove it emits
+     * AirPlay's 480-sample config (f8e85000) and real frames.
      */
     private fun checkEldConfiguration(name: String): Boolean {
         val codec = MediaCodec.createByCodecName(name)
@@ -215,8 +183,7 @@ object AudioCodecSupport {
                         } else {
                             ByteArray(0)
                         }
-                        // The CSD's granule-length bits distinguish a usable
-                        // 480-sample encoder from the stock 512-sample one.
+                        // The CSD's granule-length bits separate 480-sample from stock 512-sample encoders.
                         csdOk = isAirPlayEldConfig(config)
                         if (!csdOk) return false
                     }
@@ -234,45 +201,6 @@ object AudioCodecSupport {
         } finally {
             runCatching { codec.release() }
         }
-    }
-
-    /** Dumps what was found, so a device's real capabilities land in the log. */
-    fun logSupport() {
-        val encoders = aacEncoders()
-        if (encoders.isEmpty()) {
-            Log.w(TAG, "No AAC encoder found at all")
-            return
-        }
-        encoders.forEach { encoder ->
-            Log.i(
-                TAG,
-                "${encoder.name} (${if (encoder.isHardwareAccelerated) "hw" else "sw"}): " +
-                    "ELD=${encoder.supportsEld} LC=${encoder.supportsLc} " +
-                    "profiles=${encoder.profiles.map(::profileName)}",
-            )
-        }
-        val order = runCatching { findAirPlayEldEncoders() }.getOrDefault(emptyList())
-        Log.i(
-            TAG,
-            "AirPlay AAC-ELD selection order: " +
-                order.joinToString(" -> ") { it.label }.ifEmpty { "none (video-only; ALAC is not used)" },
-        )
-    }
-
-    private fun profileName(profile: Int): String = when (profile) {
-        CodecProfileLevel.AACObjectMain -> "Main"
-        CodecProfileLevel.AACObjectLC -> "LC"
-        CodecProfileLevel.AACObjectSSR -> "SSR"
-        CodecProfileLevel.AACObjectLTP -> "LTP"
-        CodecProfileLevel.AACObjectHE -> "HE"
-        CodecProfileLevel.AACObjectScalable -> "Scalable"
-        CodecProfileLevel.AACObjectERLC -> "ER-LC"
-        CodecProfileLevel.AACObjectERScalable -> "ER-Scalable"
-        CodecProfileLevel.AACObjectLD -> "LD"
-        CodecProfileLevel.AACObjectHE_PS -> "HE-PS"
-        CodecProfileLevel.AACObjectELD -> "ELD"
-        CodecProfileLevel.AACObjectXHE -> "xHE"
-        else -> "profile$profile"
     }
 
     private const val PROBE_TIMEOUT_NS = 2_000_000_000L

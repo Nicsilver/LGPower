@@ -34,25 +34,12 @@ import java.net.Socket
 /**
  * Runs one LG Cast / Screen Share session.
  *
- * LG Cast mirrors the phone to the TV's stock webOS receiver (`com.webos.service.appcasting`)
- * using readycast's ConnectSDK + LG proprietary stack. The heavy lifting happens in LG's
- * [MirroringService], which is itself a media-projection foreground service and posts the
- * "Screen Share" notification; this service only:
- *
- *  - registers the TV address in ConnectSDK's `DiscoveryManager` (manual IP, no SSDP),
- *  - hands the MediaProjection consent to `MirroringService`,
- *  - drives [LgExternalVideo], LGPower's own 1080p60 H.264 encoder, into LG's RTP sink (falling
- *    back to LG's stock 30 fps MediaRecorder `VideoCaptureIF` if it cannot start),
- *  - turns the LG local broadcasts (pairing prompt, start result, errors, stop) into
- *    [LgCastController.Status] updates and user-facing messages,
- *  - cleans up the address registration and LG static settings when the session ends.
- *
- * Why manual IP: `MirroringService.openTvConnection()` resolves the TV with
- * `DiscoveryManager.getDeviceByIpAddress()`, and ConnectSDK normally only fills that table from
- * SSDP. `DiscoveryManager.registerManualWebOSTVDevice()` (added in our vendored fork) seeds the
- * entry from the saved TV address, so no multicast/discovery is needed and routed VLANs work.
- * No root or SSH is needed on the phone or TV for this path: it drives the TV's stock
- * screen-share receiver. LG Cast is not gated on the TV being rooted.
+ * LG Cast mirrors to the TV's stock webOS receiver (`com.webos.service.appcasting`) through
+ * ConnectSDK/LG's stack. LG's [MirroringService] handles projection and the "Screen Share"
+ * notification; this service registers the TV, forwards the MediaProjection consent, drives
+ * [LgExternalVideo] (with stock 30 fps fallback), and maps LG's broadcasts to
+ * [LgCastController.Status]. Manual IP registration seeds the TV entry, so no SSDP/mDNS is
+ * needed, routed VLANs work, and no root or SSH is required.
  */
 class LgCastService : Service() {
 
@@ -94,19 +81,15 @@ class LgCastService : Service() {
     private var externalWatchdog: Runnable? = null
 
     /**
-     * Mute bridge for LG Cast. LG's own `MirroringVolume` tries `setStreamVolume(0)`, which is a
-     * no-op on Vivo/OriginOS while our service is in the background; this bridge adds the
-     * Shizuku/ADJUST_LOWER fallbacks and diagnostics. Link is off: LG Cast's volume is owned by
-     * the TV's Screen Share receiver, so only the phone mute is managed here.
+     * Phone mute bridge for LG Cast: LG's `MirroringVolume` mute is a no-op on Vivo/OriginOS in
+     * the background, so this adds Shizuku/ADJUST_LOWER fallbacks (link off; TV owns TV volume).
      */
     private var muteBridge: CastVolumeBridge? = null
     private var sessionMirrorAudio = false
 
     /**
-     * Events from LG's `MirroringService` go through `LocalBroadcastManager`. We listen directly
-     * instead of going through `ScreenMirroringApi` so that a stop request does not depend on
-     * `ScreenMirroringControl.isRunning()` (which reads the deprecated ActivityManager service
-     * list), and so every failure has a clear message.
+     * Listens to LG's local broadcasts directly instead of `ScreenMirroringApi` (deprecated
+     * ActivityManager service list).
      */
     private val lgEvents = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -144,10 +127,6 @@ class LgCastService : Service() {
         }
         return START_NOT_STICKY
     }
-
-    // ---------------------------------------------------------------------------------------
-    // Start
-    // ---------------------------------------------------------------------------------------
 
     private fun handleStart(intent: Intent) {
         if (phase != Phase.IDLE) {
@@ -191,9 +170,8 @@ class LgCastService : Service() {
         cancelExternalWatchdog()
         phase = Phase.PREPARING
         ensureReceiverRegistered()
-        // Appcasting is plain SRTP/UDP: unlike AirPlay's TCP stream and Chromecast's NACK
-        // recovery, a lost packet corrupts the frame on the TV. Keep Wi-Fi out of power save for
-        // the session and record link quality so the next log round can tie errors to the link.
+        // Appcasting is unretransmitted SRTP/UDP: a lost packet corrupts the frame on the TV.
+        // Keep Wi-Fi out of power save for the session and log link quality.
         val wifiHeld = runCatching { LowLatencyWifi.acquire(applicationContext, WIFI_HOLDER) }
             .getOrDefault(false)
         logWifiLink(wifiHeld)
@@ -235,12 +213,7 @@ class LgCastService : Service() {
         }, "lgcast-prepare").apply { isDaemon = true }.start()
     }
 
-    /**
-     * Runs on a worker thread: reachability check, ConnectSDK manual-IP registration, clearing a
-     * leftover LG service, and choosing the video encoder path. Returns a user-facing error or the
-     * [Prepared] plan; the external 1080p60 encoder is chosen only when a configure probe succeeds,
-     * otherwise LG's stock MediaRecorder capture is used from the start.
-     */
+    /** Worker thread: reachability, ConnectSDK manual-IP registration, leftover cleanup, encoder choice. */
     private fun prepare(
         tvIp: String,
         tvName: String,
@@ -254,30 +227,23 @@ class LgCastService : Service() {
             bitrateBps = requestedBitrate,
             lowBurst = lowBurst,
         )
+        fun stockError(message: String) = stock.copy(error = message)
         if (stopRequested) return stock
 
-        // Bind this process to the phone's Wi-Fi/Ethernet network when the TV is reachable over it.
-        // With a VPN up, unbound appcasting sockets can otherwise be routed through the tunnel,
-        // adding latency/loss to the unretransmitted SRTP/UDP stream. The probe makes the bind safe:
-        // if the TV is only reachable through the VPN/default route, we leave routing untouched.
+        // VPN routing adds loss to unretransmitted appcasting; bind only if a probe reaches the TV locally.
         bindLocalNetworkForSession(tvIp)
         if (stopRequested) {
             unbindLocalNetwork()
             return stock
         }
 
-        // Fail fast with a specific message when the TV is off, on another network, or blocked
-        // by a firewall/VLAN. The probe targets the same SSAP port casting will use.
+        // Fail fast when the TV is off or blocked; the probe targets the SSAP port casting uses.
         if (!probeTv(tvIp)) {
             Log.w(TAG, "TV $tvIp:$TV_SSAP_PORT did not accept a TCP connection")
             unbindLocalNetwork()
-            return Prepared(
+            return stockError(
                 "Couldn't reach the TV at $tvIp. Make sure the TV is on and reachable from " +
-                    "this phone (same network, or allowed through your router/VLAN), then try again.",
-                external = false,
-                layout = null,
-                bitrateBps = requestedBitrate,
-                lowBurst = lowBurst,
+                    "this phone, then try again.",
             )
         }
         if (stopRequested) return stock
@@ -286,17 +252,10 @@ class LgCastService : Service() {
             discoveryManager()
         } catch (e: Throwable) {
             Log.e(TAG, "Could not initialise ConnectSDK discovery", e)
-            return Prepared(
-                "Couldn't start LG Cast: ${e.message ?: "ConnectSDK initialisation failed"}.",
-                external = false,
-                layout = null,
-                bitrateBps = requestedBitrate,
-                lowBurst = lowBurst,
-            )
+            return stockError("Couldn't start LG Cast: ${e.message ?: "ConnectSDK initialisation failed"}.")
         }
         dm.setServiceIntegration(true)
-        // PROTECTED is what ConnectSDK uses to request protected webOS permissions and to raise
-        // onPairingRequired, which LG's pipeline forwards as the "accept on TV" prompt.
+        // PROTECTED requests protected webOS permissions and raises onPairingRequired (the on-TV prompt).
         dm.setPairingLevel(DiscoveryManager.PairingLevel.PROTECTED)
 
         val clientKey = seedClientKey(tvIp)
@@ -307,12 +266,8 @@ class LgCastService : Service() {
             null
         }
         if (device == null) {
-            return Prepared(
+            return stockError(
                 "Couldn't prepare LG Screen Share for $tvIp. Check the TV address and try again.",
-                external = false,
-                layout = null,
-                bitrateBps = requestedBitrate,
-                lowBurst = lowBurst,
             )
         }
         Log.i(
@@ -321,8 +276,7 @@ class LgCastService : Service() {
                 "(clientKey=${if (clientKey.isNullOrEmpty()) "none (TV will prompt)" else "seeded"})",
         )
 
-        // A leftover MirroringService from an earlier attempt would be started a second time by
-        // requestStart(). Ask it to stop and wait briefly before starting a fresh session.
+        // A leftover MirroringService would be started twice by requestStart(); stop it first.
         if (ScreenMirroringControl.isRunning(applicationContext)) {
             Log.w(TAG, "A previous MirroringService is still running; requesting stop first")
             runCatching { MirroringServiceIF.requestStop(applicationContext) }
@@ -339,17 +293,12 @@ class LgCastService : Service() {
             }
             if (stopRequested) return stock
             if (ScreenMirroringControl.isRunning(applicationContext)) {
-                return Prepared(
+                return stockError(
                     "A previous LG Screen Share session is still stopping. Wait a moment and try again.",
-                    external = false,
-                    layout = null,
-                    bitrateBps = requestedBitrate,
-                    lowBurst = lowBurst,
                 )
             }
         }
 
-        // Pick the video encoder path while the TV is still connecting.
         val layout = LgExternalVideo.computeLayout(applicationContext)
         if (layout == null) {
             Log.w(TAG, "external video: display layout unavailable; using LG stock capture")
@@ -371,13 +320,7 @@ class LgCastService : Service() {
                     "LG stock 30 fps MediaRecorder capture will be used",
             )
         }
-        return Prepared(
-            null,
-            external = external,
-            layout = layout,
-            bitrateBps = requestedBitrate,
-            lowBurst = lowBurst,
-        )
+        return stock.copy(external = external, layout = layout)
     }
 
     private fun probeTv(tvIp: String): Boolean = try {
@@ -390,28 +333,17 @@ class LgCastService : Service() {
         false
     }
 
-    /**
-     * Binds this process to the non-VPN Wi-Fi/Ethernet network for the session, but only when a
-     * probe proves the TV is reachable over that network. With a VPN up, unbound appcasting
-     * sockets (and ConnectSDK's SSAP socket) can be routed through the tunnel, adding latency
-     * and loss to the unretransmitted SRTP/UDP stream. If the TV is only reachable through the
-     * default/VPN route, this leaves routing untouched so casting keeps working.
-     */
+    /** Binds to the non-VPN local network only when a probe reaches the TV over it. */
     private fun bindLocalNetworkForSession(tvIp: String) {
+        fun logNet(vararg fields: Pair<String, Any?>) {
+            runCatching { DiagLog.event("cast", "lgcast_net", *fields) }
+        }
         val wifi = runCatching { WifiNetworkResolver.find(applicationContext) }.getOrNull()
         val network = wifi?.network
         val localAddress = wifi?.localAddress?.hostAddress
         if (network == null) {
             Log.i(TAG, "Local network bind: no Wi-Fi/Ethernet network; keeping default route")
-            runCatching {
-                DiagLog.event(
-                    "cast",
-                    "lgcast_net",
-                    "bound" to false,
-                    "via_local" to false,
-                    "reason" to "no_local_network",
-                )
-            }
+            logNet("bound" to false, "via_local" to false, "reason" to "no_local_network")
             return
         }
         val viaLocal = probeTvViaNetwork(network, tvIp)
@@ -421,15 +353,7 @@ class LgCastService : Service() {
                 "Local network bind: TV $tvIp not reachable via $localAddress; " +
                     "keeping default route",
             )
-            runCatching {
-                DiagLog.event(
-                    "cast",
-                    "lgcast_net",
-                    "bound" to false,
-                    "via_local" to false,
-                    "local" to localAddress,
-                )
-            }
+            logNet("bound" to false, "via_local" to false, "local" to localAddress)
             return
         }
         val bound = runCatching {
@@ -440,21 +364,10 @@ class LgCastService : Service() {
             TAG,
             "Local network bind: bound=$bound local=$localAddress tvViaLocal=$viaLocal",
         )
-        runCatching {
-            DiagLog.event(
-                "cast",
-                "lgcast_net",
-                "bound" to bound,
-                "via_local" to true,
-                "local" to localAddress,
-            )
-        }
+        logNet("bound" to bound, "via_local" to true, "local" to localAddress)
     }
 
-    /**
-     * Probes the TV through one specific network without disturbing the process's current
-     * binding. Used before [bindProcessToNetwork] so a VPN-only TV path is never broken.
-     */
+    /** Probes the TV through one network without disturbing the current process binding. */
     private fun probeTvViaNetwork(network: Network, tvIp: String): Boolean = try {
         network.socketFactory.createSocket().use { socket ->
             socket.connect(InetSocketAddress(tvIp, TV_SSAP_PORT), PROBE_TIMEOUT_MS)
@@ -474,11 +387,7 @@ class LgCastService : Service() {
         Log.i(TAG, "Local network unbind: $unbound")
     }
 
-    /**
-     * Logs the phone's current Wi-Fi link (RSSI / negotiated rate / band) once at session
-     * start. Appcasting is unretransmitted UDP, so this is the first thing to check when the
-     * TV shows decode errors; SSID is best-effort (Android may redact it without location).
-     */
+    /** Logs the Wi-Fi link (RSSI/rate/band) at start: first thing to check for decode errors. */
     @Suppress("DEPRECATION")
     private fun logWifiLink(lowLatencyHeld: Boolean) {
         runCatching {
@@ -517,11 +426,7 @@ class LgCastService : Service() {
     }
 
     /**
-     * Picks the webOS client key to present. The cast-specific key saved after a previous LG
-     * Cast session wins; otherwise the existing remote-pairing key for the active TV is reused
-     * so a TV already paired with LGPower normally starts screen sharing without a second
-     * prompt. webOS treats an unknown key as a pairing request, so a stale key only means the
-     * prompt appears again (and the new key is saved by [saveClientKey]).
+     * Picks the webOS client key: saved LG Cast key, else the active TV's remote-pairing key.
      */
     private fun seedClientKey(tvIp: String): String? {
         val saved = getSharedPreferences(CAST_PREFS, MODE_PRIVATE)
@@ -593,15 +498,11 @@ class LgCastService : Service() {
         }
     }
 
-    // ---------------------------------------------------------------------------------------
-    // Events from LG's MirroringService
-    // ---------------------------------------------------------------------------------------
-
     private fun onPairing() {
         if (stopRequested || (phase != Phase.STARTING && phase != Phase.PAIRING)) return
         pairingSeen = true
         phase = Phase.PAIRING
-        // The TV is now waiting for the user; allow ample time to accept the prompt.
+        // The TV is waiting for the user; allow ample time to accept the prompt.
         armStartTimeout(PAIRING_TIMEOUT_MS)
         Log.i(TAG, "TV is showing its pairing prompt")
         LgCastController.publish(
@@ -664,10 +565,6 @@ class LgCastService : Service() {
         }
     }
 
-    // ---------------------------------------------------------------------------------------
-    // LGPower external 1080p60 encoder (with LG stock fallback)
-    // ---------------------------------------------------------------------------------------
-
     private val externalListener = object : LgExternalVideo.Listener {
         override fun onStarted(layout: LgExternalVideo.Layout, bitrateBps: Int, profile: String) {
             main.post {
@@ -717,11 +614,7 @@ class LgCastService : Service() {
         }
     }
 
-    /**
-     * Starts the phone mute bridge once LG's Screen Share stream is actually running. LG's
-     * `MirroringVolume` has already tried its own mute by then; this bridge verifies the state
-     * and takes over with the Shizuku fallback if the phone ignores direct volume writes.
-     */
+    /** Starts phone mute once streaming: verifies LG's own mute attempt and adds fallbacks. */
     private fun startPhoneMute() {
         if (muteBridge != null) return
         val bridge = CastVolumeBridge(
@@ -851,7 +744,8 @@ class LgCastService : Service() {
             }
             MirroringServiceError.ERROR_CONNECTION_CLOSED -> {
                 finishWithError(
-                    "The connection to the TV was lost. Check that the TV is still on and on the same network, then try again.",
+                    "The connection to the TV was lost. Check that the TV is still on and reachable from this phone, " +
+                        "then try again.",
                     stopMirroring = false,
                 )
             }
@@ -881,17 +775,13 @@ class LgCastService : Service() {
         finishClean(null)
     }
 
-    // ---------------------------------------------------------------------------------------
-    // Stop
-    // ---------------------------------------------------------------------------------------
-
     private fun handleStop() {
         Log.i(TAG, "Stop requested (phase=$phase)")
         cancelStartTimeout()
         when (phase) {
             Phase.IDLE -> {
-                // The service may have been recreated while LG's foreground service is still
-                // running. Stop it if it is detectable; otherwise just clear a stale "active".
+                // Service may have been recreated while LG's foreground service still runs; stop
+                // it if detectable, else clear a stale "active".
                 if (ScreenMirroringControl.isRunning(applicationContext)) {
                     ensureReceiverRegistered()
                     requestMirroringStopAndWait()
@@ -940,10 +830,6 @@ class LgCastService : Service() {
         runCatching { applicationContext.stopService(Intent(applicationContext, MirroringService::class.java)) }
         finishClean(null)
     }
-
-    // ---------------------------------------------------------------------------------------
-    // Final states and cleanup
-    // ---------------------------------------------------------------------------------------
 
     private fun failImmediately(message: String) {
         Log.w(TAG, "Cannot start: $message")
@@ -1032,10 +918,7 @@ class LgCastService : Service() {
         phase = Phase.IDLE
     }
 
-    /**
-     * Persists the client key the TV handed out (or confirmed) so later casts skip the pairing
-     * prompt. Only the cast-specific slot is written; LGPower's remote pairing stays untouched.
-     */
+    /** Persists the client key the TV handed out so later casts skip the prompt (cast slot only). */
     private fun saveClientKey() {
         val ip = sessionTvIp ?: return
         val key = try {
@@ -1070,13 +953,8 @@ class LgCastService : Service() {
     }
 
     /**
-     * LG Cast bitrate tier in Mbps: [CastQuality.LGCAST_DEFAULT_BITRATE_MBPS] (6 Mbps resilient
-     * default) unless the Cast screen stored a tier in the `cast` pref `lgcast_bitrate_mbps`
-     * (6-32; the UI offers 6/8/12/16/24). Appcasting is unretransmitted SRTP/UDP and TV decoder
-     * errors scale with packet rate, so the default matches LG's own 1.5-6 Mbps sender instead
-     * of the 12-24 Mbps tiers that presented more packets to the lossy link. The external encoder
-     * may step the bitrate down if the vendor codec rejects the target; the status message and
-     * stats report the bitrate actually used.
+     * LG Cast tier in Mbps: 6 Mbps resilient default unless `lgcast_bitrate_mbps` holds a valid
+     * 6-32 tier; appcasting loss scales with packet rate and the encoder may step down.
      */
     private fun requestedBitrateMbps(): Int {
         val defaultMbps = CastQuality.LGCAST_DEFAULT_BITRATE_MBPS
@@ -1096,10 +974,6 @@ class LgCastService : Service() {
     private fun hasAudioPermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
-
-    // ---------------------------------------------------------------------------------------
-    // Receiver / timeout plumbing
-    // ---------------------------------------------------------------------------------------
 
     private fun ensureReceiverRegistered() {
         if (receiverRegistered) return
@@ -1130,7 +1004,8 @@ class LgCastService : Service() {
             val message = if (pairingSeen) {
                 "Timed out waiting for the TV to finish pairing. Accept the connection prompt on the TV and try again."
             } else {
-                "Timed out waiting for $sessionTvName to answer. Make sure the TV is on and on the same network, then try again."
+                "Timed out waiting for $sessionTvName to answer. Make sure the TV is on and reachable from " +
+                    "this phone, then try again."
             }
             finishWithError(message, stopMirroring = startRequested)
         }
@@ -1190,10 +1065,7 @@ class LgCastService : Service() {
         private const val EXTERNAL_START_TIMEOUT_MS = 6_000L
 
         /**
-         * LG's stock MediaRecorder fallback runs at 30 fps and LG's own default ceiling is
-         * 6 Mbps; keep it there instead of the earlier 16 Mbps override (appcasting has no
-         * retransmission). The external 1080p60 path uses the selected tier (6 Mbps resilient
-         * default; 8/12/16/24 Mbps selectable).
+         * Stock 30 fps fallback keeps LG's 6 Mbps ceiling; the external path uses the selected tier.
          */
         private const val STOCK_FALLBACK_BITRATE_BPS = 6_000_000
         private const val LGCAST_FPS = 60
@@ -1205,9 +1077,7 @@ class LgCastService : Service() {
         private const val KEY_BITRATE_PREF = "lgcast_bitrate_mbps"
 
         /**
-         * Minimal UPnP description for a TV known only by IP. ConnectSDK's WebOSTVService looks
-         * for `<appCasting>support</appCasting>` (or `<supportAppcastingFeatures>mirroring</...>`)
-         * to add the ScreenMirroring capability; the LG G4's real description carries it.
+         * Minimal UPnP description: `<appCasting>support</appCasting>` adds ScreenMirroring.
          */
         private const val LOCATION_XML =
             "<root><device><appCasting>support</appCasting></device></root>"

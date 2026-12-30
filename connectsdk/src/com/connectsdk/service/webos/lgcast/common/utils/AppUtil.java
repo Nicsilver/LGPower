@@ -19,15 +19,12 @@ import android.graphics.Point;
 import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Binder;
-import android.os.Handler;
-import android.os.Looper;
 import android.os.UserHandle;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.Display;
 import android.view.Surface;
 import android.view.WindowManager;
-import android.widget.Toast;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Iterator;
@@ -67,21 +64,6 @@ public class AppUtil {
 
     public static String getPackageName(final Context context) {
         return (context != null) ? context.getPackageName() : null;
-    }
-
-    public static void showToast(final Context context, final int duration, final String format, final Object... args) {
-        if (Looper.myLooper() == Looper.getMainLooper())
-            Toast.makeText(context, StringUtil.format(format, args), duration).show();
-        else
-            new Handler(Looper.getMainLooper()).post(() -> Toast.makeText(context, StringUtil.format(format, args), duration).show());
-    }
-
-    public static void showToast(final Context context, final String format, final Object... args) {
-        showToast(context, Toast.LENGTH_SHORT, format, args);
-    }
-
-    public static void showToastLong(final Context context, final String format, final Object... args) {
-        showToast(context, Toast.LENGTH_LONG, format, args);
     }
 
     public static boolean isAvailable(final Context context, final String packageName) {

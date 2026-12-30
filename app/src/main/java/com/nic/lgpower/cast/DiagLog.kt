@@ -12,16 +12,9 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * App-written diagnostic events for the "Logs & diagnostics" screen.
- *
- * Events are written both to logcat (tag [TAG]) and to a small rotating file under
- * `filesDir/diag/diag.log`, so a useful timeline survives even when logcat capture is
- * unavailable or the process was restarted. Logging must be cheap and must never crash:
- * file errors degrade to logcat-only, and nothing here runs on the capture thread (no
- * feedback loop).
- *
- * Callers log user actions and lifecycle milestones: cast start/stop, quality and audio
- * choices, export/copy, and so on. All values are redacted before writing.
+ * App-written diagnostic events for the "Logs & diagnostics" screen: logcat (tag [TAG]) plus a
+ * small rotating file at `filesDir/diag/diag.log`, so the timeline survives logcat loss or a
+ * restart. Logging is cheap and never crashes; file errors degrade to logcat-only.
  */
 object DiagLog {
 
@@ -44,7 +37,7 @@ object DiagLog {
     private var initialized = false
     private val recent = ArrayDeque<String>()
 
-    /** Opens the diagnostic file. Call once from Application.onCreate (and defensively from activities). */
+    /** Opens the diagnostic file; call from Application.onCreate (and defensively from activities). */
     fun init(context: Context) {
         if (initialized) return
         synchronized(lock) {
@@ -69,7 +62,7 @@ object DiagLog {
                 append('[').append(cleanCategory).append("] ").append(cleanName)
                 if (fieldText.isNotEmpty()) append(' ').append(fieldText)
             }
-            // Mirror to logcat with a stable tag so filtered views and `logcat -d` include it.
+            // Stable tag so `logcat -d` includes it.
             Log.i(TAG, message)
             synchronized(lock) {
                 val timestamp = runCatching { clock.format(Date()) }.getOrDefault("")
@@ -83,15 +76,7 @@ object DiagLog {
         }
     }
 
-    /** Flushes any buffered diagnostic lines to disk. */
-    fun flush() {
-        synchronized(lock) { runCatching { writer?.flush() } }
-    }
-
-    /**
-     * All recorded diagnostic lines (oldest first), combining the rotating files with the
-     * in-memory tail so lines written before a file error are not lost.
-     */
+    /** All recorded lines, oldest first: rotating files plus the in-memory tail. */
     fun snapshotLines(): List<String> {
         synchronized(lock) {
             runCatching { writer?.flush() }
@@ -114,12 +99,7 @@ object DiagLog {
     }
 
     private fun fieldValue(value: Any?): String {
-        val raw = when (value) {
-            null -> "-"
-            is Boolean -> value.toString()
-            is Number -> value.toString()
-            else -> value.toString()
-        }
+        val raw = value?.toString() ?: "-"
         val clean = DiagText.redact(
             raw.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ').trim(),
         )

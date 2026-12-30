@@ -13,15 +13,11 @@ import kotlin.math.min
  * Owns the [MediaProjection] and the [VirtualDisplay] that mirrors the screen onto the encoder's
  * input surface.
  *
- * The virtual display is created at exactly the negotiated encode resolution and stays that size
- * for the whole session. That is a deliberate simplification forced by the protocol: Cast's OFFER
- * fixes the video resolution at negotiation time and there is no way to renegotiate it without
- * tearing the session down, so the encoder's size cannot follow the device's orientation. Keeping
- * the virtual display the same size as the encoder makes the display server scale and letterbox
- * the screen into it, which is exactly what a rotation needs and costs nothing.
- *
- * The dimensions and flags reproduce what GMS's `ScreenCapturer` passes:
- * `createVirtualDisplay("Cast Receiver", w, h, min(w,h) * 320 / 1080, PUBLIC | PRESENTATION, ...)`.
+ * The virtual display stays at the negotiated encode resolution for the whole session: Cast fixes
+ * video resolution in the OFFER with no renegotiation, so the display server scales and letterboxes
+ * the screen into it and rotation needs no encoder change. Dimensions and flags reproduce GMS's
+ * `ScreenCapturer`: `createVirtualDisplay("Cast Receiver", w, h, min(w,h) * 320 / 1080,
+ * PUBLIC | PRESENTATION, ...)`.
  */
 class ScreenCapture(
     private val projection: MediaProjection,
@@ -54,14 +50,10 @@ class ScreenCapture(
      * Registers the projection callback and starts mirroring onto [surface].
      *
      * The callback must be registered *before* `createVirtualDisplay`: since Android 14 the
-     * framework throws `IllegalStateException` from `createVirtualDisplay` when no callback is
-     * registered, because it has no way to tell the app that the user revoked the projection.
+     * framework throws `IllegalStateException` otherwise (it cannot report a revoked projection).
      *
-     * @param surface the encoder's input surface.
-     * @param width encode width in pixels.
-     * @param height encode height in pixels.
-     * @param onStopped invoked when the user or the system ends the projection.
-     * @throws IllegalStateException if the projection token has already been consumed or revoked.
+     * @param onStopped invoked when the user or system ends the projection.
+     * @throws IllegalStateException if the projection token was consumed or revoked.
      */
     fun start(surface: Surface, width: Int, height: Int, onStopped: StoppedCallback) {
         check(!released) { "ScreenCapture already released" }
@@ -99,10 +91,8 @@ class ScreenCapture(
     }
 
     /**
-     * Resizes the virtual display in place.
-     *
-     * Only useful to force the display server to re-render the whole surface — the size itself
-     * must keep matching the encoder, which cannot be reconfigured mid-session.
+     * Resizes the virtual display in place to force a full re-render; the size must keep matching
+     * the encoder, which cannot be reconfigured mid-session.
      */
     fun resize(width: Int, height: Int) {
         val display = virtualDisplay ?: return
@@ -134,26 +124,19 @@ class ScreenCapture(
     }
 
     companion object {
-        /**
-         * The display name GMS uses. Visible in `dumpsys display`, and worth keeping identical so
-         * a receiver or a ROM that special-cases it behaves the same for us.
-         */
+        /** Display name GMS uses; visible in `dumpsys display`. */
         const val VIRTUAL_DISPLAY_NAME = "Cast Receiver"
 
         /**
-         * `VIRTUAL_DISPLAY_FLAG_PUBLIC | VIRTUAL_DISPLAY_FLAG_PRESENTATION`, the literal `3` GMS
-         * passes. PUBLIC makes the display mirror the default display's content; PRESENTATION
-         * lets an app target it with a `Presentation` if it wants to.
+         * `PUBLIC | PRESENTATION` (literal 3, as GMS passes): PUBLIC mirrors the default display's
+         * content, PRESENTATION lets an app target it with a `Presentation`.
          */
         const val VIRTUAL_DISPLAY_FLAGS =
             DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
 
         /**
-         * GMS's density rule: `min(width, height) * 320 / 1080`.
-         *
-         * The density decides how large UI elements look on the mirrored display. Deriving it from
-         * the short edge keeps a 720p mirror legible instead of rendering phone-sized UI at
-         * desktop density.
+         * GMS's density rule: `min(width, height) * 320 / 1080`, keeping a 720p mirror legible
+         * instead of rendering phone-sized UI at desktop density.
          */
         fun densityFor(width: Int, height: Int): Int =
             max(1, (min(width, height) * 320) / 1080)

@@ -9,12 +9,8 @@ import com.henry.kite.airplay.session.CredentialStore
 import org.json.JSONObject
 
 /**
- * Persists the AirPlay pairing for each TV in app-private SharedPreferences.
- *
- * The stored Ed25519 seed is what lets the TV remember this phone after the
- * first 4-digit pairing code, so it stays in the app's private storage. It is
- * not hardware-backed: signing pair-verify needs the raw seed on every Android
- * version LGPower supports.
+ * Persists AirPlay pairing per TV in private SharedPreferences. The Ed25519 seed lets the TV
+ * remember this phone; it is not hardware-backed because pair-verify needs the raw seed.
  */
 class SharedPrefsCredentialStore(context: Context) : CredentialStore {
 

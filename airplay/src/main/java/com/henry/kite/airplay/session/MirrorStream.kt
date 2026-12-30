@@ -11,21 +11,15 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * The TCP connection that carries mirrored video.
  *
- * Separate from the RTSP control connection: SETUP tells the receiver to listen,
- * and the sender then dials the port from its reply. Every write is a 128-byte
- * header followed by the payload.
+ * Separate from RTSP: SETUP tells the receiver to listen, then the sender dials the port from its
+ * reply. Every write is a 128-byte header followed by the payload.
  *
- * Two payload protections exist:
- *  - legacy (UxPlay class): the payload is AES-CTR encrypted, header[0:4] is the
- *    ciphertext length.
- *  - modern (doubletake sendFrame): the AVCC access unit is sealed with
- *    ChaCha20-Poly1305 (AAD = the full header), header[0:4] is ciphertext+tag
- *    length, header[5] flags IDR frames and header[40:48] carries the
- *    receiver's PTP timeline.
+ * Two payload protections:
+ *  - legacy (UxPlay class): AES-CTR payload, `header[0:4]` = ciphertext length.
+ *  - modern (doubletake `sendFrame`): AVCC AU sealed with ChaCha20-Poly1305 (AAD = full header),
+ *    `header[0:4]` = ciphertext+tag length, `header[5]` flags IDR, `header[40:48]` = receiver PTP.
  *
- * Not thread-safe by design. One writer thread keeps the cipher counters and
- * the receiver's frame ordering consistent, so all sends go through the
- * session's single send loop.
+ * Not thread-safe: one writer thread keeps cipher counters and frame ordering consistent.
  */
 class MirrorStream(
     private val address: InetAddress,
@@ -51,9 +45,8 @@ class MirrorStream(
     private val bytesSent = AtomicLong(0)
     private val framesSent = AtomicLong(0)
 
-    /** Timestamp of the codec config; the first video frame reuses it so the
-     *  receiver actually prepends the SPS/PPS it just received. Legacy only —
-     *  modern sessions use the natural PTP timestamps end to end. */
+    /** Timestamp of the codec config; the first video frame reuses it so the receiver prepends the
+     *  SPS/PPS it just received. Legacy only; modern sessions use PTP timestamps. */
     private var configTimestampNtp: Long? = null
 
     private var firstFrameSent = false
@@ -65,16 +58,14 @@ class MirrorStream(
 
     fun connect(timeoutMs: Int = CONNECT_TIMEOUT_MS) {
         check(socket == null) { "Already connected" }
-        // Build the endpoint OUTSIDE any Socket receiver. Inside a
-        // `Socket().apply { }` block, `port` would resolve to Socket.getPort()
-        // (0 for an unconnected socket) and shadow this class's field.
+        // Build the endpoint outside any Socket receiver: inside `Socket().apply { }`, `port`
+        // would resolve to Socket.getPort() (0) and shadow this class's field.
         val endpoint = InetSocketAddress(address, port)
         trace("Connecting data channel to $endpoint")
 
         val s = Socket()
         s.tcpNoDelay = true
-        // A large send buffer smooths over Wi-Fi jitter without adding latency
-        // in the steady state.
+        // A large send buffer smooths Wi-Fi jitter without adding steady-state latency.
         s.sendBufferSize = SEND_BUFFER_BYTES
         s.connect(endpoint, timeoutMs)
 
@@ -84,11 +75,9 @@ class MirrorStream(
     }
 
     /**
-     * Sends the codec configuration. Must be the first packet: the receiver cannot
-     * initialise its decoder without the SPS/PPS, and will drop everything until
-     * it arrives. Legacy carries it unencrypted with the source rect floats;
-     * modern (doubletake sendCodecFrame) adds the 0x16 H.264 format descriptor
-     * and describes only the encoded raster.
+     * Sends the codec configuration first: the receiver cannot initialise its decoder without
+     * SPS/PPS and drops everything until it arrives. Legacy sends it unencrypted with source-rect
+     * floats; modern (doubletake `sendCodecFrame`) adds the 0x16 H.264 descriptor and encoded raster.
      */
     fun sendCodecConfig(parameterSets: ParameterSets, width: Int, height: Int, presentationTimeUs: Long) {
         sendConfig(parameterSets.toAvcDecoderConfig(), width, height, presentationTimeUs, hevc = false)
@@ -129,9 +118,7 @@ class MirrorStream(
         val keyframe = codecKeyFrame ?: containsIdr(avcc)
 
         if (modern) {
-            // 75 ms playout lead (doubletake latencies.video): stamps frames
-            // slightly into the receiver's future so late-arriving packets
-            // still render on time.
+            // 75 ms playout lead (doubletake latencies.video) so late packets still render on time.
             val (captureTime, timelineId) = clock.ptpAt(presentationTimeUs * 1_000)
             val timestampNtp = captureTime + (playoutLeadMs * FRACTION_SCALE) / 1_000
             val header = MirrorPacket.modernVideoHeader(
@@ -144,8 +131,7 @@ class MirrorStream(
             writePacket(header, sealed)
         } else {
             val payload = cipher!!.encrypt(avcc)
-            // The receiver drops the SPS/PPS unless the first video frame carries the
-            // exact same timestamp as the codec config, so force it for the first one.
+            // Receiver drops the SPS/PPS unless the first video frame repeats the config's timestamp.
             val timestampNtp = configTimestampNtp?.also { configTimestampNtp = null }
                 ?: clock.fromPresentationTimeUs(presentationTimeUs)
             val header = MirrorPacket.videoHeader(
@@ -160,20 +146,12 @@ class MirrorStream(
 
     /** Modern data-channel keepalive (doubletake dataHeartbeatLoop shape). */
     fun sendHeartbeat() {
-        // Sound-only sessions never send a video frame, yet the receiver
-        // still expects the data-channel beat — send it unconditionally.
+        // Sound-only sessions never send video frames, yet still need the data-channel beat.
         if (!modern) return
         writePacket(MirrorPacket.modernHeartbeatHeader(), ByteArray(0))
     }
 
-    fun sendHeartbeatLegacy() {
-        writePacket(MirrorPacket.heartbeatHeader(), ByteArray(0))
-    }
-
-    /**
-     * True when any NAL in this AVCC access unit is an IDR (type 5).
-     * Early returns keep the bounds-checked NAL walk readable.
-     */
+    /** True when any NAL in this AVCC access unit is an IDR (type 5). */
     @Suppress("ReturnCount")
     private fun containsIdr(avcc: ByteArray): Boolean {
         var pos = 0
@@ -196,11 +174,9 @@ class MirrorStream(
     }
 
     override fun close() {
-        // Close the socket BEFORE anything touches the stream: a receiver that
-        // died mid-frame leaves the TCP write blocked, and flushing that
-        // BufferedOutputStream would stall the calling thread until the
-        // kernel's retransmission timeout (minutes). socket.close() unblocks
-        // any in-flight write immediately, and it flushes what was buffered.
+        // Close the socket BEFORE touching the stream: a receiver that died mid-frame leaves the
+        // TCP write blocked, and flushing the BufferedOutputStream would stall for minutes.
+        // socket.close() unblocks the in-flight write immediately and flushes what was buffered.
         runCatching { socket?.close() }
         socket = null
         output = null

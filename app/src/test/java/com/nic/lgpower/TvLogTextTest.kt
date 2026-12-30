@@ -262,7 +262,6 @@ class TvLogTextTest {
             "TV access: root SSH (22) ready · Developer Mode flag on · SSH 9922 closed",
             ready.status,
         )
-        assertTrue(ready.rootReady)
         assertFalse(ready.needsDevModePassword)
         assertEquals(TvLogText.uiStatus(ready, hasSavedPassword = false), ready.status)
     }
@@ -345,7 +344,6 @@ class TvLogTextTest {
             devModeFlag = true,
         )
         assertTrue(nonRoot.status.contains("key accepted but not root (uid=1001)"))
-        assertFalse(nonRoot.rootReady)
 
         val unreachable = TvLogText.Detection(tvIp = "192.0.2.15")
         assertEquals(
@@ -564,7 +562,7 @@ class TvLogTextTest {
             "vsc_bwm adjusted",
             "unrelated kernel message",
         )
-        val matchedVideo = TvLogText.filterTvLines(videoLines, DiagText.Category.VIDEO)
+        val matchedVideo = videoLines.filter { TvLogText.matchesCategory(it, DiagText.Category.VIDEO) }
         assertEquals(7, matchedVideo.size)
         assertFalse(matchedVideo.any { it.contains("unrelated") })
 
@@ -576,7 +574,7 @@ class TvLogTextTest {
             "video h264 decoder line",
             "kernel demod message",
         )
-        val matchedAudio = TvLogText.filterTvLines(audioLines, DiagText.Category.AUDIO)
+        val matchedAudio = audioLines.filter { TvLogText.matchesCategory(it, DiagText.Category.AUDIO) }
         assertEquals(4, matchedAudio.size)
         assertFalse(matchedAudio.any { it.contains("video h264") })
         assertFalse(matchedAudio.any { it.contains("demod") })
@@ -592,7 +590,7 @@ class TvLogTextTest {
             "user.info audiod audio line",
             "unrelated",
         )
-        val matchedCast = TvLogText.filterTvLines(castLines, DiagText.Category.CAST)
+        val matchedCast = castLines.filter { TvLogText.matchesCategory(it, DiagText.Category.CAST) }
         assertTrue(matchedCast.contains(castLines[0]))
         assertTrue(matchedCast.contains(castLines[1]))
         assertTrue(matchedCast.contains(castLines[2]))
@@ -616,7 +614,10 @@ class TvLogTextTest {
             "Result: [OK] exit 0",
             "real video h264 line",
         )
-        assertEquals(listOf("real video h264 line"), TvLogText.filterTvLines(lines, DiagText.Category.VIDEO))
+        assertEquals(
+            listOf("real video h264 line"),
+            lines.filter { TvLogText.matchesCategory(it, DiagText.Category.VIDEO) },
+        )
     }
 
     @Test
@@ -630,7 +631,6 @@ class TvLogTextTest {
             "tv h264 display_picture",
         )
         val result = TvLogText.mergeTvMatches(existing, tvLines, DiagText.Category.VIDEO)
-        assertEquals(5, result.tvSourceLines)
         assertEquals(4, result.tvMatching)
         assertEquals(3, result.tvNew)
         assertEquals(0, result.droppedByCap)
@@ -710,7 +710,6 @@ class TvLogTextTest {
         port = 22,
         auth = TvLogText.KeySource.PER_INSTALL.authLabel,
         uid = 0,
-        idOutput = "uid=0(root) gid=0(root)",
         keySource = TvLogText.KeySource.PER_INSTALL,
     )
 
@@ -1097,10 +1096,8 @@ class TvLogTextTest {
 
         // Allowed only with the toggle on, root SSH as uid=0, fetched content and budget left.
         assertNull(reason(remainingBudgetMs = minBudget))
-        assertTrue(TvLogText.shouldClearFetchedLogs(true, true, 0, 1, minBudget))
 
         assertEquals("clearing is turned off", reason(clearAfterFetch = false))
-        assertFalse(TvLogText.shouldClearFetchedLogs(false, true, 0, 1, 5_000))
         // The toggle-off reason wins over every other missing condition.
         assertEquals(
             "clearing is turned off",
@@ -1108,21 +1105,16 @@ class TvLogTextTest {
         )
 
         assertEquals("SSH session closed before clearing", reason(sessionConnected = false))
-        assertFalse(TvLogText.shouldClearFetchedLogs(true, true, 0, 1, 5_000, sessionConnected = false))
 
         assertEquals("Developer Mode SSH is not root", reason(rootAuth = false, uid = 1001, developerMode = true))
-        assertFalse(TvLogText.shouldClearFetchedLogs(true, false, 1001, 1, 5_000, developerMode = true))
         assertEquals("not root, uid=1001", reason(rootAuth = false, uid = 1001))
         assertEquals("root SSH on port 22 with uid=0 was not used", reason(rootAuth = false, uid = null))
-        assertFalse(TvLogText.shouldClearFetchedLogs(true, false, null, 1, 5_000))
 
         assertEquals("no legacy-log or messages section was fetched successfully", reason(fetchedLogSections = 0))
         assertEquals("no legacy-log or messages section was fetched successfully", reason(fetchedLogSections = -1))
-        assertFalse(TvLogText.shouldClearFetchedLogs(true, true, 0, 0, 5_000))
 
         assertEquals("capture budget reached", reason(remainingBudgetMs = minBudget - 1))
         assertEquals("capture budget reached", reason(remainingBudgetMs = -50))
-        assertFalse(TvLogText.shouldClearFetchedLogs(true, true, 0, 1, minBudget - 1))
     }
 
     @Test
@@ -1256,11 +1248,7 @@ class TvLogTextTest {
     }
 
     @Test
-    fun countAndDurationHelpers() {
-        assertEquals(0, TvLogText.countLines(""))
-        assertEquals(1, TvLogText.countLines("a"))
-        assertEquals(2, TvLogText.countLines("a\nb\n"))
-        assertEquals(2, TvLogText.countLines("a\nb"))
+    fun durationTextFormats() {
         assertEquals("0 ms", TvLogText.durationText(-5))
         assertEquals("37 ms", TvLogText.durationText(37))
         assertEquals("1.18 s", TvLogText.durationText(1_180))

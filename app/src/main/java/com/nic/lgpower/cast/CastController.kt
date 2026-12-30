@@ -10,16 +10,14 @@ import kotlinx.coroutines.flow.asStateFlow
 /**
  * Shared state between [CastService] and [com.nic.lgpower.CastActivity].
  *
- * The mirroring session outlives the activity that started it, so the session
- * state and the pending AirPlay pairing prompt live here instead of in a
- * ViewModel. One process can only run one cast at a time.
+ * The session outlives the activity, so state and the pending AirPlay pairing prompt live here.
  */
 object CastController {
 
     private val _state = MutableStateFlow<SessionState>(SessionState.Idle)
     val state: StateFlow<SessionState> = _state.asStateFlow()
 
-    /** Set by the activity while it is visible; the service calls it when a code is needed. */
+    /** Set by the activity while visible; the service invokes it when a code is needed. */
     var onPinRequired: ((AirPlayReceiver) -> Unit)? = null
     var onPasswordRequired: ((AirPlayReceiver) -> Unit)? = null
 
@@ -30,7 +28,7 @@ object CastController {
         _state.value = state
     }
 
-    /** Suspends until the user supplies the code shown on the TV, or cancels with null. */
+    /** Suspends until the user supplies the TV code, or cancels with null. */
     internal suspend fun requestPin(receiver: AirPlayReceiver): String? {
         val deferred = CompletableDeferred<String?>()
         pendingPin = deferred
@@ -46,7 +44,7 @@ object CastController {
         pendingPin?.complete(pin)
     }
 
-    /** Suspends until the user supplies the receiver's AirPlay password, or cancels with null. */
+    /** Suspends until the user supplies the AirPlay password, or cancels with null. */
     internal suspend fun requestPassword(receiver: AirPlayReceiver): String? {
         val deferred = CompletableDeferred<String?>()
         pendingPassword = deferred
@@ -60,9 +58,5 @@ object CastController {
 
     fun providePassword(password: String?) {
         pendingPassword?.complete(password)
-    }
-
-    fun reset() {
-        _state.value = SessionState.Idle
     }
 }

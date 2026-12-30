@@ -14,25 +14,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /**
- * The AirPlay NTP timing server the receiver polls during mirroring.
+ * The AirPlay NTP timing server the receiver polls during mirroring. Without it the receiver's
+ * `raop_ntp` client times out and every frame gets remote time 0, so the session connects yet
+ * shows nothing.
  *
- * Without it the receiver's `raop_ntp` client times out, `client_time_received`
- * never flips true, and `raop_ntp_convert_remote_time` returns 0 for every frame
- * — which is why a session can connect fine yet show nothing.
- *
- * Protocol (UxPlay `raop_ntp.c` / doubletake `respondToNTPTiming`): the
- * receiver sends a 32-byte request with its own timestamps, and the sender
- * replies with a 32-byte packet:
- *
- *   response[0]      = 0x80 (no leap, v2, response mode)
- *   response[1]      = 0xd3 (timing response; 0xd2 is the request)
- *   response[8..15]  = echo of request[24..31] (client's transmit time, t1)
- *   response[16..23] = server NTP timestamp (receive time, t2)
- *   response[24..31] = server NTP timestamp (transmit time, t3)
- *
- * An NTP timestamp here is `(seconds_since_1900 << 32) | binary_fraction`,
- * written big-endian. The server just echoes bytes and stamps its own clock;
- * the receiver does all the offset/delay math.
+ * Protocol (UxPlay `raop_ntp.c` / doubletake `respondToNTPTiming`): a 32-byte request, 32-byte
+ * reply: `[0]=0x80` (v2 response), `[1]=0xd3` (0xd2 is the request), `[8..15]` echoes the client's
+ * transmit time `request[24..31]`, `[16..23]` server receive time, `[24..31]` server transmit time.
+ * NTP timestamps are `(seconds since 1900 << 32) | binary fraction`, big-endian.
  */
 class TimingServer(
     private val timestamp: () -> Long = { airPlayNtpTimestamp(System.currentTimeMillis() * 1_000_000L) },

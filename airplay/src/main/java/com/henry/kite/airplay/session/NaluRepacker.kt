@@ -3,13 +3,9 @@ package com.henry.kite.airplay.session
 import java.io.ByteArrayOutputStream
 
 /**
- * Converts MediaCodec's Annex-B output into the AVCC form the mirroring stream
- * expects: every NAL unit prefixed by its 4-byte big-endian length instead of a
- * `00 00 00 01` start code.
- *
- * This is the direction reversed from what a receiver does. UxPlay's
- * `h264_decode` walks length-prefixed units and rebuilds start codes for its
- * decoder, so a sender has to strip them back out.
+ * Converts MediaCodec's Annex-B output into the AVCC form the mirroring stream expects: each NAL
+ * unit prefixed by its 4-byte big-endian length instead of a `00 00 00 01` start code (UxPlay's
+ * `h264_decode` rebuilds start codes for its decoder, so a sender strips them back out).
  */
 object NaluRepacker {
 
@@ -49,8 +45,8 @@ object NaluRepacker {
     }
 
     /**
-     * Extracts the SPS and PPS from the encoder's codec-config buffer.
-     * They arrive concatenated in one Annex-B blob, SPS first.
+     * Extracts SPS and PPS from the encoder's codec-config buffer, concatenated in one Annex-B
+     * blob, SPS first.
      */
     fun parseParameterSets(codecConfig: ByteArray): ParameterSets? {
         var sps: ByteArray? = null
@@ -86,13 +82,9 @@ object NaluRepacker {
 data class ParameterSets(val sps: ByteArray, val pps: ByteArray) {
 
     /**
-     * Builds the `avcC` decoder configuration record, which is what the mirroring
-     * stream's type-1 packet carries as its payload.
-     *
-     * ISO/IEC 14496-15 §5.2.4.1:
-     *   configurationVersion, AVCProfileIndication, profile_compatibility,
-     *   AVCLevelIndication, 6 reserved bits + lengthSizeMinusOne,
-     *   3 reserved bits + numOfSequenceParameterSets, then the sets.
+     * Builds the `avcC` decoder configuration record (type-1 packet payload) per ISO/IEC
+     * 14496-15 §5.2.4.1: version, profile, compatibility, level, 6 reserved bits + lengthSizeMinusOne,
+     * 3 reserved bits + numOfSPS, then the parameter sets.
      */
     fun toAvcDecoderConfig(): ByteArray {
         require(sps.size >= 4) { "SPS too short to contain a profile/level: ${sps.size} bytes" }

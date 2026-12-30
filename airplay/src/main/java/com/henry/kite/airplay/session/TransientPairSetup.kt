@@ -18,19 +18,12 @@ import com.henry.kite.airplay.rtsp.RtspRequest
 import java.util.UUID
 
 /**
- * HAP transient pairing (doubletake `pairSetupTransient`): the silent handshake
- * for modern receivers — macOS talks to doubletake exactly this way, including
- * when "require password" is on, because the password belongs to HTTP Digest
- * and never to SRP.
- *
- * M1 carries State + Method + Flags(0x10); the SRP secret is computed with an
- * *empty* password — not the hidden PIN older receivers used. M5 then swaps
- * Ed25519 identities under the SRP secret, and a regular pair-verify derives
- * the control-channel keys from a fresh X25519 agreement, exactly like a
- * permanent pairing. Nothing is verified against a stored receiver key.
- *
- * Returns null when the receiver refuses any stage; the caller falls back to
- * code pairing on a fresh connection.
+ * HAP transient pairing (doubletake `pairSetupTransient`): the silent handshake for modern
+ * receivers (macOS uses it even with "require password" on, since that password is HTTP Digest,
+ * never SRP). M1 carries State + Method + Flags(0x10); the SRP secret uses an *empty* password.
+ * M5 swaps Ed25519 identities under the SRP secret, then a regular pair-verify derives keys from
+ * a fresh X25519 agreement with no stored receiver key to verify. Null means refused; callers
+ * fall back to code pairing on a fresh connection.
  */
 class TransientPairSetup(
     private val client: RtspClient,
@@ -50,8 +43,7 @@ class TransientPairSetup(
         val clientId = UUID.randomUUID().toString()
         val shared = runSetup(identity, clientId)
 
-        // The receiver never shows its long-term key here, so the credentials
-        // carry an empty identity and pair-verify checks decryption only.
+        // Receiver never shows its long-term key here: empty identity, pair-verify checks decrypt only.
         val credentials = PairingCredentials(
             clientId = clientId,
             clientSeed = identity.seed,

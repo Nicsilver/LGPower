@@ -24,10 +24,7 @@ data class VideoFormat(
         const val BIT_RATE_MIN_BPS = 2_000_000
         const val BIT_RATE_MAX_BPS = 200_000_000
 
-        /**
-         * Roughly 0.1 bits per pixel per frame. Mirroring is mostly static UI, so
-         * this sits well below what video of the same size would need.
-         */
+        /** Roughly 0.1 bits per pixel per frame; mirroring is mostly static UI, well below video. */
         fun defaultBitRate(width: Int, height: Int, frameRate: Int): Int =
             (width.toLong() * height * frameRate / 10).toInt().coerceIn(BIT_RATE_MIN_BPS, BIT_RATE_MAX_BPS)
 
@@ -35,11 +32,8 @@ data class VideoFormat(
         const val LONG_EDGE_UNLIMITED = 0
 
         /**
-         * Scales a display down so its long edge is at most [maxLongEdge].
-         *
-         * [LONG_EDGE_UNLIMITED] keeps the native resolution — only the
-         * multiple-of-16 alignment still applies. [bitRate] overrides the
-         * size-derived default; null keeps it.
+         * Scales a display so its long edge is at most [maxLongEdge] ([LONG_EDGE_UNLIMITED] keeps
+         * native resolution, modulo 16-alignment). [bitRate] overrides the derived default.
          */
         fun forDisplay(
             displayWidth: Int,

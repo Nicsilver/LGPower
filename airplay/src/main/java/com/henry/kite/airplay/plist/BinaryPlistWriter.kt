@@ -3,20 +3,14 @@ package com.henry.kite.airplay.plist
 import java.io.ByteArrayOutputStream
 
 /**
- * Writes `bplist00`, the format every AirPlay 2 RTSP body uses.
- *
- * Layout: an 8-byte magic, the object table, an offset table, then a 32-byte
- * trailer that says how wide the offsets and references are.
- *
- * Structurally equal objects are emitted once and referenced everywhere they
- * occur, matching Apple's writer: shared subtrees (the same dict appearing as
- * timingPeerInfo and inside timingPeerList) must not be duplicated.
+ * Writes `bplist00`, the format every AirPlay 2 RTSP body uses: 8-byte magic, object table,
+ * offset table, 32-byte trailer (offset/reference widths, counts, top object). Structurally equal
+ * objects are emitted once and referenced, matching Apple's writer.
  */
 object BinaryPlistWriter {
 
     /**
-     * One slot in the object table. Containers resolve their children to indices
-     * during the walk, so encoding never has to look a value up again.
+     * One object-table slot; containers resolve children to indices during the walk.
      */
     private sealed interface Node {
         data class Leaf(val value: PlistValue) : Node
@@ -44,10 +38,9 @@ object BinaryPlistWriter {
         val offsetSize = byteWidth(offsetTableStart)
         offsets.forEach { writeBigEndian(body, it.toLong(), offsetSize) }
 
-        // Trailer: 5 unused bytes, sortVersion, offsetIntSize, objectRefSize,
-        // numObjects, topObject, offsetTableOffset — exactly 32 bytes. One pad
-        // byte more shifts every field for parsers that read the last 32 bytes
-        // strictly (Apple's), and they answer 400 to the whole request.
+        // Trailer: 5 unused bytes, sortVersion, offsetIntSize, objectRefSize, numObjects,
+        // topObject, offsetTableOffset = exactly 32 bytes. One extra pad shifts every field for
+        // parsers that read the last 32 bytes strictly (Apple's) and gets a 400.
         body.write(ByteArray(5))
         body.write(0)
         body.write(offsetSize)
@@ -60,8 +53,8 @@ object BinaryPlistWriter {
     }
 
     /**
-     * Reserves this value's slot, then fills it once its children have slots.
-     * Reserving first keeps the root at index 0, which the trailer requires.
+     * Reserves this value's slot, then fills it after its children; reserving first keeps the root
+     * at index 0, as the trailer requires.
      */
     private fun assign(value: PlistValue, nodes: MutableList<Node>, seen: MutableMap<PlistValue, Int>): Int {
         seen[value]?.let { return it }

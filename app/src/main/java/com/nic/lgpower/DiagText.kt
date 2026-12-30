@@ -1,14 +1,13 @@
 package com.nic.lgpower
 
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 /**
- * Pure text helpers for the in-app "Logs & diagnostics" screen.
- *
- * Everything here is Android-free so the parsing, category filtering, source
- * merging and secret redaction are pinned by plain JVM unit tests. The Android
- * side (logcat capture, device/settings/TV queries, ZIP export) lives in
- * [Diagnostics].
+ * Pure text helpers for "Logs & diagnostics": logcat parsing, category filtering, merging, secret
+ * redaction and shared formatting. Android-free; the Android side lives in [Diagnostics].
  */
 object DiagText {
 
@@ -64,7 +63,7 @@ object DiagText {
         "mirrorpump", "mirrorstream", "lgpowercast", "webosclient", "eventchannel",
         "receivervolume", "airplay2session", "legacyhapsessionsetup", "modernsessionsetup",
         "pairsetup", "pairverify", "transientpairsetup", "rtspclient", "timingserver",
-        "audiocontrolserver", "receiverdiscovery", "connectsdk", "connect sdk",
+        "audiocontrolserver", "connectsdk", "connect sdk",
         "connect sdk socket", "mirroringservice", "screencapture", "screenencoder",
         "audioencoder", "audiocodecsupport", "airplayeldaudiosource", "modernaudiostream",
         "audiostream", "videoencoderframesource", "fdkeldaudioencoder", "fdkeld",
@@ -102,10 +101,7 @@ object DiagText {
         Category.CAST -> CAST_KEYWORDS
     }
 
-    /**
-     * Parses a `logcat -v threadtime` line. Native/AOSP tags are padded with spaces; the
-     * tag is everything before the first colon after the priority column.
-     */
+    /** Parses a `logcat -v threadtime` line; the tag is everything before the first colon. */
     fun parseLogcatLine(line: String): ParsedLogLine? {
         val m = THREADTIME.matchEntire(line.trimEnd()) ?: return null
         val rest = m.groupValues[5]
@@ -132,10 +128,6 @@ object DiagText {
     /** True when [line] is one of [com.nic.lgpower.cast.DiagLog]'s event lines. */
     fun isDiagEventLine(line: String): Boolean = DIAG_LINE.matches(line.trimEnd())
 
-    /** Category of an app diagnostic event, parsed from its `[category]` prefix (or null). */
-    fun diagEventCategory(line: String): String? =
-        DIAG_LINE.matchEntire(line.trimEnd())?.groupValues?.get(2)
-
     /** Whether [line] should appear in the [category] filtered view. */
     fun matchesCategory(line: String, category: Category): Boolean {
         val trimmed = line.trimEnd()
@@ -159,9 +151,8 @@ object DiagText {
         lines.filter { matchesCategory(it, category) }
 
     /**
-     * Merges lines from several sources, removing occurrences that already appeared in an
-     * earlier source while keeping genuine duplicate lines inside one source. Used to combine
-     * continuous capture files, the in-memory ring and a fresh `logcat -d` dump.
+     * Merges lines from several sources, removing occurrences already seen in an earlier source
+     * while keeping genuine duplicates within one source.
      */
     fun mergeUnique(sources: List<List<String>>): List<String> {
         val seen = HashMap<String, Int>()
@@ -210,8 +201,6 @@ object DiagText {
         return ArrayList(tail.subList(start, tail.size))
     }
 
-    // ── Redaction ──────────────────────────────────────────────────────────────
-
     private const val JSON_KEYS =
         "client[_-]?key|client[_-]?seed|pairing[_-]?key|pairing[_-]?data|pairing[_-]?secret|" +
             "service[_-]?key|private[_-]?key|session[_-]?key|access[_-]?token|refresh[_-]?token|" +
@@ -235,7 +224,7 @@ object DiagText {
     private val BEARER = Regex("(?i)(Bearer\\s+)[A-Za-z0-9._~+/=-]+")
 
     // Header values run to the end of the line: masking only the first token would leak
-    // e.g. `Authorization: Basic <base64>` or `Bearer <token>`'s second half.
+    // e.g. `Authorization: Basic <base64>` or the second half of a Bearer token.
     private val HEADER_SECRET = Regex(
         "(?i)((?:authorization|x-[a-z-]*(?:key|token|secret)|proxy-authorization)\\s*:\\s*)[^\\r\\n]+",
     )
@@ -251,8 +240,8 @@ object DiagText {
     /** Redacts keys, seeds, passwords, tokens and pairing credentials from free text. */
     fun redact(value: String): String {
         if (value.isEmpty()) return value
-        // Order matters: whole authorization headers and Bearer tokens are masked before the
-        // key=value pass so only the first word of "Bearer <token>" cannot survive.
+        // Order matters: mask whole headers and Bearer tokens before the key=value pass so no
+        // fragment of "Bearer <token>" survives.
         var out = BEARER.replace(value) { m -> "${m.groupValues[1]}<redacted>" }
         out = HEADER_SECRET.replace(out) { m -> "${m.groupValues[1]}<redacted>" }
         out = JSON_SECRET.replace(out) { m -> "\"${m.groupValues[1]}\":\"<redacted>\"" }
@@ -271,22 +260,98 @@ object DiagText {
         return "$key = $shown"
     }
 
-    /** "30 Mbps" / "16.5 Mbps" / "500 kbps" from bits per second. */
-    fun bitrateText(bps: Int?): String {
-        if (bps == null || bps <= 0) return "auto"
-        if (bps >= 1_000_000) {
-            val mbps = bps / 1_000_000.0
-            val whole = mbps.toInt()
-            return if (mbps == whole.toDouble()) "$whole Mbps"
-            else String.format(Locale.US, "%.1f Mbps", mbps)
-        }
-        return "${(bps + 500) / 1000} kbps"
-    }
-
     /** "950 B" / "12.3 KB" / "4.5 MB". */
     fun bytesText(bytes: Long): String = when {
         bytes < 1024 -> "$bytes B"
         bytes < 1024 * 1024 -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
         else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    }
+
+    /** Number of lines in [text]; a trailing newline does not add an extra line. */
+    fun countLines(text: String): Int =
+        if (text.isEmpty()) 0 else text.count { it == '\n' } + if (text.endsWith("\n")) 0 else 1
+
+    /** `yyyy-MM-dd HH:mm:ss (UTC±HH:MM)` timestamp used in exported files. */
+    fun timestamp(timeMs: Long): String {
+        val format = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+        val zone = TimeZone.getDefault()
+        format.timeZone = zone
+        val offsetMin = zone.getOffset(timeMs) / 60_000
+        val sign = if (offsetMin >= 0) "+" else "-"
+        val abs = kotlin.math.abs(offsetMin)
+        val offset = String.format(Locale.US, "UTC%s%02d:%02d", sign, abs / 60, abs % 60)
+        return "${format.format(Date(timeMs))} ($offset)"
+    }
+
+    /** App name and version printed in exported files and diagnostics headers. */
+    fun appInfo(): String =
+        "LG Power ${BuildConfig.VERSION_NAME} (versionCode ${BuildConfig.VERSION_CODE})"
+
+    /**
+     * Fixed-budget byte sink shared by TV and Shizuku capture: retains the last (or first)
+     * [maxBytes] bytes. Not thread-safe; one instance per command.
+     */
+    open class BoundedBytes(private val maxBytes: Int, private val keepTail: Boolean) {
+        private val cap = maxBytes.coerceAtLeast(0)
+        private val buffer = ByteArray(cap)
+        private var size = 0
+        private var start = 0
+        private var truncated = false
+
+        var totalBytes: Long = 0L
+            private set
+
+        val isTruncated: Boolean get() = truncated
+
+        fun append(source: ByteArray, offset: Int = 0, length: Int = source.size) {
+            if (length <= 0) return
+            totalBytes += length
+            if (cap == 0) {
+                truncated = true
+                return
+            }
+            var off = offset
+            var remaining = length
+            if (!keepTail) {
+                if (size >= cap) {
+                    truncated = true
+                    return
+                }
+                val n = minOf(remaining, cap - size)
+                System.arraycopy(source, off, buffer, size, n)
+                size += n
+                if (n < remaining) truncated = true
+                return
+            }
+            while (remaining > 0) {
+                if (size < cap) {
+                    val n = minOf(remaining, cap - size)
+                    System.arraycopy(source, off, buffer, size, n)
+                    size += n
+                    off += n
+                    remaining -= n
+                } else {
+                    // Full: overwrite the oldest bytes and advance the ring start.
+                    val n = minOf(remaining, cap)
+                    val first = minOf(n, cap - start)
+                    System.arraycopy(source, off, buffer, start, first)
+                    if (n > first) System.arraycopy(source, off + first, buffer, 0, n - first)
+                    start = (start + n) % cap
+                    off += n
+                    remaining -= n
+                    truncated = true
+                }
+            }
+        }
+
+        fun toByteArray(): ByteArray {
+            if (size == 0) return ByteArray(0)
+            if (!keepTail || start == 0) return buffer.copyOf(size)
+            val out = ByteArray(size)
+            val first = minOf(size, cap - start)
+            System.arraycopy(buffer, start, out, 0, first)
+            if (size > first) System.arraycopy(buffer, 0, out, first, size - first)
+            return out
+        }
     }
 }

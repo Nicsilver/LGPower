@@ -8,41 +8,23 @@ import java.util.Random
 /**
  * Turns a logical sequence of encrypted frames into Cast RTP packets.
  *
- * One instance per SSRC — audio and video have independent sequence-number and frame-id spaces.
+ * One instance per SSRC; audio and video have independent sequence-number and frame-id spaces.
  * Ported from `openscreen:cast/streaming/impl/rtp_packetizer.cc`.
  *
- * ### Wire layout
+ * Wire layout: 12-byte RTP header, then the Cast header (7 bytes: key-frame/reference/ext-count
+ * flags, 8-bit frame id, 16-bit packet id, 16-bit max packet id, 8-bit reference frame id), then
+ * an optional 4-byte adaptive-latency extension on packet 0, then payload.
  *
- * ```
- *  0                   1                   2                   3
- *  0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
- * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+ ^
- * |V=2|P|X| CC=0  |M|      PT     |      sequence number          | |
- * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+RTP
- * |                         RTP timestamp                         | |
- * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+ |
- * |         synchronization source (SSRC) identifier              | v
- * +=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+=+
- * |K|R| EXT count |  FID          |              PID              | ^
- * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+Cast
- * |             Max PID           |  ref frame id | ext | payload   v
- * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
- * ```
- *
- * Points that are easy to get wrong:
- *  * Byte 0 is **always** exactly `0x80`.
- *  * The marker bit means "last packet of this frame", not RTP's usual semantics.
- *  * Byte 12 bit 6 ("reference frame id present") is set **unconditionally**, and the
- *    reference-frame-id byte is always emitted, so the base header is 19 bytes, not 18.
- *  * The sequence number increments on **every** packet emitted, retransmissions included — that
- *    is what makes the receiver's loss statistics meaningful.
- *  * Chunking is byte-oriented and codec-agnostic: no NAL alignment, no fragmentation header.
+ * Easy to get wrong:
+ *  * Byte 0 is **always** exactly `0x80`; the marker bit means "last packet of this frame".
+ *  * Byte 12 bit 6 (reference-frame-id present) is set **unconditionally**, so the reference id is
+ *    always emitted and the base header is 19 bytes, not 18.
+ *  * The sequence number increments on **every** packet, retransmissions included.
+ *  * Chunking is byte-oriented and codec-agnostic: no NAL alignment or fragmentation header.
  *
  * @param payloadType the RTP payload type; must agree with the OFFER's `rtpPayloadType`.
- * @param senderSsrc this stream's sender SSRC, as offered.
- * @param maxPacketSize total on-the-wire packet size ceiling; 1472 for IPv4, 1452 for IPv6.
- * @param initialSequenceNumber starting sequence number. Cast has always used a random start;
- *   the reason is lost to history but several spec versions and implementations require it.
+ * @param maxPacketSize on-the-wire packet ceiling: 1472 for IPv4, 1452 for IPv6.
+ * @param initialSequenceNumber random start required by several spec versions and implementations.
  */
 class RtpPacketizer(
     private val payloadType: Int,
@@ -62,26 +44,17 @@ class RtpPacketizer(
     /**
      * Bytes of payload carried per packet.
      *
-     * Note that the 4 adaptive-latency bytes are **always** reserved, even for the vast majority
-     * of packets that do not carry the extension — those packets simply come out 4 bytes below
-     * the MTU. Doing otherwise would make `computeNumberOfPackets` disagree between the packet-0
-     * and packet-N paths, and every packet advertises `max_packet_id`.
-     *
-     * With the IPv4 default this is `1472 - 23 = 1449`.
+     * The 4 adaptive-latency bytes are **always** reserved so packet-0 and packet-N counts agree
+     * and every packet advertises the same `max_packet_id`; most packets are 4 bytes under MTU.
+     * With the IPv4 default this is 1472 - 23 = 1449.
      */
     val maxPayloadSize: Int get() = maxPacketSize - RtpDefines.MAX_RTP_HEADER_SIZE
-
-    /** The sequence number that will be used by the next [generatePacket] call. */
-    fun peekSequenceNumber(): Int = sequenceNumber
 
     /**
      * Number of packets the frame of [encryptedLength] bytes will be split across.
      *
-     * Always at least 1 — a zero-byte frame still produces one packet, because some audio codecs
-     * use zero bytes to represent a period of silence.
-     *
-     * @return the packet count, or `-1` if the frame is too large to represent
-     *   (more than [RtpDefines.MAX_ALLOWED_FRAME_PACKET_ID] + 1 packets).
+     * Always at least 1 (some audio codecs use a zero-byte frame for silence); `-1` if the frame
+     * needs more than [RtpDefines.MAX_ALLOWED_FRAME_PACKET_ID] + 1 packets.
      */
     fun computeNumberOfPackets(encryptedLength: Int): Int {
         val n = maxOf(1, (encryptedLength + maxPayloadSize - 1) / maxPayloadSize)
@@ -95,10 +68,8 @@ class RtpPacketizer(
     /**
      * Serializes packet [packetId] of [frame].
      *
-     * Call this in the order packets will actually be transmitted, including for
-     * retransmissions — each call consumes a sequence number.
-     *
-     * @throws IllegalArgumentException if [packetId] is out of range for the frame.
+     * Call in transmission order (retransmissions included); each call consumes a sequence number.
+     * Throws if [packetId] is out of range for the frame.
      */
     fun generatePacket(frame: EncryptedFrame, packetId: Int): ByteArray {
         val numPackets = computeNumberOfPackets(frame)
@@ -149,9 +120,8 @@ class RtpPacketizer(
         /**
          * A random 16-bit sequence-number start.
          *
-         * "The reason for using a random number instead of zero is unclear, but this has existed
-         * both in several versions of the Cast Streaming spec and in other implementations for
-         * many years." A non-cryptographic PRNG is fine.
+         * The reason is lost to history, but several spec versions and implementations require a
+         * random start; a non-cryptographic PRNG is fine.
          */
         fun randomSequenceNumberStart(): Int = random.nextInt(0x10000)
     }

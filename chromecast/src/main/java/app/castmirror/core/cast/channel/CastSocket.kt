@@ -13,10 +13,8 @@ import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
 /**
- * The byte-stream abstraction [CastChannel] runs over.
- *
- * Production uses [TlsCastSocket]; tests use an in-memory implementation over piped streams, so
- * the whole channel layer is exercisable without a network.
+ * Byte-stream abstraction [CastChannel] runs over: [TlsCastSocket] in production, piped streams
+ * in tests so the channel layer is exercisable without a network.
  */
 interface CastSocket : AutoCloseable {
     /** Stream of bytes arriving from the peer. */
@@ -29,11 +27,7 @@ interface CastSocket : AutoCloseable {
     val description: String
 }
 
-/**
- * A [CastSocket] backed by an already-connected [Socket].
- *
- * @property socket the connected (and, for real receivers, TLS-wrapped) socket.
- */
+/** A [CastSocket] backed by an already-connected, TLS-wrapped [Socket]. */
 class SocketCastSocket(private val socket: Socket) : CastSocket {
     override val input: InputStream = socket.getInputStream()
     override val output: OutputStream = socket.getOutputStream()
@@ -44,14 +38,10 @@ class SocketCastSocket(private val socket: Socket) : CastSocket {
 }
 
 /**
- * TLS connection helpers for the Cast control channel.
- *
- * Cast receivers present a device certificate chained to Google's private "Cast Root CA", which
- * no default trust store contains, and whose CN is a device serial rather than the IP being
- * dialled. Standard validation therefore always fails, and every third-party sender — including
- * the reference implementations surveyed in the spec — disables it.
- *
- * Scope this [SSLContext] to Cast sockets only. Never install it as the JVM/Android default.
+ * TLS helpers for the Cast control channel. Receivers present a device certificate chained to
+ * Google's private "Cast Root CA" (absent from every trust store), with a device serial CN
+ * rather than the dialled IP, so standard validation always fails. Every third-party sender
+ * disables it. Scope this [SSLContext] to Cast sockets only; never make it the default.
  */
 object TlsCastSocket {
 
@@ -59,12 +49,8 @@ object TlsCastSocket {
     const val DEFAULT_PORT = 8009
 
     /**
-     * Cipher suites to force on very old receivers (Chromecast 1st gen) if the default
-     * negotiation fails.
-     *
-     * SPEC-UNVERIFIED: the exact TLS version/cipher requirements of 2013-era Chromecasts are not
-     * documented in any primary source (spec §10.2 item 10 / §11 item 10). This list is the
-     * spec's best guess.
+     * Cipher suites forced on very old receivers (Chromecast 1st gen) if default negotiation
+     * fails. SPEC-UNVERIFIED: 2013-era requirements are undocumented; this is the spec's guess.
      */
     val LEGACY_CIPHER_SUITES = listOf("TLS_RSA_WITH_AES_128_CBC_SHA")
 
@@ -75,11 +61,7 @@ object TlsCastSocket {
         override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
     }
 
-    /**
-     * Builds a permissive [SSLContext] for Cast sockets.
-     *
-     * @param protocol TLS protocol to request; `"TLS"` lets the platform pick the best available.
-     */
+    /** Builds a permissive [SSLContext]; [protocol] `"TLS"` lets the platform pick the best. */
     fun permissiveContext(protocol: String = "TLS"): SSLContext =
         SSLContext.getInstance(protocol).apply {
             init(null, arrayOf<TrustManager>(TRUST_ALL), SecureRandom())
@@ -88,15 +70,11 @@ object TlsCastSocket {
     /**
      * Connects to a Cast receiver and completes the TLS handshake.
      *
-     * Hostname verification is deliberately *not* performed (the certificate CN is a device
-     * serial). No `deviceauth` challenge is sent: the receiver never challenges the sender, so
-     * the exchange buys a mirroring sender nothing (spec §2.5).
+     * Hostname verification is deliberately not performed (CN is a device serial), and no
+     * `deviceauth` challenge is sent: receivers never challenge the sender (spec §2.5).
      *
-     * @param host receiver IP or hostname from the mDNS A/SRV record.
-     * @param port receiver port from the SRV record; 8009 in practice.
-     * @param connectTimeoutMs TCP connect timeout.
-     * @param readTimeoutMs `SO_TIMEOUT` for the reader; 0 disables it.
-     * @param legacyCiphers when true, additionally enable [LEGACY_CIPHER_SUITES] and TLSv1.
+     * @param connectTimeoutMs TCP connect timeout; @param readTimeoutMs `SO_TIMEOUT` (0 disables).
+     * @param legacyCiphers also enable [LEGACY_CIPHER_SUITES] and TLSv1.
      */
     fun connect(
         host: String,

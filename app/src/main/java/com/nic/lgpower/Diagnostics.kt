@@ -31,7 +31,6 @@ import java.io.OutputStreamWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -40,27 +39,17 @@ import java.util.zip.ZipOutputStream
 import kotlin.concurrent.thread
 
 /**
- * In-app logs & diagnostics: captures this app's own logcat (no root, ADB or extra
- * permission), gathers device/encoder/settings/TV context and builds either a copyable
- * text summary or a ZIP under `filesDir/diag/`.
+ * In-app logs & diagnostics: captures this app's own logcat (no root, ADB or extra permission),
+ * gathers device/encoder/settings/TV context and builds a copyable summary or a ZIP under
+ * `filesDir/diag/`.
  *
- * ZIP exports also include app-side network diagnostics (`logs/network.txt`, via
- * [NetworkDiagnostics], always on) and — when the default-off "System logs (Shizuku)"
- * toggle is enabled — system-wide logcat and ADB-only diagnostics through [ShizukuLogs]
- * (`logs/system-logcat.txt`, `logs/system-diagnostics.txt`). Own-process capture is never
- * replaced, and Shizuku failures degrade to notes/warnings. The default-on "TV logs (root /
- * Dev mode)" toggle adds TV-side `/var/log/legacy-log` + `/var/log/messages` (plus a
- * detection/access report) through [TvDiagnostics] and merges matching TV lines into the
- * audio/video/cast views; after a successful non-empty fetch on a rooted TV, the fetched TV
- * logs are cleared when "Clear TV logs after fetching" is on (default). TV failures also
- * degrade to notes/warnings.
- *
- * All capture and export failures are non-fatal: every section degrades to an explanatory
- * note, and the ZIP is written to a temp file and renamed only when complete.
+ * ZIP exports add app-side network diagnostics ([NetworkDiagnostics]), optional system-wide
+ * logs via Shizuku ([ShizukuLogs]) and optional TV logs over SSH ([TvDiagnostics], merged into
+ * the audio/video/cast views, with post-fetch cleanup on rooted TVs). Own-process capture is
+ * never replaced; every failure degrades to a note, and the ZIP is written to a temp file and
+ * renamed only when complete.
  */
 object Diagnostics {
-
-    // ── Constants ─────────────────────────────────────────────────────────────
 
     private const val DIAG_DIR = "diag"
     private const val CAPTURE_DIR = "capture"
@@ -77,7 +66,6 @@ object Diagnostics {
     private const val MAX_FILTERED_LINES = 8_000
     private const val MAX_FILTERED_CHARS = 2_000_000
     private const val MAX_PREF_VALUE_CHARS = 4_000
-    private const val MAX_DIAG_CHARS = 1_500_000
     private const val MAX_CLIPBOARD_CHARS = 300_000
     private const val MAX_KEEP_ZIPS = 6
     private const val TV_STATUS_TIMEOUT_MS = 14_000L
@@ -89,8 +77,6 @@ object Diagnostics {
     )
 
     private val TV_NAME_FALLBACK = "LG TV"
-
-    // ── Capture state ─────────────────────────────────────────────────────────
 
     private val captureLock = Any()
     private val ring = ArrayDeque<String>()
@@ -109,8 +95,6 @@ object Diagnostics {
 
     @Volatile private var lastTvStatus: String? = null
     @Volatile private var lastTvStatusAt = 0L
-
-    // ── Public data types ─────────────────────────────────────────────────────
 
     data class LiveTail(
         val text: String,
@@ -153,15 +137,12 @@ object Diagnostics {
         val system: ShizukuLogs.CaptureResult?,
         val tv: TvDiagnostics.CaptureResult?,
         val warnings: List<String>,
-        val allLogcatLines: Int,
-        val captureInfo: String,
     )
 
     private data class CaptureSnapshot(
         val previous: List<String>,
         val current: List<String>,
         val ring: List<String>,
-        val totalRing: Long,
         val capturedTotal: Long,
         val running: Boolean,
         val error: String?,
@@ -184,21 +165,13 @@ object Diagnostics {
         data class Ended(val why: String) : StreamOutcome()
     }
 
-    // ── Continuous capture ────────────────────────────────────────────────────
-
-    /**
-     * Starts the own-process logcat reader once per process. Safe to call from
-     * Application.onCreate and from activities; subsequent calls are no-ops.
-     */
+    /** Starts the own-process logcat reader once per process; safe to call from Application and activities. */
     fun ensureCapture(context: Context) {
         val app = context.applicationContext
-        val start: Boolean
         synchronized(captureLock) {
             if (captureInitialized) return
             captureInitialized = true
-            start = true
         }
-        if (!start) return
         captureStartedAt = System.currentTimeMillis()
         thread(name = "lgpower-logcat-capture", isDaemon = true) {
             captureLoop(app)
@@ -254,8 +227,7 @@ object Diagnostics {
             previousCaptureFile = previous
             if (!ready) return
             runCatching {
-                // Keep the previous process run's capture so a cast that stopped before a
-                // restart is still included in all-logcat.txt.
+                // Keep the previous run's capture so a cast stopped before a restart is still included.
                 if (current.isFile && current.length() > 0) {
                     if (previous.exists()) previous.delete()
                     if (!current.renameTo(previous)) {
@@ -271,7 +243,7 @@ object Diagnostics {
                 )
                 captureBytes = if (current.isFile) current.length() else 0L
                 writeCaptureLineLocked(
-                    "===== LGPower log capture started ${stamp(System.currentTimeMillis())} pid=${AndroidProcess.myPid()} =====",
+                    "===== LGPower log capture started ${DiagText.timestamp(System.currentTimeMillis())} pid=${AndroidProcess.myPid()} =====",
                 )
             }
         }
@@ -378,7 +350,7 @@ object Diagnostics {
             )
             captureBytes = if (current.isFile) current.length() else 0L
             lastCaptureFlushMs = System.currentTimeMillis()
-            writeCaptureLineLocked("===== capture rotated ${stamp(System.currentTimeMillis())} =====")
+            writeCaptureLineLocked("===== capture rotated ${DiagText.timestamp(System.currentTimeMillis())} =====")
         }
     }
 
@@ -389,8 +361,7 @@ object Diagnostics {
             val all = ring.toList()
             val tail = if (all.size > safeLimit) all.subList(all.size - safeLimit, all.size) else all
             LiveTail(
-                // Redact at the display boundary too: a log line must never surface a key/token
-                // even in the on-screen live viewer.
+                // Redact at the display boundary too: never surface a key/token in the live viewer.
                 text = tail.joinToString("\n") { DiagText.redact(it) },
                 shownLines = tail.size,
                 ringLines = all.size,
@@ -416,7 +387,6 @@ object Diagnostics {
                 previous = previous,
                 current = current,
                 ring = ringCopy,
-                totalRing = ringCopy.size.toLong(),
                 capturedTotal = capturedTotal,
                 running = captureRunning,
                 error = captureError,
@@ -426,8 +396,6 @@ object Diagnostics {
             )
         }
     }
-
-    // ── Fresh logcat dump ─────────────────────────────────────────────────────
 
     private fun logcatDump(app: Context): LogcatDump {
         val cache = app.cacheDir
@@ -491,20 +459,10 @@ object Diagnostics {
         }
     }
 
-    // ── Collection ────────────────────────────────────────────────────────────
-
     /**
-     * Builds the full diagnostics snapshot. Runs on a background thread; the TV status
-     * query is skipped when [includeTvStatus] is false (clipboard copy) so copying stays
-     * instant and does not touch the TV. [includeNetwork] and [includeSystemLogs] are set
-     * for ZIP exports: `logs/network.txt` (app-side Wi-Fi/ping via [NetworkDiagnostics])
-     * is always part of the ZIP, and when the default-off "System logs (Shizuku)" toggle is
-      * on, [ShizukuLogs] adds `logs/system-logcat.txt` and `logs/system-diagnostics.txt`.
-     * Own-process capture is unchanged; Shizuku failures degrade to warnings/notes.
-     * [includeTvLogs] is set for ZIP exports only: when the default-on "TV logs (root / Dev
-     * mode)" toggle is on, [TvDiagnostics] adds `logs/tv-diagnostics.txt` + TV log files and
-     * matching TV lines are merged into the audio/video/cast views. TV capture is skipped for
-     * the clipboard copy so Copy logs stays fast and bounded.
+     * Builds the full diagnostics snapshot on a background thread. TV status is skipped when
+     * [includeTvStatus] is false so Copy logs stays instant; [includeSystemLogs], [includeTvLogs]
+     * and [includeNetwork] enable the extra ZIP sections. Failures degrade to notes/warnings.
      */
     @Synchronized
     private fun collect(
@@ -544,7 +502,7 @@ object Diagnostics {
 
         val captureInfo = buildString {
             append("Continuous capture: ${if (capture.running) "running" else "not running"}")
-            if (capture.startedAt > 0) append(" since ${stamp(capture.startedAt)}")
+            if (capture.startedAt > 0) append(" since ${DiagText.timestamp(capture.startedAt)}")
             append(" · ring ${capture.ring.size} line(s) (captured this process: ${capture.capturedTotal})")
             append(" · current capture file ${DiagText.bytesText(capture.currentBytes)}")
             if (capture.previous.isNotEmpty()) append(" · previous run ${capture.previous.size} line(s)")
@@ -558,7 +516,7 @@ object Diagnostics {
         }.map { DiagText.redact(it) }
         val diagText = buildString {
             appendLine("LGPower app diagnostic events (diag.log)")
-            appendLine("Generated: ${stamp(generatedAt)}")
+            appendLine("Generated: ${DiagText.timestamp(generatedAt)}")
             appendLine("Total events: ${diagLines.size}")
             appendLine()
             if (diagLines.isEmpty()) {
@@ -568,9 +526,8 @@ object Diagnostics {
             }
         }
 
-        // Optional system-wide logs via Shizuku. The own-process capture above is untouched;
-        // when the toggle is off this returns a disabled result and no extra ZIP entries or
-        // warnings are produced. Any Shizuku failure is folded into warnings/notes.
+        // Optional system logs via Shizuku; own-process capture is untouched and failures fold
+        // into warnings/notes.
         val systemCapture: ShizukuLogs.CaptureResult? = if (includeSystemLogs) {
             if (ShizukuLogs.isEnabled(app)) progress?.invoke("collecting system logs via Shizuku")
             runCatching { ShizukuLogs.capture(app, progress) }.getOrElse { error ->
@@ -581,9 +538,8 @@ object Diagnostics {
         }
         systemCapture?.warnings?.let { warnings.addAll(it) }
 
-        // Optional TV-side logs via root SSH / Developer Mode SSH. Skipped for the clipboard
-        // copy; for ZIP exports a disabled toggle returns a disabled result with no entries or
-        // warnings. TV failures are folded into warnings/notes and never abort the export.
+        // Optional TV logs over root / Developer Mode SSH; skipped for Copy logs, and failures
+        // fold into warnings/notes without aborting the export.
         val tvCapture: TvDiagnostics.CaptureResult? = if (includeTvLogs) {
             if (TvDiagnostics.isEnabled(app)) progress?.invoke("collecting TV logs (root / Dev mode)")
             runCatching { TvDiagnostics.capture(app, progress) }.getOrElse { error ->
@@ -596,8 +552,8 @@ object Diagnostics {
 
         val allLogcatText = buildString {
             appendLine("LGPower own-process logcat")
-            appendLine("Generated: ${stamp(generatedAt)}")
-            appendLine("App: ${appInfo()}")
+            appendLine("Generated: ${DiagText.timestamp(generatedAt)}")
+            appendLine("App: ${DiagText.appInfo()}")
             appendLine("Process: pid ${AndroidProcess.myPid()} · uid ${AndroidProcess.myUid()}")
             appendLine("Scope: own process only. System-wide logs via Shizuku, when enabled, are in logs/system-logcat.txt.")
             appendLine(captureInfo)
@@ -635,21 +591,19 @@ object Diagnostics {
         val tvLines = tvCapture?.mergeLines.orEmpty()
         val tvEnabled = tvCapture?.enabled == true
         val audio = buildFiltered(
-            "logs/audio.txt", "Audio", DiagText.Category.AUDIO, safeAllLines,
+            "Audio", DiagText.Category.AUDIO, safeAllLines,
             systemLogcatLines, systemLogcatEnabled, tvLines, tvEnabled, diagLines, generatedAt,
         )
         val video = buildFiltered(
-            "logs/video.txt", "Video", DiagText.Category.VIDEO, safeAllLines,
+            "Video", DiagText.Category.VIDEO, safeAllLines,
             systemLogcatLines, systemLogcatEnabled, tvLines, tvEnabled, diagLines, generatedAt,
         )
         val cast = buildFiltered(
-            "logs/cast.txt", "Cast", DiagText.Category.CAST, safeAllLines,
+            "Cast", DiagText.Category.CAST, safeAllLines,
             systemLogcatLines, systemLogcatEnabled, tvLines, tvEnabled, diagLines, generatedAt,
         )
 
-        // App-side network diagnostics (Wi-Fi link + ping to the saved TV). Always part of
-        // ZIP exports, even when Shizuku is off; skipped for the clipboard copy so Copy
-        // logs stays fast and does not wait on an 8 s ping.
+        // App-side network diagnostics: always in ZIP exports, skipped for Copy logs (8 s ping).
         val network: String? = if (includeNetwork) {
             progress?.invoke("network diagnostics")
             val tvIp = savedTvIp(app)
@@ -679,9 +633,9 @@ object Diagnostics {
             deviceLine = firstDeviceLine(device),
             captureInfo = captureInfo,
             allLogcatLines = allLines.size,
-            audioLines = countLines(audio),
-            videoLines = countLines(video),
-            castLines = countLines(cast),
+            audioLines = DiagText.countLines(audio),
+            videoLines = DiagText.countLines(video),
+            castLines = DiagText.countLines(cast),
             diagLines = diagLines.size,
             tvStatus = tvStatus,
             network = network,
@@ -724,13 +678,10 @@ object Diagnostics {
             system = systemCapture,
             tv = tvCapture,
             warnings = warnings.map { DiagText.redact(it) },
-            allLogcatLines = allLines.size,
-            captureInfo = captureInfo,
         )
     }
 
     private fun buildFiltered(
-        title: String,
         label: String,
         category: DiagText.Category,
         ownLines: List<String>,
@@ -741,15 +692,12 @@ object Diagnostics {
         diagLines: List<String>,
         generatedAt: Long,
     ): String {
-        // Merge matching system-logcat lines after the own-process lines, dropping exact
-        // lines that are already in all-logcat.txt so shared own-PID output is not repeated.
+        // Merge system-logcat lines after own-process lines, skipping lines already in all-logcat.txt.
         val mergedSystem = if (systemLines.isEmpty()) emptyList() else DiagText.onlyIn(systemLines, ownLines)
         val combined = if (mergedSystem.isEmpty()) ownLines else ownLines + mergedSystem
         val matching = DiagText.filterLogcat(combined, category)
         val capped = DiagText.capTail(matching, MAX_FILTERED_LINES, MAX_FILTERED_CHARS)
-        // TV lines are merged AFTER own-process + Shizuku matches, deduped against every
-        // logcat match (not just the capped tail) and capped to the last
-        // TvLogText.MAX_TV_MERGE_LINES. Own-process/Shizuku filtering above is unchanged.
+        // TV lines are merged after logcat matches, deduped against all matches and tail-capped.
         val tvMerge = TvLogText.mergeTvMatches(matching, tvLines, category)
         val tvPresent = tvLines.isNotEmpty()
         val tvMerged = tvMerge.lines.isNotEmpty()
@@ -763,8 +711,8 @@ object Diagnostics {
         }
         return buildString {
             appendLine("$label — $scope")
-            appendLine("Generated: ${stamp(generatedAt)}")
-            appendLine("App: ${appInfo()} · pid ${AndroidProcess.myPid()}")
+            appendLine("Generated: ${DiagText.timestamp(generatedAt)}")
+            appendLine("App: ${DiagText.appInfo()} · pid ${AndroidProcess.myPid()}")
             val source = buildString {
                 append("Source: logs/all-logcat.txt (${ownLines.size} line(s))")
                 if (systemEnabled || systemLines.isNotEmpty()) {
@@ -817,8 +765,6 @@ object Diagnostics {
         "$name could not be collected: $detail\n"
     }
 
-    // ── README ────────────────────────────────────────────────────────────────
-
     private fun buildReadme(
         generatedAt: Long,
         app: Context,
@@ -841,9 +787,12 @@ object Diagnostics {
     ): String = buildString {
         appendLine("LGPower logs & diagnostics")
         appendLine("==========================")
-        appendLine("Generated: ${stamp(generatedAt)}")
-        appendLine("App: ${appInfo()} · package ${app.packageName}")
+        appendLine("Generated: ${DiagText.timestamp(generatedAt)}")
+        appendLine("App: ${DiagText.appInfo()} · package ${app.packageName}")
         appendLine("Device: $deviceLine")
+        val cleanupStatus = tv?.let {
+            TvLogText.clearLogsStatusLine(it.logsCleared, it.clearLogsNote).removePrefix("TV log cleanup: ")
+        }.orEmpty()
         appendLine()
         appendLine("How this archive was made")
         appendLine("-------------------------")
@@ -874,8 +823,6 @@ object Diagnostics {
                 appendLine("in Logs & diagnostics to add them; the app-side logs above need no root or ADB.")
             }
             tv.active -> {
-                val cleanupStatus = TvLogText.clearLogsStatusLine(tv.logsCleared, tv.clearLogsNote)
-                    .removePrefix("TV log cleanup: ")
                 appendLine("TV logs (root / Dev mode): on — the app detected TV access and read the TV's own logs")
                 appendLine("over SSH with bounded, read-only commands. Access: ${DiagText.redact(tv.access ?: "SSH")} via")
                 appendLine("${DiagText.redact(tv.session ?: "the saved TV")}.")
@@ -946,14 +893,14 @@ object Diagnostics {
         appendLine("Line counts")
         appendLine("-----------")
         appendLine("all-logcat: $allLogcatLines line(s) · audio: $audioLines · video: $videoLines · cast: $castLines · diag events: $diagLines")
-        if (network != null) appendLine("network: ${countLines(network)} line(s)")
+        if (network != null) appendLine("network: ${DiagText.countLines(network)} line(s)")
         if (system?.enabled == true) {
             appendLine("system-logcat: ${system.logcatLineCount} line(s) · system-diagnostics: ${system.diagnosticsLineCount} line(s)")
         }
         if (tv?.enabled == true) {
             appendLine(
                 "tv-legacy-log: ${tv.legacyLineCount} line(s) · tv-messages: ${tv.messagesLineCount} line(s) · " +
-                    "tv-diagnostics: ${tv.diagnosticsText?.let { countLines(it) } ?: 0} line(s)",
+                    "tv-diagnostics: ${tv.diagnosticsText?.let { DiagText.countLines(it) } ?: 0} line(s)",
             )
             appendLine(
                 "TV logs: " + if (tv.active) {
@@ -1027,8 +974,6 @@ object Diagnostics {
                 appendLine("  `dmesg | tail -n ${TvLogText.MAX_DMESG_LINES}`.")
                 appendLine("Optional post-fetch cleanup (root only, when \"Clear TV logs after fetching\" is on):")
                 appendLine("  `${TvLogText.CLEAR_TV_LOGS_COMMAND}`")
-                val cleanupStatus = TvLogText.clearLogsStatusLine(tv.logsCleared, tv.clearLogsNote)
-                    .removePrefix("TV log cleanup: ")
                 appendLine("Post-fetch TV log cleanup: $cleanupStatus.")
                 appendLine("The TV rotates legacy-log every few minutes, so current + rotated .0.gz/.1.gz are combined")
                 appendLine("oldest-first in logs/tv-legacy-log.txt; .1.gz is dropped first when the combined cap is hit.")
@@ -1069,7 +1014,7 @@ object Diagnostics {
         appendLine("Filtered views")
         appendLine("--------------")
         appendLine("audio.txt: tags AudioEncoder, AirPlayEldAudioSource, FdkEldAudioEncoder, FdkEldNative,")
-        appendLine("  AudioCodecSupport, AudioStream, ModernAudioStream, AirPlayEldAudioSource,")
+        appendLine("  AudioCodecSupport, AudioStream, ModernAudioStream,")
         appendLine("  ReceiverVolume, EventChannel, CastVolume, CastAudioMonitor, CastService,")
         appendLine("  MirrorSession, ChromecastService, LgCast; plus audio/AAC/ELD/PCM/volume/mute")
         appendLine("  keywords and every app diagnostic event.")
@@ -1140,23 +1085,21 @@ object Diagnostics {
         }
     }
 
-    // ── Device info ───────────────────────────────────────────────────────────
-
     private fun buildDeviceInfo(context: Context): String {
         val sb = StringBuilder()
         val now = System.currentTimeMillis()
         sb.appendLine("LGPower device & encoder capabilities")
-        sb.appendLine("Generated: ${stamp(now)}")
+        sb.appendLine("Generated: ${DiagText.timestamp(now)}")
         sb.appendLine()
         sb.appendLine("## App")
         sb.appendLine("Package: ${context.packageName}")
-        sb.appendLine("App: ${appInfo()}")
+        sb.appendLine("App: ${DiagText.appInfo()}")
         val debuggable = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         sb.appendLine("Build type: ${if (debuggable) "debug" else "release"} (BuildConfig.DEBUG=${BuildConfig.DEBUG})")
         sb.appendLine("Process: pid ${AndroidProcess.myPid()} · uid ${AndroidProcess.myUid()}")
         runCatching {
             val pkg = context.packageManager.getPackageInfo(context.packageName, 0)
-            sb.appendLine("Installed: ${stamp(pkg.lastUpdateTime)} · targetSdk ${context.applicationInfo.targetSdkVersion} · minSdk ${context.applicationInfo.minSdkVersion}")
+            sb.appendLine("Installed: ${DiagText.timestamp(pkg.lastUpdateTime)} · targetSdk ${context.applicationInfo.targetSdkVersion} · minSdk ${context.applicationInfo.minSdkVersion}")
         }
         sb.appendLine()
 
@@ -1407,12 +1350,10 @@ object Diagnostics {
         else -> "profile$profile"
     }
 
-    // ── Settings ──────────────────────────────────────────────────────────────
-
     private fun buildSettings(context: Context): String {
         val sb = StringBuilder()
         sb.appendLine("LGPower settings (secrets redacted)")
-        sb.appendLine("Generated: ${stamp(System.currentTimeMillis())}")
+        sb.appendLine("Generated: ${DiagText.timestamp(System.currentTimeMillis())}")
         sb.appendLine("Active TV and cast choices run first; redacted preference dumps follow.")
         sb.appendLine()
         val webos = context.getSharedPreferences("webos", Context.MODE_PRIVATE)
@@ -1421,7 +1362,7 @@ object Diagnostics {
         val active = runCatching { TvStore.active(webos) }.getOrNull()
         val liveIp = webos.getString("tv_ip", "").orEmpty()
         val liveMac = webos.getString("tv_mac", "").orEmpty()
-        val activeName = active?.name ?: "LG TV"
+        val activeName = active?.name ?: TV_NAME_FALLBACK
         val activeIp = active?.ip?.takeIf { it.isNotBlank() } ?: liveIp
         val activeMac = active?.mac?.takeIf { it.isNotBlank() } ?: liveMac
         val paired = !webos.getString("client_key", null).isNullOrEmpty()
@@ -1514,8 +1455,6 @@ object Diagnostics {
         }
     }
 
-    // ── TV status over SSAP ───────────────────────────────────────────────────
-
     /** Saved TV IP, read the same way for TV status, network diagnostics and settings. */
     private fun savedTvIp(app: Context): String =
         app.getSharedPreferences("webos", Context.MODE_PRIVATE).getString("tv_ip", "").orEmpty().trim()
@@ -1525,7 +1464,7 @@ object Diagnostics {
         val webos = app.getSharedPreferences("webos", Context.MODE_PRIVATE)
         val tvIp = savedTvIp(app)
         val tvName = runCatching { TvStore.active(webos)?.name }.getOrNull() ?: TV_NAME_FALLBACK
-        val generated = stamp(System.currentTimeMillis())
+        val generated = DiagText.timestamp(System.currentTimeMillis())
         if (tvIp.isBlank()) {
             return "TV status\nGenerated: $generated\nSkipped: no TV IP is configured.\n"
         }
@@ -1556,7 +1495,7 @@ object Diagnostics {
     private fun runTvQueries(client: WebOsClient, tvName: String, tvIp: String): String {
         val sb = StringBuilder()
         sb.appendLine("TV status (read-only SSAP queries; no keys or pairing data)")
-        sb.appendLine("Generated: ${stamp(System.currentTimeMillis())}")
+        sb.appendLine("Generated: ${DiagText.timestamp(System.currentTimeMillis())}")
         sb.appendLine("TV: $tvName · $tvIp · SSAP port 3001")
         sb.appendLine("The queries open a short-lived local SSAP session, only read state and never register without a saved key.")
         sb.appendLine()
@@ -1668,8 +1607,6 @@ object Diagnostics {
         }
     }
 
-    // ── Export, clipboard and sharing ─────────────────────────────────────────
-
     /**
      * Collects everything and writes `filesDir/diag/LGPower-logs-<timestamp>.zip`.
      * Throws only on real I/O failure; callers show the error and can retry.
@@ -1687,29 +1624,26 @@ object Diagnostics {
             progress = progress,
         )
         val dir = File(app.filesDir, DIAG_DIR).apply { if (!exists()) runCatching { mkdirs() } }
-        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(snapshot.generatedAt))
-        val zipFile = File(dir, "LGPower-logs-$stamp.zip")
-        val tmpFile = File(dir, "LGPower-logs-$stamp.zip.tmp")
+        val fileStamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(snapshot.generatedAt))
+        val zipFile = File(dir, "LGPower-logs-$fileStamp.zip")
+        val tmpFile = File(dir, "LGPower-logs-$fileStamp.zip.tmp")
         val entries = linkedMapOf(
             "README.txt" to snapshot.readme,
             "device.txt" to snapshot.device,
             "settings.txt" to snapshot.settings,
             "logs/all-logcat.txt" to snapshot.allLogcat,
         )
-        // System-wide logs are only added when the "System logs (Shizuku)" toggle is on
-        // (ShizukuLogs.capture returns NOT-CAPTURED notes when it was enabled but unavailable).
+        // System logs only appear when the Shizuku toggle is on; unavailable captures still write notes.
         snapshot.system?.logcatText?.let { entries["logs/system-logcat.txt"] = it }
         snapshot.system?.diagnosticsText?.let { entries["logs/system-diagnostics.txt"] = it }
-        // TV logs are added when the default-on "TV logs (root / Dev mode)" toggle is on.
-        // tv-diagnostics.txt is always included when enabled (detection + why logs were
-        // skipped); the log files themselves only when they have lines.
+        // When TV logs are enabled, always include the diagnostics report; log files only with lines.
         snapshot.tv?.diagnosticsText?.let { entries["logs/tv-diagnostics.txt"] = it }
         snapshot.tv?.legacyLogText?.let { entries["logs/tv-legacy-log.txt"] = it }
         snapshot.tv?.messagesText?.let { entries["logs/tv-messages.txt"] = it }
         entries["logs/audio.txt"] = snapshot.audio
         entries["logs/video.txt"] = snapshot.video
         entries["logs/cast.txt"] = snapshot.cast
-        // App-side Wi-Fi/ping diagnostics are always part of the ZIP, even with Shizuku off.
+        // Wi-Fi/ping diagnostics are always part of the ZIP, even with Shizuku off.
         entries["logs/network.txt"] = snapshot.network ?: "Network diagnostics were not collected for this export.\n"
         entries["logs/tv-status.txt"] = snapshot.tvStatus
         entries["logs/diag.txt"] = snapshot.diag
@@ -1768,14 +1702,9 @@ object Diagnostics {
     }
 
     /**
-     * Builds the clipboard summary: metadata, settings, diagnostic timeline and the three
-     * filtered views (capped to stay well under the Binder clipboard limit). The ZIP adds
-     * all-logcat.txt, device.txt, network.txt, a fresh TV status query and — when the
-     * "System logs (Shizuku)" toggle is on — system-logcat.txt + system-diagnostics.txt.
-     * When the "TV logs (root / Dev mode)" toggle is on, the ZIP also adds tv-diagnostics.txt
-     * + tv-legacy-log.txt + tv-messages.txt and, on rooted TVs when "Clear TV logs after
-     * fetching" is on, clears the fetched TV logs after a successful fetch. System, network
-     * and TV capture are skipped here so Copy logs stays fast and bounded.
+     * Builds the clipboard summary (metadata, settings, diagnostics and three filtered views,
+     * capped under the Binder clipboard limit). System, network and TV capture are skipped so
+     * Copy logs stays fast; Share ZIP adds those.
      */
     @Synchronized
     fun buildCopyText(context: Context, progress: ((String) -> Unit)? = null): CopyResult {
@@ -1791,8 +1720,8 @@ object Diagnostics {
         )
         val sb = StringBuilder()
         sb.appendLine("LGPower logs summary")
-        sb.appendLine("Generated: ${stamp(snapshot.generatedAt)}")
-        sb.appendLine("App: ${appInfo()} · ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+        sb.appendLine("Generated: ${DiagText.timestamp(snapshot.generatedAt)}")
+        sb.appendLine("App: ${DiagText.appInfo()} · ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         sb.appendLine("This is the clipboard summary. Cast screen → Logs & diagnostics → Share ZIP includes the complete all-logcat.txt, device.txt, network.txt, tv-status.txt and the same filtered views.")
         if (ShizukuLogs.isEnabled(app)) {
             val stateText = when (ShizukuLogs.state(app)) {
@@ -1841,7 +1770,7 @@ object Diagnostics {
         sb.appendLine()
     }
 
-    /** Chooser intent that hands the ZIP to another app through our FileProvider. */
+    /** Chooser intent that hands the ZIP to another app via our FileProvider. */
     fun buildShareChooser(context: Context, zip: File): Intent {
         val authority = context.packageName + FILE_PROVIDER_SUFFIX
         val uri = FileProvider.getUriForFile(context, authority, zip)
@@ -1873,8 +1802,6 @@ object Diagnostics {
         }
     }
 
-    // ── Small helpers ─────────────────────────────────────────────────────────
-
     private fun readFileLines(file: File, maxLines: Int, maxChars: Int): List<String> {
         if (!file.isFile) return emptyList()
         return runCatching {
@@ -1883,25 +1810,9 @@ object Diagnostics {
         }.getOrDefault(emptyList())
     }
 
-    private fun countLines(text: String): Int =
-        if (text.isEmpty()) 0 else text.count { it == '\n' } + if (text.endsWith("\n")) 0 else 1
-
-    private fun appInfo(): String =
-        "LG Power ${BuildConfig.VERSION_NAME} (versionCode ${BuildConfig.VERSION_CODE})"
-
     private fun firstDeviceLine(deviceInfo: String): String {
         val line = deviceInfo.lineSequence().firstOrNull { it.startsWith("Device: ") }
         return line?.removePrefix("Device: ")?.substringBefore(" · ") ?: "unknown"
     }
 
-    private fun stamp(timeMs: Long): String {
-        val format = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-        val zone = TimeZone.getDefault()
-        format.timeZone = zone
-        val offsetMin = zone.getOffset(timeMs) / 60_000
-        val sign = if (offsetMin >= 0) "+" else "-"
-        val abs = kotlin.math.abs(offsetMin)
-        val offset = String.format(Locale.US, "UTC%s%02d:%02d", sign, abs / 60, abs % 60)
-        return "${format.format(Date(timeMs))} ($offset)"
-    }
 }

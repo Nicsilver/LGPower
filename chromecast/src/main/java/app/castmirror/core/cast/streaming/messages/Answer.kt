@@ -78,8 +78,8 @@ data class VideoConstraints(
     /** Smallest resolution the receiver accepts, when reported. */
     val minResolution: Resolution? = null,
     /**
-     * Pixel-rate ceiling. Usually **more restrictive** than `maxDimensions`, and the knob that
-     * decides "1280x720@60 or 1920x1080@30".
+     * Pixel-rate ceiling. Usually **more restrictive** than `maxDimensions`, deciding
+     * "1280x720@60 or 1920x1080@30".
      */
     val maxPixelsPerSecond: Double? = null,
     /** Maximum tolerated playout delay in milliseconds. */
@@ -150,22 +150,17 @@ data class DisplayDescription(
 /**
  * A successfully parsed `ANSWER` body.
  *
- * @property udpPort the receiver UDP port carrying **all** RTP and RTCP for **all** streams in
- *   this session — audio and video share one socket.
- * @property sendIndexes the OFFER `index` values the receiver accepted.
- * @property ssrcs the **receiver's** SSRCs, one per [sendIndexes] entry, in the same order.
- *   These go in the "SSRC of Receiver" field of the RTCP packets you build. The reference
- *   receiver uses `offered_ssrc + 1`, but never rely on that.
- * @property receiverRtcpEventLog indexes for which the receiver will send event logs. Absent
- *   means the receiver does not support them at all.
- * @property receiverRtcpDscp indexes for which the receiver honours your DSCP request. libcast
- *   enables DSCP only when this set exactly equals [sendIndexes] — support is all or nothing.
- * @property rtpExtensions per-stream enabled extensions, same order as [sendIndexes].
- * @property constraints receiver capability limits, when reported and valid.
- * @property display the receiver panel description, when reported.
- * @property ipaddr the address the receiver wants media sent to. Not in openscreen's
- *   `answer_messages.cc`, but GMS reads it and lets it **override** the control-channel address
- *   for the UDP destination, so a receiver on a second interface reaches you correctly.
+ * @property udpPort receiver port carrying **all** RTP/RTCP for all streams (one shared socket).
+ * @property sendIndexes OFFER `index` values the receiver accepted.
+ * @property ssrcs the **receiver's** SSRCs, one per [sendIndexes] entry in order (the "SSRC of
+ *   Receiver" in RTCP). The reference receiver uses `offered_ssrc + 1`; do not rely on that.
+ * @property receiverRtcpEventLog indexes that will send event logs; absent = unsupported.
+ * @property receiverRtcpDscp indexes honouring our DSCP request; libcast enables DSCP only when
+ *   this set equals [sendIndexes] (all or nothing).
+ * @property rtpExtensions enabled extensions per stream, same order as [sendIndexes].
+ * @property constraints / @property display receiver limits and panel description, when valid.
+ * @property ipaddr media destination; GMS reads it and lets it override the control-channel host,
+ *   so a multi-homed receiver is reachable.
  */
 data class Answer(
     val udpPort: Int,
@@ -179,13 +174,9 @@ data class Answer(
     val ipaddr: String? = null,
 ) {
     /**
-     * The resolution to actually encode at, given what was offered.
-     *
-     * GMS's rule (`beho.c`): when `display.dimensions` is smaller than the offered resolution in
-     * **both** axes, it replaces `resolutions[0]`. A mixed case — narrower but taller, say — is
+     * Resolution to encode at. GMS's rule (`beho.c`): when `display.dimensions` is smaller than
+     * the offered resolution in **both** axes, it replaces `resolutions[0]`; mixed cases are
      * ignored rather than guessed at.
-     *
-     * @param offered the resolution that was put in the OFFER.
      */
     fun effectiveResolution(offered: Resolution): Resolution {
         val d = display?.dimensions ?: return offered
@@ -193,15 +184,6 @@ data class Answer(
         else offered
     }
 
-    /** The receiver SSRC paired with OFFER index [index], or `null` if it was not selected. */
-    fun receiverSsrcForIndex(index: Int): Long? {
-        val at = sendIndexes.indexOf(index)
-        return if (at >= 0 && at < ssrcs.size) ssrcs[at] else null
-    }
-
-    /** True when the receiver honours the offered DSCP for every selected stream. */
-    fun dscpEnabled(): Boolean =
-        receiverRtcpDscp.isNotEmpty() && receiverRtcpDscp.toSet() == sendIndexes.toSet()
 }
 
 /** The `error` body of a `result: "error"` reply. */
@@ -245,11 +227,9 @@ sealed class AnswerResult {
 object AnswerParser {
 
     /**
-     * Parses a full `{"type":"ANSWER", ...}` envelope.
-     *
-     * Validation follows libcast, with one deliberate relaxation noted in the spec's error table:
-     * a `constraints` object that is present but invalid is **logged and dropped** rather than
-     * taking the whole ANSWER down, because the defaults are perfectly usable.
+     * Parses a full `{"type":"ANSWER", ...}` envelope. Validation follows libcast, except that a
+     * present-but-invalid `constraints` object is logged and dropped rather than failing the
+     * whole ANSWER (the defaults are usable).
      */
     fun parse(message: Json.Obj): AnswerResult {
         val type = message["type"]?.asStringOrNull()?.uppercase()

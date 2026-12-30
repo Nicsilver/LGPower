@@ -1,23 +1,18 @@
 package app.castmirror.capture
 
 /**
- * Pure sizing and timing rules for playback-audio capture and its encoder feed.
- *
- * Kept Android-free so the latency-critical arithmetic is unit-testable on the host:
- *  * [AudioPlaybackCapture] uses a small ring buffer (scheduling headroom only) and reads one
- *    AAC-LC access unit at a time, so blocking `AudioRecord.read` calls do not add a long delay
- *    before PCM reaches the encoder.
- *  * [app.castmirror.encode.AudioEncoderFrameSource] maps sample-relative MediaCodec PTS onto the
- *    monotonic millisecond clock the sender uses for its RTCP NTP/RTP anchor.
+ * Pure sizing and timing rules for playback-audio capture and its encoder feed, kept Android-free
+ * so the latency-critical arithmetic is unit-testable:
+ *  * [AudioPlaybackCapture] uses a small ring (scheduling headroom only) and reads one AAC-LC AU
+ *    at a time so blocking `AudioRecord.read` adds little delay before the encoder.
+ *  * [app.castmirror.encode.AudioEncoderFrameSource] maps sample-relative PTS onto the monotonic
+ *    millisecond clock used for the RTCP NTP/RTP anchor.
  */
 object AudioCaptureTuning {
 
     /**
-     * Multiplier over `AudioRecord.getMinBufferSize` for the capture ring.
-     *
-     * The ring only absorbs scheduling jitter because the reader drains it continuously; 2x is
-     * about 80 ms at 48 kHz stereo. The previous 4x (160 ms) buffer sat on the latency path
-     * together with 160 ms blocking reads.
+     * Multiplier over `getMinBufferSize` for the ring: 2x (~80 ms at 48 kHz stereo) just absorbs
+     * scheduling jitter; the old 4x/160 ms buffer sat on the latency path.
      */
     const val BUFFER_FACTOR = 2
 
@@ -28,10 +23,8 @@ object AudioCaptureTuning {
     fun readChunkBytes(channelCount: Int): Int = READ_CHUNK_SAMPLES * channelCount * 2
 
     /**
-     * Ring size for a given `AudioRecord.getMinBufferSize` floor and read chunk.
-     *
-     * Kept at least two read chunks so a read can always be serviced without the producer
-     * overrunning the ring while the reader thread is briefly descheduled.
+     * Ring size for a `getMinBufferSize` floor: at least two read chunks so a read can always be
+     * serviced while the reader is briefly descheduled.
      */
     fun ringBufferBytes(minBufferBytes: Int, readChunkBytes: Int): Int =
         maxOf(minBufferBytes * BUFFER_FACTOR, readChunkBytes * 2)
@@ -43,8 +36,8 @@ object AudioCaptureTuning {
     }
 
     /**
-     * Monotonic time of sample 0, given the monotonic time a blocking read returned and the number
-     * of samples it carried. The chunk was captured over the interval ending at [readEndMs].
+     * Monotonic time of sample 0, given the time a blocking read returned and the samples it
+     * carried; the chunk was captured over the interval ending at [readEndMs].
      */
     fun originMonotonicMs(readEndMs: Long, chunkSamples: Int, sampleRate: Int): Long {
         val chunkMs = if (sampleRate <= 0) 0L else chunkSamples * 1000L / sampleRate

@@ -24,9 +24,6 @@ enum class PairingProtocol(val hkpVersion: String?) {
     /** pair-verify carries X-Apple-PD: 1, and the stream key mixes the ECDH secret. */
     val usesPdMixing: Boolean get() = this != RAW && this != HAP_LEGACY
 
-    companion object {
-        fun fromStored(value: String?): PairingProtocol = entries.firstOrNull { it.name == value } ?: HAP_LEGACY
-    }
 }
 
 /**

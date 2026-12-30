@@ -35,8 +35,6 @@ internal object FairplayMd5 {
         0xf7537e82.toInt(), 0xbd3af235.toInt(), 0x2ad7d2bb.toInt(), 0xeb86d391.toInt(),
     )
 
-    internal fun compressNoMutate(state: IntArray, block: IntArray): IntArray = compress(state, block, null)
-
     /** Compresses one 64-byte block into [state]; returns the new state. */
     fun compress(state: IntArray, block: IntArray): IntArray = compress(state, block, null)
 

@@ -6,34 +6,20 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Drives one or more [Sender]s over a single [UdpTransport].
+ * Drives one or more [Sender]s over a single [UdpTransport]: one send thread ticking every
+ * [StreamingConstants.BURST_INTERVAL_MS] and one receive thread blocked on the socket. Plain
+ * threads and locks, so the core stays JDK-only.
  *
- * Threading is deliberately minimal: **one send thread** ticking every
- * [StreamingConstants.BURST_INTERVAL_MS], and **one receive thread** blocked on the socket.
- * No coroutines — plain threads and locks, so the core stays JDK-only.
+ * Pacing: packets go out in 10 ms bursts. RTCP is critical priority (sent first, no burst limit);
+ * RTP fills the remaining budget, senders iterated in SSRC priority order so audio precedes video.
+ * `maxPacketsPerBurst = (maxBurstBitrate / 8 / packetSize) / (1000 / burstInterval)` (integer
+ * division, floored at 1); defaults give 21 packets per burst.
  *
- * ### Pacing
- *
- * Packets go out in bursts every 10 ms. RTCP is *critical priority*: it is sent first with no
- * burst limit (practically bounded by the number of senders), and RTP fills whatever remains of
- * the burst budget. Senders are iterated in SSRC priority order, so audio RTP precedes video RTP
- * within each burst.
- *
- * `maxPacketsPerBurst = (maxBurstBitrate / 8 / packetSize) / (1000 / burstInterval)`, all integer
- * division, floored at 1. With the defaults (`24 << 20` bits/s, 1472-byte packets, 10 ms) that is
- * 21 packets per burst.
- *
- * ### Demultiplexing
- *
- * All streams share one socket. An inbound datagram is routed by reading the SSRC that identifies
- * its author. RTP packets carry the SSRC at offset 8; every RTCP packet type Cast uses carries
- * the report author's SSRC in the first word of its payload, i.e. at offset 4.
+ * All streams share one socket. Inbound datagrams are routed by author SSRC: RTP has it at offset
+ * 8, and every RTCP type Cast uses has it in the first payload word (offset 4).
  *
  * @param transport the UDP socket abstraction.
- * @param maxPacketSize packet-size assumption used for the burst budget.
- * @param maxBurstBitrate pacer ceiling in bits per second.
- * @param burstIntervalMs pacer tick.
- * @param clock monotonic millisecond clock, injectable for tests.
+ * @param maxBurstBitrate pacer ceiling in bits/s; @param burstIntervalMs pacer tick.
  */
 class SenderPacketRouter(
     private val transport: UdpTransport,
@@ -53,10 +39,8 @@ class SenderPacketRouter(
     private var receiveThread: Thread? = null
 
     /**
-     * The **monotonic** millisecond reading ([clock], i.e. `System.nanoTime() / 1_000_000` by
-     * default) at which the last inbound datagram arrived, or [NEVER].
-     *
-     * Compare it against the same monotonic source, never against `System.currentTimeMillis()`.
+     * Monotonic ms ([clock], e.g. `System.nanoTime() / 1_000_000`) of the last inbound datagram,
+     * or [NEVER]. Compare only against the same monotonic source.
      */
     @Volatile
     var lastRtcpArrivalMs: Long = NEVER
@@ -66,22 +50,12 @@ class SenderPacketRouter(
     var onUnroutedPacket: ((ByteArray, Int) -> Unit)? = null
 
     /**
-     * Called on the receive thread with the parsed feedback of each successfully handled inbound
-     * RTCP datagram, and the [Sender] it was routed to.
-     *
-     * Purely observational — the [Sender] has already applied the feedback by the time this runs.
-     * Default `null` (no observer). Used by the Android layer's diagnostics to log receiver
-     * reports, checkpoints, NACKs and PLIs; keep any work here short, as it runs inline on the
-     * receive path.
+     * Called on the receive thread for each handled inbound RTCP datagram, after the [Sender]
+     * applied it. Purely observational; keep work short.
      */
     var onFeedback: ((Sender, app.castmirror.core.cast.streaming.rtcp.RtcpFeedback) -> Unit)? = null
 
-    /**
-     * Registers [sender].
-     *
-     * Senders are kept sorted by SSRC so that audio (whose SSRCs live in the lower "higher
-     * priority" range) is paced ahead of video.
-     */
+    /** Registers [sender]; senders are kept sorted by SSRC so audio is paced ahead of video. */
     fun addSender(sender: Sender) {
         senders.add(sender)
         val sorted = senders.sortedBy { it.senderSsrc }
@@ -133,15 +107,13 @@ class SenderPacketRouter(
     /** Routes one inbound datagram to the sender whose receiver SSRC authored it. */
     fun handleInbound(data: ByteArray, length: Int, nowMs: Long = clock()) {
         val ssrc = authorSsrc(data, length)
-        // The socket is unconnected (see DatagramUdpTransport), so anything on the LAN can land
-        // here. Only a datagram that is actually from one of our receivers counts as liveness,
-        // or the media-inactivity timeout could be held open by unrelated traffic.
+        // The socket is unconnected, so anything on the LAN can land here. Only a datagram from
+        // one of our receivers counts as liveness.
         if (ssrc != null && senders.any { it.receiverSsrc == ssrc }) lastRtcpArrivalMs = nowMs
-        // Try the sender whose receiver SSRC authored the datagram first, then everyone else.
-        // The two-pass shape matters with GMS's fixed SSRCs: it offers video SSRCs 11 and 12, and
-        // a reference receiver answers with sender_ssrc + 1, so stream 1's *receiver* SSRC (12)
-        // collides with stream 2's *sender* SSRC. Every parser also checks both SSRCs of the
-        // pair, so a mis-routed datagram is simply ignored and the second pass finds its owner.
+        // Try the author-SSRC match first, then everyone else. Two passes matter with GMS's fixed
+        // SSRCs: video offers 11/12 and the receiver answers sender_ssrc + 1, so stream 1's
+        // receiver SSRC (12) collides with stream 2's sender SSRC. Parsers check both SSRCs, so a
+        // mis-routed datagram is ignored and the second pass finds its owner.
         val ordered = if (ssrc == null) senders.toList()
         else senders.sortedByDescending { it.receiverSsrc == ssrc }
 
@@ -189,10 +161,8 @@ class SenderPacketRouter(
         const val NEVER = Long.MIN_VALUE
 
         /**
-         * The author SSRC of an inbound datagram, or `null` if it is too short to classify.
-         *
-         * For RTP the SSRC is at offset 8. For every RTCP type Cast uses, the first word of the
-         * payload (offset 4) is the report author's SSRC.
+         * Author SSRC of an inbound datagram, or `null` if too short. RTP: offset 8. RTCP: first
+         * payload word at offset 4.
          */
         fun authorSsrc(data: ByteArray, length: Int): Long? {
             if (length < 8) return null

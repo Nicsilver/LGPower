@@ -21,21 +21,14 @@ import android.media.AudioFormat as AndroidAudioFormat
 /**
  * Captures playback audio and emits AAC-ELD frames.
  *
- * Audio comes from [AudioPlaybackCaptureConfiguration], which reuses the same
- * [MediaProjection] grant the screen capture uses — no extra permission, but the
- * kernel of it is a policy decision by each app: only `USAGE_MEDIA` and
- * `USAGE_GAME` playback is capturable, and an app that sets
- * `setAllowedCapturePolicy(ALLOW_CAPTURE_BY_NONE)` stays silent. System sounds
- * and calls never arrive. A silent stream is therefore normal, not a failure.
+ * Audio comes from [AudioPlaybackCaptureConfiguration], reusing the screen's [MediaProjection]
+ * grant: only `USAGE_MEDIA`/`USAGE_GAME` playback is capturable, and apps with
+ * `ALLOW_CAPTURE_BY_NONE` stay silent; system sounds and calls never arrive, so silence is normal.
  *
- * AAC-ELD (compression type 8) is the lower-bandwidth AirPlay mirroring audio
- * option; AirPlay requires 44.1 kHz stereo with 480 samples per frame
- * (AudioSpecificConfig f8e85000). Android's stock software ELD encoder can
- * default to 512 samples at 44.1 kHz, so callers must verify the CSD before
- * offering ELD — [AudioCodecSupport.findAirPlayEldEncoder] does that check.
- * The same check is repeated online in [frames] so an encoder that emits a
- * non-AirPlay config at runtime fails before audio starts, letting
- * [AirPlayEldAudioSource] fall back to the bundled FDK encoder.
+ * AirPlay requires 44.1 kHz stereo, 480 samples/frame (AudioSpecificConfig f8e85000). Android's
+ * stock ELD encoder can default to 512 samples, so callers verify the CSD first
+ * ([AudioCodecSupport] does) and [frames] re-checks online so a bad runtime config fails before
+ * audio starts, letting [AirPlayEldAudioSource] fall back to the bundled FDK encoder.
  */
 class AudioEncoder(
     private val projection: MediaProjection,
@@ -50,10 +43,7 @@ class AudioEncoder(
     @Volatile
     private var isCapturing = false
 
-    /**
-     * Starts capture and emits every encoded frame. Cancelling the collector
-     * tears the pipeline down.
-     */
+    /** Starts capture and emits every encoded frame; cancelling the collector tears it down. */
     @SuppressLint("MissingPermission") // Playback capture is authorised by the projection.
     override fun frames(activity: PlaybackActivity?): Flow<EncodedAudioFrame> = callbackFlow {
         val thread = HandlerThread("kite-audio-encoder").apply { start() }
@@ -151,12 +141,7 @@ class AudioEncoder(
     /** Indices the codec handed us, waiting for PCM. */
     private val pendingInputs = java.util.concurrent.ConcurrentLinkedQueue<Int>()
 
-    /**
-     * Moves PCM from [AudioRecord] into the encoder.
-     *
-     * `AudioRecord.read` blocks, so this cannot live on the codec callback
-     * handler without stalling the encoder's output.
-     */
+    /** Moves PCM from [AudioRecord] into the encoder (`read` blocks, so not on the codec thread). */
     private fun pumpAudio(encoder: MediaCodec, audioRecord: AudioRecord, activity: PlaybackActivity?) {
         val frameBytes = format.channelCount * BYTES_PER_SAMPLE * AudioFormat.SAMPLES_PER_FRAME
         val pcm = ByteArray(frameBytes)
@@ -164,8 +149,7 @@ class AudioEncoder(
             frameBytes * 1_000_000L / (format.channelCount * BYTES_PER_SAMPLE * format.sampleRate)
 
         while (isCapturing) {
-            // AudioRecord.read is allowed to return short reads; fill a whole
-            // 480-sample frame before queueing so ELD's fixed RTP cadence holds.
+            // AudioRecord.read may return short reads; fill a whole 480-sample frame before queueing.
             var filledBytes = 0
             while (filledBytes < frameBytes && isCapturing) {
                 val read = runCatching {
@@ -182,9 +166,7 @@ class AudioEncoder(
             activity?.onPcm(pcm, frameBytes)
             val firstSampleUs = System.nanoTime() / 1_000 - frameDurationUs
 
-            // Continuous PCM level probe: distinguishes "capture works but the
-            // receiver rejects the stream" from "capture returns silence"
-            // (unticked share-audio consent, or apps opting out of capture).
+            // PCM level probe: separates "capture works, receiver rejects" from "capture is silent".
             pcmPeak = maxOf(pcmPeak, peakAmplitude(pcm, frameBytes))
             pcmFramesRead++
             if (pcmFramesRead % 100 == 1L) {
@@ -192,8 +174,7 @@ class AudioEncoder(
                 pcmPeak = 0
             }
 
-            // Wait for an input buffer instead of dropping the frame: a dropped
-            // frame shifts every later ELD frame's RTP cadence.
+            // Wait for an input buffer rather than drop a frame (dropping shifts the ELD RTP cadence).
             var index = -1
             while (isCapturing && index < 0) {
                 index = pendingInputs.poll() ?: -1

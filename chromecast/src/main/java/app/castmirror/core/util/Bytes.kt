@@ -62,29 +62,6 @@ object Bytes {
         return sb.toString()
     }
 
-    /**
-     * Decodes a hex string with no whitespace and an even number of digits.
-     * Case-insensitive, matching libcast's `sscanf("%16llx")` behaviour.
-     *
-     * @throws IllegalArgumentException if the string is not valid hex.
-     */
-    fun fromHex(s: String): ByteArray {
-        require(s.length % 2 == 0) { "hex string must have an even length: ${s.length}" }
-        val out = ByteArray(s.length / 2)
-        for (i in out.indices) {
-            val hi = digit(s[i * 2])
-            val lo = digit(s[i * 2 + 1])
-            out[i] = ((hi shl 4) or lo).toByte()
-        }
-        return out
-    }
-
-    private fun digit(c: Char): Int = when (c) {
-        in '0'..'9' -> c - '0'
-        in 'a'..'f' -> c - 'a' + 10
-        in 'A'..'F' -> c - 'A' + 10
-        else -> throw IllegalArgumentException("not a hex digit: '$c'")
-    }
 }
 
 /** Append-only big-endian byte builder used by the RTP/RTCP/protobuf serializers. */
@@ -127,16 +104,6 @@ class ByteWriter(initialCapacity: Int = 64) {
     /** Appends [count] bytes of [src] starting at [off]. */
     fun bytes(src: ByteArray, off: Int = 0, count: Int = src.size - off): ByteWriter {
         ensure(count); System.arraycopy(src, off, buf, size, count); size += count; return this
-    }
-
-    /** Overwrites the byte at absolute offset [at]. */
-    fun patchU8(at: Int, v: Int) {
-        Bytes.putU8(buf, at, v)
-    }
-
-    /** Overwrites the big-endian uint16 at absolute offset [at]. */
-    fun patchU16(at: Int, v: Int) {
-        Bytes.putU16(buf, at, v)
     }
 
     /** Returns a copy of everything written so far. */

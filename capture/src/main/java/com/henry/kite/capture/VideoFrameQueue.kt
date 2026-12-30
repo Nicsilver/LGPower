@@ -1,8 +1,8 @@
 package com.henry.kite.capture
 
 /**
- * Keeps the receiver's H.264 reference chain valid if the encoder outruns the
- * sender. After a dropped access unit, resume at the next keyframe.
+ * Keeps the reference chain valid if the encoder outruns the sender: after a dropped access unit,
+ * resume at the next keyframe.
  */
 internal class VideoFrameQueue(
     private val enqueue: (EncodedFrame) -> Boolean,

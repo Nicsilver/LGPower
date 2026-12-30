@@ -3,14 +3,11 @@ package com.henry.kite.airplay.discovery
 /**
  * The `features` TXT value, which tells a sender what the receiver will accept.
  *
- * The wire format is either a single hex word or two comma-separated words holding
- * the low and high halves of a 64-bit mask, low first:
+ * Wire format: one hex word, or two comma-separated words with the low and high halves
+ * of a 64-bit mask, low first (`features=0x5A7FFFF7,0x1E`).
  *
- *     features=0x5A7FFFF7,0x1E
- *
- * Bit meanings come from community reverse engineering (pyatv's `AirPlayFlags`,
- * the openairplay notes, and the emanuelb AirPlay spec). Bits this project acts on
- * are the ones below; anything unnamed is still available through [raw].
+ * Bit meanings come from community reverse engineering (pyatv's `AirPlayFlags`, the
+ * openairplay notes, the emanuelb spec). Unnamed bits remain available through [raw].
  */
 @JvmInline
 value class FeatureFlags(val raw: Long) {
@@ -20,46 +17,35 @@ value class FeatureFlags(val raw: Long) {
     // Content types
     val supportsVideo: Boolean get() = has(0)
     val supportsPhoto: Boolean get() = has(1)
-    val supportsVideoFairPlay: Boolean get() = has(2)
-    val supportsVideoVolumeControl: Boolean get() = has(3)
     val supportsVideoHttpLiveStreams: Boolean get() = has(4)
 
     /** Bit 7. Without this the receiver will not take a mirroring session. */
     val supportsScreenMirroring: Boolean get() = has(7)
-    val supportsScreenRotate: Boolean get() = has(8)
     val supportsAudio: Boolean get() = has(9)
 
     /** Bit 12. AES-GCM stream encryption; present on receivers that also do HAP. */
     val supportsAesGcm: Boolean get() = has(12)
-    val hasMfiHardware: Boolean get() = has(14)
 
     /**
-     * Bit 14. FairPlay SAP (`/fp-setup`), doubletake's `FeatureFPSAP25` and
-     * pyatv's `Authentication_4`. Receivers that omit this bit answer
-     * `/fp-setup` with 404 even when they implement HAP pairing and AirPlay 2
-     * (Samsung/LG Tizen/webOS TVs are the common example).
+     * Bit 14. FairPlay SAP (`/fp-setup`), doubletake's `FeatureFPSAP25` / pyatv's
+     * `Authentication_4`. Receivers that omit it answer `/fp-setup` with 404 even with HAP
+     * pairing and AirPlay 2 (e.g. Samsung/LG Tizen/webOS TVs).
      */
     val supportsFairPlaySap: Boolean get() = has(14)
 
-    val hasMfiSoftFairPlay: Boolean get() = has(15)
-
-    // Screen-audio codec bits follow doubletake/Schwupp and the receiver
-    // feature tables (bits 18..21 = PCM, ALAC, AAC-LC, AAC-ELD). The old
-    // ordering here (19/20/21) was off by one; LG advertises all four anyway,
-    // but the per-codec checks below need the real positions.
+    // Screen-audio codec bits: 18 PCM, 19 ALAC, 20 AAC-LC, 21 AAC-ELD (doubletake/Schwupp;
+    // the old 19/20/21 ordering here was off by one).
     val receivesAudioPcm: Boolean get() = has(18)
     val receivesAudioAlac: Boolean get() = has(19)
     val receivesAudioAacLc: Boolean get() = has(20)
     val receivesAudioAacEld: Boolean get() = has(21)
-    val supportsUnencryptedAudio: Boolean get() = has(23)
 
     /** Bit 26. Third-party receivers set this even when they copy modern bits. */
     val thirdPartyPairing: Boolean get() = has(26)
 
     /**
-     * Third-party marker used by doubletake (`featureThirdPartyReceiverMask`):
-     * bit 26 or the UnifiedPairSetup/MFi bit 51. Such receivers keep the
-     * legacy media-first SETUP dialect even when they support HAP.
+     * doubletake `featureThirdPartyReceiverMask`: bit 26 or UnifiedPairSetup/MFi bit 51.
+     * Such receivers keep the legacy media-first SETUP dialect even with HAP support.
      */
     val isThirdPartyReceiver: Boolean get() = thirdPartyPairing || supportsUnifiedPairSetupAndMfi
 
@@ -71,7 +57,6 @@ value class FeatureFlags(val raw: Long) {
     val isThirdPartyTv: Boolean get() = isThirdPartyReceiver && has(49)
 
     val supportsUnifiedMediaControl: Boolean get() = has(38)
-    val supportsBufferedAudio: Boolean get() = has(40)
 
     /** Bit 41. PTP timing instead of the older NTP-style clock. */
     val supportsPtp: Boolean get() = has(41)
@@ -87,9 +72,8 @@ value class FeatureFlags(val raw: Long) {
     val supportsHomeKitPairingAndAccessControl: Boolean get() = has(46)
 
     /**
-     * Bits 38/43/46/48. Any of Apple's CoreUtils capabilities makes an
-     * encrypted HAP session use the pair-verify shared secret for media
-     * (ChaCha20-Poly1305) instead of FairPlay/AES.
+     * Bits 38/43/46/48. Any CoreUtils capability makes an encrypted HAP session use the
+     * pair-verify shared secret for media (ChaCha20-Poly1305) instead of FairPlay/AES.
      */
     val supportsCoreUtilsPairing: Boolean
         get() = supportsUnifiedMediaControl || supportsSystemPairing ||
@@ -102,10 +86,8 @@ value class FeatureFlags(val raw: Long) {
     val supportsUnifiedPairSetupAndMfi: Boolean get() = has(51)
 
     /**
-     * True when the receiver speaks the first-party CoreUtils/HAP profile
-     * directly, which selects `X-Apple-HKP: 4/5` pairing and the PD-mixed
-     * stream key. Third-party receivers retain HKP type 3 even when they copy
-     * the modern feature bits (doubletake's `usesModernPairing`).
+     * True for first-party CoreUtils/HAP receivers, selecting `X-Apple-HKP: 4/5` pairing and
+     * the PD-mixed stream key. Third-party receivers retain HKP 3 even with modern bits.
      */
     val usesModernPairing: Boolean
         get() = (
@@ -114,10 +96,7 @@ value class FeatureFlags(val raw: Long) {
             ) &&
             !thirdPartyPairing && !supportsUnifiedPairSetupAndMfi
 
-    /**
-     * True when the HAP path in [PairingPath.HAP] applies. Any one of these bits
-     * is enough in practice; receivers are inconsistent about which they set.
-     */
+    /** True when [PairingPath.HAP] applies; any one of these bits suffices in practice. */
     val supportsUnifiedPairSetup: Boolean
         get() = supportsUnifiedPairSetupAndMfi ||
             supportsCoreUtilsPairingAndEncryption ||

@@ -22,16 +22,11 @@ import java.net.InetSocketAddress
 import java.net.Socket
 
 /**
- * The receiver's event channel (doubletake event_channel.go): after the control
- * SETUP the receiver publishes an `eventPort` and the sender connects to it.
- * The channel carries RTSP-style receiver commands inside HAP-encrypted frames,
- * with the key directions REVERSED relative to the control channel — receiver
- * commands arrive under the Events-Write key and sender acknowledgements go
- * back under the Events-Read key.
- *
- * The only command that affects us is `updateTimingPeerInfo`, which re-anchors
- * the PTP clock after a timing-peer change; everything else is acknowledged
- * with an empty 200 so the receiver keeps the session healthy.
+ * The receiver's event channel (doubletake event_channel.go): after control SETUP the receiver
+ * publishes `eventPort` and the sender connects. RTSP-style commands arrive inside HAP-encrypted
+ * frames with key directions REVERSED from the control channel (commands under Events-Write,
+ * acknowledgements under Events-Read). Only `updateTimingPeerInfo` (PTP re-anchor) matters;
+ * everything else (including LG volume pushes) is acknowledged with an empty 200.
  */
 class EventChannel private constructor(
     private val socket: Socket,
@@ -48,9 +43,8 @@ class EventChannel private constructor(
     var trace: (String) -> Unit = { Log.d(TAG, it) }
 
     /**
-     * Receiver commands other than `updateTimingPeerInfo`. LG sends its volume
-     * state here as `{type, value: {volume, isMuted}}`; macOS sends
-     * `updateTimingPeerInfo`. Always acknowledged with 200 regardless.
+     * Receiver commands other than `updateTimingPeerInfo`; LG sends volume state here. Always
+     * acknowledged with 200.
      */
     var onCommand: ((PlistValue.Dict) -> Unit)? = null
 
@@ -165,9 +159,8 @@ class EventChannel private constructor(
     )
 
     /**
-     * Pulls one complete RTSP-style request off [pending]; null while the
-     * buffer holds less than a full request. Anything after the blank line (a
-     * piped-in next request) is carried back in [ParsedRequest.trailing].
+     * Pulls one complete RTSP request off [pending], or null while incomplete; bytes after the
+     * blank line (a piped next request) return in [ParsedRequest.trailing].
      */
     private fun readRequest(pending: StringBuilder): ParsedRequest? {
         val text = pending.toString()
@@ -217,9 +210,8 @@ class EventChannel private constructor(
         private const val TAG_LEN = 16
 
         /**
-         * Connects to the receiver's event port and starts the serve loop that
-         * acknowledges receiver commands. Returns null when the receiver
-         * published no event port.
+         * Connects to the receiver's event port and serves acknowledgements; null when no event
+         * port was published.
          */
         fun connect(
             hostAddress: java.net.InetAddress,

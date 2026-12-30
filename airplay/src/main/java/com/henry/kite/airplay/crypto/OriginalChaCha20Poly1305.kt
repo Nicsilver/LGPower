@@ -5,9 +5,8 @@ import org.bouncycastle.crypto.params.KeyParameter
 
 /**
  * The original (draft-agl) ChaCha20-Poly1305 AEAD used by AirPlay screen audio
- * ("chacha20-poly1305-64x64"): an 8-byte nonce, a 64-bit block counter, and the
- * Poly1305 key taken from the counter-0 block. Neither Android's nor Bouncy
- * Castle's IETF-only AEADs produce this layout, so the core function lives here.
+ * ("chacha20-poly1305-64x64"): 8-byte nonce, 64-bit block counter, Poly1305 key from the
+ * counter-0 block. Neither Android's nor BouncyCastle's IETF-only AEADs produce this layout.
  */
 class OriginalChaCha20Poly1305(private val key: ByteArray, private val nonce: ByteArray) {
 
@@ -20,16 +19,14 @@ class OriginalChaCha20Poly1305(private val key: ByteArray, private val nonce: By
     fun seal(aad: ByteArray, plaintext: ByteArray): ByteArray = sealRegion(aad, 0, plaintext)
 
     /**
-     * Variant for compound audio payloads whose leading bytes stay clear
-     * (doubletake buildAudioPacketWithClearPrefix): only [plaintext] from
-     * [clearPrefix] onward is... in this port [plaintext] must already be the
-     * protected region; the AAD covers the same header bytes either way.
+     * Variant for compound audio payloads whose leading bytes stay clear (doubletake
+     * `buildAudioPacketWithClearPrefix`): [plaintext] is already the protected region; AAD covers
+     * the same header bytes.
      */
     fun sealRegion(aad: ByteArray, clearPrefix: Int, plaintext: ByteArray): ByteArray {
         require(clearPrefix in 0..plaintext.size) { "clearPrefix out of range" }
         val protected = plaintext.copyOfRange(clearPrefix, plaintext.size)
-        // RFC 2198 keeps its block headers clear; the encrypted region is the
-        // marker + frames laid out in [plaintext] from clearPrefix onward.
+        // RFC 2198 keeps block headers clear; the encrypted region is the marker + frames in [plaintext].
         val out = ByteArray(clearPrefix + protected.size + 16)
         plaintext.copyInto(out, 0, 0, clearPrefix)
         chaCha20XorInto(
@@ -43,13 +40,9 @@ class OriginalChaCha20Poly1305(private val key: ByteArray, private val nonce: By
             1,
         )
 
-        // draft-agl MAC input: aad | zero-pad to 16 | CIPHERTEXT | zero-pad to
-        // 16 | le64(aad.size) | le64(ct.size). All three details are
-        // load-bearing and none are guessable from this code alone: the tag
-        // covers the ciphertext (not the plaintext), the aad region is padded
-        // to the boundary just like the ciphertext, and the sizes are the
-        // unpadded lengths. The reference construction is
-        // aead/chacha20poly1305 — what the receivers interoperate with.
+        // draft-agl MAC input: aad | zero-pad to 16 | CIPHERTEXT | zero-pad to 16 | le64(aad.size) |
+        // le64(ct.size). Load-bearing: the tag covers ciphertext, both regions are padded, and sizes
+        // are unpadded. Reference: aead/chacha20poly1305.
         val aadPad = pad16(aad.size)
         val cipherPad = pad16(protected.size)
         val macData = ByteArray(aad.size + aadPad + protected.size + cipherPad + 16)
@@ -132,11 +125,8 @@ class OriginalChaCha20Poly1305(private val key: ByteArray, private val nonce: By
                 quarterRound(x, 2, 7, 8, 13)
                 quarterRound(x, 3, 4, 9, 14)
             }
-            // The feed-forward adds THIS block's counter words back, not the
-            // initial counter: state[12..13] still holds the initial value, so
-            // adding it would skew word 12 of every block past the first by
-            // (counter - initialCounter) — a corruption invisible to any
-            // payload shorter than 113 bytes.
+            // Feed-forward adds THIS block's counter words, not the initial counter (state[12..13]
+            // still holds it); using it skews word 12 of every block past the first.
             val out = ByteArray(64)
             for (i in 0 until 16) {
                 val base = when (i) {

@@ -7,13 +7,12 @@ import kotlinx.coroutines.flow.asStateFlow
 /**
  * Process-wide status for the Chromecast mirroring session.
  *
- * The service owns the session and publishes here; [CastActivity] and the notification
- * read the same state. Kept separate from [CastController] because Chromecast has no PIN or
- * password handshake and a different set of failure states.
+ * The service publishes here; [CastActivity] and the notification read it. Separate from
+ * [CastController] because Chromecast has no pairing handshake.
  */
 object ChromecastController {
 
-    /** One snapshot of the Chromecast session's state. */
+    /** One snapshot of the session's state. */
     data class Status(
         val active: Boolean = false,
         val message: String = "Ready to mirror this phone with Chromecast.",

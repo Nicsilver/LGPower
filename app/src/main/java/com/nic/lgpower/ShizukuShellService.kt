@@ -5,34 +5,21 @@ import androidx.annotation.Keep
 import java.util.concurrent.TimeUnit
 
 /**
- * Shizuku UserService used by the optional "System logs (Shizuku)" feature.
+ * Shizuku UserService for the optional "System logs (Shizuku)" feature: runs read-only
+ * diagnostics commands inside a dedicated `app_process` as the ADB shell UID (2000) or root,
+ * started by Shizuku's server rather than as a manifest Service.
  *
- * Shizuku instantiates this class from our APK inside a dedicated `app_process` that runs
- * with the ADB shell UID (2000), or root (0) if the user started Shizuku as root. It is not
- * an Android Service component (no manifest entry is needed): Shizuku's server creates the
- * process and loads the class. Binder calls are limited to read-only diagnostics commands:
- * `logcat -d`, `dumpsys`, `ip -s link` and `getprop`.
- *
- * Output never travels back in one large Binder reply (that would hit the ~1 MB Binder
- * transaction limit for a 30k-line system logcat). [run] keeps the captured output in
- * memory bounded by `maxBytes` and returns small key=value metadata; the app then pulls
- * the bytes in chunks through [readChunk].
- *
- * The service is bound once per export with `daemon(false)` and removed in the export's
- * `finally` block; Shizuku then calls [destroy], which exits this process so no shell
- * `app_process` is left behind.
+ * Output stays in memory bounded by `maxBytes` and is pulled in chunks via [readChunk], since
+ * a large Binder reply would hit the ~1 MB transaction limit. The export removes the service
+ * in `finally`; [destroy] exits this process so no shell `app_process` is left behind.
  */
 @Keep
 class ShizukuShellService : IShizukuShellService.Stub {
 
-    /** Required by Shizuku (used by Shizuku pre-v13, which cannot pass a Context). */
+    /** Required by Shizuku pre-v13, which cannot pass a Context. */
     constructor() : super()
 
-    /**
-     * Preferred constructor on Shizuku v13+. The Context is a package context created by
-     * Shizuku; this service does not rely on it, but the constructor must exist and be
-     * kept for R8.
-     */
+    /** Preferred on Shizuku v13+; the supplied package Context is unused but kept for R8. */
     @Keep
     @Suppress("UNUSED_PARAMETER")
     constructor(context: Context) : super()
@@ -56,8 +43,7 @@ class ShizukuShellService : IShizukuShellService.Stub {
                 error = "empty command"
             } else {
                 val builder = ProcessBuilder(SHELL, "-c", cmd).redirectErrorStream(true)
-                // UserService processes are plain app_process children; make sure the standard
-                // Android binary directories are on PATH even if the inherited environment is bare.
+                // UserService children can inherit a bare environment; add the standard bin dirs.
                 val env = builder.environment()
                 val currentPath = env["PATH"].orEmpty()
                 if (currentPath.split(':').none { it == "/system/bin" }) {
@@ -80,7 +66,7 @@ class ShizukuShellService : IShizukuShellService.Stub {
                             }
                         }
                     } catch (_: Throwable) {
-                        // Process killed on timeout or stream closed; partial output is kept.
+                        // Process killed or stream closed; partial output is kept.
                     }
                 }, "lgpower-shizuku-output").also {
                     it.isDaemon = true
@@ -93,9 +79,8 @@ class ShizukuShellService : IShizukuShellService.Stub {
                     timedOut = true
                     destroyProcess(started)
                 }
-                // The pipe normally closes as soon as the process (and its children) exit.
-                // If a grandchild still holds the pipe open, stop waiting on it: the reader
-                // is a daemon, and closing the stream unblocks it.
+                // The pipe closes when the process (and its children) exit. If a grandchild holds
+                // it open, don't wait forever: close the stream to unblock the daemon reader.
                 reader.join(1_500L)
                 if (reader.isAlive) {
                     runCatching { started.inputStream.close() }
@@ -106,7 +91,7 @@ class ShizukuShellService : IShizukuShellService.Stub {
         } catch (t: Throwable) {
             error = "${t.javaClass.simpleName}: ${t.message ?: "no detail"}"
             if (process != null && reader != null) {
-                // Make sure a failed/timed-out command cannot keep running.
+                // Don't leave a failed/timed-out command running.
                 destroyProcess(process)
             }
         } finally {
@@ -145,8 +130,7 @@ class ShizukuShellService : IShizukuShellService.Stub {
     }
 
     override fun destroy() {
-        // Shizuku sends this reserved transaction when the app removes the UserService.
-        // Exit the app_process; otherwise the shell process would stay alive as an orphan.
+        // Shizuku calls this when removing the UserService; exit or the process stays as an orphan.
         lastOutput = ByteArray(0)
         System.exit(0)
     }

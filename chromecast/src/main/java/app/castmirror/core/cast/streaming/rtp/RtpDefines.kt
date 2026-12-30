@@ -33,14 +33,9 @@ object RtpDefines {
     /** Size of the adaptive-latency extension: two big-endian uint16s. */
     const val ADAPTIVE_LATENCY_HEADER_SIZE = 4
 
-    /**
-     * 23. libcast **always** reserves the adaptive-latency bytes when sizing payload chunks, even
-     * on the overwhelming majority of packets that do not carry the extension, so that
-     * `computeNumberOfPackets` agrees between the packet-0 and packet-N paths.
-     */
+    /** 23. libcast always reserves the adaptive-latency bytes when chunking so packet counts agree. */
     const val MAX_RTP_HEADER_SIZE = BASE_RTP_HEADER_SIZE + ADAPTIVE_LATENCY_HEADER_SIZE
 
-    /** Adaptive-latency extension type id. */
     const val ADAPTIVE_LATENCY_EXTENSION_TYPE = 1
 
     /** Width of the extension "data size" field, in bits. */
@@ -68,59 +63,45 @@ object RtpDefines {
  * agree between the OFFER and the RTP header.
  */
 object RtpPayloadTypes {
-    /** Opus audio. */
     const val AUDIO_OPUS = 96
 
-    /** AAC audio. */
     const val AUDIO_AAC = 97
 
-    /** 16-bit PCM audio. */
     const val AUDIO_PCM16 = 98
 
-    /** Unspecified/remote audio. */
     const val AUDIO_VARIOUS = 99
 
-    /** VP8 video (shared with VP9). */
     const val VIDEO_VP8 = 100
 
-    /** H.264 video (shared with HEVC). */
     const val VIDEO_H264 = 101
 
-    /** Unspecified/remote video. */
     const val VIDEO_VARIOUS = 102
 
     /**
-     * VP9 video — **but openscreen and GMS disagree**, so pick by profile.
-     *
-     * `rtp_defines.h` names the constant `kVideoVp9 = 103`, yet
-     * `GetPayloadType(VideoCodec::kVp9)` in `rtp_defines.cc` deliberately returns `kVideoVp8`
-     * (100) with the comment "VP8 and VP9 share the same payload type". GMS, on the other hand,
-     * sends **103** for its second video stream. Use [forCodec] for the openscreen dialect and
-     * [forCodecGms] for the GMS dialect.
+     * VP9 video — openscreen and GMS disagree. `kVideoVp9 = 103`, but openscreen's
+     * `GetPayloadType(kVp9)` returns `kVideoVp8` (100) since "VP8 and VP9 share the same payload
+     * type"; GMS sends 103 for its second video stream. Use [forCodec] for openscreen, [forCodecGms]
+     * for GMS.
      */
     const val VIDEO_VP9_CANONICAL = 103
 
     /** What openscreen's `GetPayloadType` actually returns for VP9: VP8's value. */
     const val VIDEO_VP9_OPENSCREEN = VIDEO_VP8
 
-    /** AV1 video. */
     const val VIDEO_AV1 = 104
 
     /**
      * Audio payload type demanded by some Android-TV receivers regardless of codec.
-     *
-     * SPEC-UNVERIFIED: which firmwares still require this is unknown — Google's own TODO
-     * (issuetracker.google.com/184438154) says they have lost track (spec §3.3, §10.2, §11 item 3).
+     * SPEC-UNVERIFIED: which firmwares still require it is unknown (openscreen TODO,
+     * issuetracker.google.com/184438154).
      */
     const val AUDIO_HACK_FOR_ANDROID_TV = 127
 
     /**
      * Video payload type demanded by some Android-TV receivers regardless of codec.
      *
-     * Note the collision with [AUDIO_OPUS]: with the hack enabled, audio/video routing depends on
-     * the flag being set consistently on both ends, which is why openscreen keeps
-     * `use_android_rtp_hack` as one session-wide boolean.
-     *
+     * Collides with [AUDIO_OPUS], so audio/video routing depends on the flag being set
+     * consistently on both ends (openscreen keeps one session-wide `use_android_rtp_hack`).
      * SPEC-UNVERIFIED: see [AUDIO_HACK_FOR_ANDROID_TV].
      */
     const val VIDEO_HACK_FOR_ANDROID_TV = 96
@@ -131,16 +112,10 @@ object RtpPayloadTypes {
     /** Video payload types accepted by `IsRtpPayloadType`. */
     val VIDEO_RANGE = VIDEO_VP8..VIDEO_AV1
 
-    /** True if [pt] is a payload type libcast would accept in an OFFER. */
     fun isValid(pt: Int): Boolean =
         pt in AUDIO_RANGE || pt in VIDEO_RANGE || pt == AUDIO_HACK_FOR_ANDROID_TV
 
-    /**
-     * Maps a codec name to its payload type.
-     *
-     * @param codecName one of the OFFER `codecName` values.
-     * @param androidTvHack when true, returns the Android-TV quirk values instead.
-     */
+    /** Maps an OFFER codec name to its payload type; `androidTvHack` returns the quirk values. */
     fun forCodec(codecName: String, androidTvHack: Boolean = false): Int {
         val audio = codecName in AUDIO_CODECS
         if (androidTvHack) return if (audio) AUDIO_HACK_FOR_ANDROID_TV else VIDEO_HACK_FOR_ANDROID_TV
@@ -157,13 +132,9 @@ object RtpPayloadTypes {
     }
 
     /**
-     * Maps a codec name to the payload type **GMS** would use for a non-primary stream.
-     *
-     * GMS's assignment is positional rather than per-codec: the first audio stream gets 127 and
-     * the first video stream gets 96 regardless of codec (see
-     * [AUDIO_HACK_FOR_ANDROID_TV] / [VIDEO_HACK_FOR_ANDROID_TV]). Its *second* video stream —
-     * VP9, or HEVC behind the phone-to-phone flag — is hard-coded to 103, i.e. openscreen's
-     * `kVideoVp9` constant rather than the value `GetPayloadType` computes.
+     * Maps a codec to the payload type **GMS** uses: the first audio/video streams get the quirk
+     * values (127/96), while its second video stream (VP9, or HEVC behind the phone-to-phone flag)
+     * is hard-coded to 103.
      */
     fun forCodecGms(codecName: String): Int = when (codecName) {
         "vp9", "hevc" -> VIDEO_VP9_CANONICAL

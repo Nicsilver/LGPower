@@ -16,19 +16,14 @@ import kotlin.concurrent.thread
 import android.media.AudioFormat as AndroidAudioFormat
 
 /**
- * Captures playback audio and emits AAC-ELD frames with the bundled software
- * FDK-AAC encoder (no MediaCodec AAC-ELD support required).
+ * Captures playback audio and emits AAC-ELD frames with the bundled software FDK-AAC encoder (no
+ * MediaCodec ELD support required).
  *
- * AirPlay mirroring audio on LG's receiver is only audible as AAC-ELD
- * (ct=8, 480 samples/frame, 44.1 kHz stereo). Phones without a vendor
- * MediaCodec ELD encoder previously fell back to ALAC, which the TV accepts
- * from the protocol but never renders. This encoder produces exactly the
- * configuration LG plays: AOT 39, 256 kbps, TT_MP4_RAW, SBR off, ASC f8e85000.
- *
- * Audio comes from [AudioPlaybackCaptureConfiguration] — the same projection
- * grant as the screen capture. Each 480-sample stereo S16LE frame (1920 bytes)
- * is passed to [FdkEldNative] on the reader thread; encoding takes a small
- * fraction of the 10.9 ms frame budget on current ARM cores.
+ * Phones without vendor MediaCodec ELD previously fell back to ALAC, which LG accepts but never
+ * renders. This produces exactly what LG plays: AOT 39, 256 kbps, TT_MP4_RAW, SBR off, ASC
+ * f8e85000. Audio comes from `AudioPlaybackCaptureConfiguration` (same projection grant); each
+ * 480-sample stereo S16LE frame (1920 bytes) goes to [FdkEldNative] on the reader thread, well
+ * inside the 10.9 ms frame budget.
  */
 class FdkEldAudioEncoder(private val projection: MediaProjection) : AudioFrameSource {
 
@@ -115,9 +110,8 @@ class FdkEldAudioEncoder(private val projection: MediaProjection) : AudioFrameSo
         )
 
         val reader = thread(name = "kite-fdk-eld-reader") {
-            // The reader must wake for every 10.9 ms ELD frame. Under a 30 Mbps video
-            // encode its default-priority thread can be scheduled late often enough to
-            // overrun the AudioRecord ring, which is heard as broken audio.
+            // Reader must wake for every 10.9 ms frame; under a 30 Mbps encode a default-priority
+            // thread can be scheduled late enough to overrun the AudioRecord ring.
             runCatching {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
             }
@@ -173,8 +167,7 @@ class FdkEldAudioEncoder(private val projection: MediaProjection) : AudioFrameSo
                         val delivered = trySend(packet)
                         if (delivered.isClosed) break
                         if (delivered.isFailure) {
-                            // The collector (sender thread) fell more than the queue depth
-                            // behind. Never hide this: a dropped frame is an audio hole.
+                            // Collector fell more than the queue depth behind; a dropped frame is an audio hole.
                             framesDropped++
                             if (framesDropped == 1L || framesDropped % 50L == 0L) {
                                 Log.w(
@@ -270,8 +263,8 @@ class FdkEldAudioEncoder(private val projection: MediaProjection) : AudioFrameSo
         const val BIT_RATE = AudioFormat.ELD_BIT_RATE
         const val MIN_BUFFER_FLOOR_BYTES = 4 * 1024
         /**
-         * Eight minimum buffers (~300 ms) of AudioRecord slack: the frame cadence stays
-         * real-time, but a scheduling stall around a screen rotation no longer loses PCM.
+         * Eight minimum buffers (~300 ms) of AudioRecord slack so a scheduling stall around a
+         * screen rotation does not lose PCM.
          */
         const val BUFFER_SLACK = 8
 

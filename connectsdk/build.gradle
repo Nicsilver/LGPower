@@ -1,10 +1,5 @@
-// Connect SDK Core (Android), vendored from readycast's fork of
-// ConnectSDK/Connect-SDK-Android-Core plus LG's proprietary appcasting (LG Cast)
-// additions. See THIRD_PARTY_NOTICES.md for provenance and licensing (LG
-// proprietary, non-redistributable).
-//
-// The module keeps the upstream source layout (src/, res/, jniLibs/, libs/) so
-// the vendored Java can be compared with readycast's tree.
+// ConnectSDK Core plus LG's proprietary appcasting code, vendored for LG Cast.
+// See THIRD_PARTY_NOTICES.md for provenance and licensing.
 plugins {
     id 'com.android.library'
 }
@@ -18,8 +13,7 @@ android {
         consumerProguardFiles 'consumer-rules.pro'
     }
 
-    // ServiceCommand / Util still reference Apache HTTP classes that only the
-    // legacy library provides on modern Android.
+    // ServiceCommand / Util use the legacy Apache HTTP library.
     useLibrary 'org.apache.http.legacy'
 
     buildFeatures {
@@ -42,21 +36,19 @@ android {
 }
 
 dependencies {
-    // LG's closed-source appcasting core and its GStreamer natives (non-redistributable;
-    // included in this public fork at the maintainer's choice, see THIRD_PARTY_NOTICES.md).
+    // LG's closed-source appcasting core (non-redistributable, see THIRD_PARTY_NOTICES.md).
     implementation files('libs/lgcast-android-lib.jar')
 
     // webOS SSAP socket (WebOSTVServiceSocketClient).
     implementation 'org.java-websocket:Java-WebSocket:1.5.3'
-    // JmDNS is only used by ConnectSDK's AirPlay Zeroconf provider; aligned with
-    // :airplay's newer artifact so the app does not package two JmDNS copies.
+    // AirPlay Zeroconf provider; shared version with :airplay.
     implementation 'org.jmdns:jmdns:3.6.1'
-    // ConnectSDK's AirPlay auth (compiles in this module; unused by LG Cast).
+    // AirPlay auth classes in this module (unused by LG Cast).
     implementation 'com.googlecode.plist:dd-plist:1.23'
     implementation 'com.nimbusds:srp6a:2.1.0'
     implementation 'net.i2p.crypto:eddsa:0.3.0'
-    // NotificationCompat / ContextCompat in the LG pipeline.
+    // AndroidX types used by the LG pipeline.
     implementation 'androidx.core:core:1.12.0'
-    // MirroringServiceIF uses LocalBroadcastManager for pairing/start/stop/error events.
+    // MirroringServiceIF uses LocalBroadcastManager.
     implementation 'androidx.localbroadcastmanager:localbroadcastmanager:1.1.0'
 }

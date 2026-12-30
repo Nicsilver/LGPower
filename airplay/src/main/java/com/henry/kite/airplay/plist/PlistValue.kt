@@ -88,5 +88,3 @@ class PlistDictBuilder {
 }
 
 fun plistDict(block: PlistDictBuilder.() -> Unit): PlistValue.Dict = PlistDictBuilder().apply(block).build()
-
-fun plistDictOf(block: PlistDictBuilder.() -> Unit): PlistValue.Dict = plistDict(block)

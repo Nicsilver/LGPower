@@ -25,47 +25,21 @@ import kotlin.math.roundToInt
 /**
  * LGPower's own 1080p60 H.264 encoder feeding LG's appcasting RTP pipeline.
  *
- * Why this exists: LG's bundled `VideoCaptureIF` (`com.lge.lib.lgcast.func.h`, inspected with
- * javap) records with `MediaRecorder` into an MPEG-TS pipe at a fixed **30 fps**, then parses TS
- * packets/PES/H.264 NALs back out in Java. The appcasting capability and RTP streamer, however,
- * are configured for **60 fps**, and LG chooses a RAM-dependent 1.5-6 Mbps bitrate. That mismatch
- * (30 fps MediaRecorder + TS/PES parser + 60 fps timestamps + low bitrate) shows up as stale blocks
- * and partial-frame artefacts on the TV.
+ * Why: LG's `VideoCaptureIF` records with MediaRecorder at 30 fps and parses MPEG-TS in Java,
+ * while appcasting expects 60 fps and a RAM-dependent 1.5-6 Mbps bitrate; that mismatch causes
+ * stale blocks and partial-frame artefacts. This drives a MediaCodec surface encoder through a
+ * VirtualDisplay on `MirroringService`'s MediaProjection (Android 14+ forbids reusing consent)
+ * and feeds Annex-B units into [MirroringService.injectVideoFrame], keeping LG's RTP + AAC path:
+ *  - H.264 Main, 60 fps, 1 s IDR, limited BT.709; 6 Mbps default (CBR for "Resilient", VBR above).
+ *  - GL [LetterboxCompositor] repeat ticker: VirtualDisplay only produces VFR frames on change
+ *    (~36-46 fps) and MTK ignores KEY_REPEAT_PREVIOUS_FRAME_AFTER, starving the TV sink; a 60 Hz
+ *    ticker redraws the latest texture with fresh PTS for steady 60 fps and an intact P-chain.
+ *  - Canvas fitted to the TV sink's 1080x1920/1920x1080 bounds, advertised via setExternalSource().
+ *  - SPS/PPS repeated before the first five IDRs (like LG's sender); PTS relative to getStreamStartMs().
+ *  - Rotation rebuilds the encoder and pushes new geometry; GL failure degrades to the direct VFR
+ *    feed; encoder failure reports [Listener.onFailed] for LG's stock 30 fps fallback.
  *
- * Instead, this class drives a MediaCodec surface encoder directly through a VirtualDisplay on the
- * MediaProjection that `MirroringService` already created (Android 14+ forbids reusing the consent
- * Intent for a second projection). It feeds Annex-B access units into the same
- * [MirroringService.injectVideoFrame] hook readycast uses for secondary displays, so the LG
- * appcasting receiver still gets SRTP/RTP + AAC audio from LG's pipeline:
- *
- *  - H.264 Main profile, 60 fps, 6 Mbps default target (1 s IDR, no B-frames; 8/12/16/24 Mbps
- *    selectable), limited-range BT.709 SDR. The 6 Mbps "Resilient" tier asks for CBR so packet
- *    rate stays smooth instead of bursting a huge VBR keyframe at once; the other tiers keep
- *    VBR and serve as the A/B comparison. Appcasting is unretransmitted SRTP/UDP, so fewer
- *    packets per frame directly means fewer damaged frames on the TV;
- *  - a GL [LetterboxCompositor] repeat feed between the VirtualDisplay and the encoder input surface:
- *    the VirtualDisplay only delivers frames when the screen changes (VFR, often ~36-46 fps while
- *    scrolling) and MTK's encoder ignores `KEY_REPEAT_PREVIOUS_FRAME_AFTER`, which starved the TV
- *    appcasting sink (GStreamer "video underrun!", missing reference macroblocks). The compositor's
- *    GL-thread ticker redraws the latest captured texture at a steady 60 Hz, inserting duplicate
- *    frames with fresh monotonic presentation timestamps so MediaCodec emits a steady 60 fps
- *    access-unit stream and the P-frame chain stays intact;
- *  - canvas fitted to the TV sink's 1080x1920 portrait / 1920x1080 landscape bounds and the phone
- *    display's current aspect (e.g. 864x1920 on a 1080x2400 portrait phone), advertised to the TV
- *    through `MirroringService.setExternalSource(...)` before PLAY;
- *  - SPS/PPS cached and repeated before the first few IDRs (matching LG's stock
- *    VideoCaptureIF, which sends them on the first five IDRs); every access unit is Annex-B;
- *  - presentation timestamps relative to `MirroringService.getStreamStartMs()`;
- *  - rotation rebuilds the encoder and pushes a new video capability (SET_PARAMETER) to the TV;
- *  - fallbacks: if EGL/GLES setup fails the VirtualDisplay feeds the encoder directly (the original
- *    VFR path, so LG Cast still works); if the GL feed fails or stalls mid-session the encoder
- *    degrades to that direct feed; if the encoder itself fails, [Listener.onFailed] lets
- *    [LgCastService] fall back to LG's stock 30 fps MediaRecorder capture;
- *  - failures that the direct feed cannot absorb are reported through [Listener.onFailed] so
- *    [LgCastService] can fall back to LG's stock `VideoCaptureIF` without ending the session.
- *
- * All listener callbacks run on the encoder thread; [LgCastService] marshals them to the main
- * thread before touching UI state.
+ * Listener callbacks run on the encoder thread; [LgCastService] marshals them to main.
  */
 internal class LgExternalVideo(
     context: Context,
@@ -92,7 +66,6 @@ internal class LgExternalVideo(
         val displayHeight: Int,
         val densityDpi: Int,
     ) {
-        val isPortrait: Boolean get() = orientation == "portrait"
         val shortLabel: String get() = "${width}×${height}"
     }
 
@@ -106,7 +79,6 @@ internal class LgExternalVideo(
     private val appContext: Context = context.applicationContext
     private val displayManager: DisplayManager? =
         appContext.getSystemService(DisplayManager::class.java)
-    private val densityDpi: Int = appContext.resources.displayMetrics.densityDpi
 
     @Volatile
     private var running = false
@@ -134,7 +106,6 @@ internal class LgExternalVideo(
     private var healthRunnable: Runnable? = null
     private var pipelineStartedAtMs = 0L
 
-    // Interval statistics for the periodic stats line (reset every STATS_INTERVAL_MS / rotation).
     private var statsLastFramesInjected = 0L
     private var statsLastCompositorCaptured = 0L
     private var statsLastCompositorRendered = 0L
@@ -142,14 +113,12 @@ internal class LgExternalVideo(
     private var statsLastCompositorCoalesced = 0L
     private val ptsGaps = PtsGapTracker()
 
-    // H.264 Annex-B state.
     private var sps: ByteArray? = null
     private var pps: ByteArray? = null
     private var waitingForKeyFrame = true
     private var paramSetIdrsInjected = 0
     private var lastBuildDropReason: String? = null
 
-    // Presentation timestamps relative to MirroringService.getStreamStartMs().
     private var streamStartMs: Long = 0L
     private var firstPtsUs: Long? = null
     private var firstArrivalElapsedMs: Long = 0L
@@ -157,13 +126,11 @@ internal class LgExternalVideo(
     private var lastRelMs: Long = -1L
     private var lastPtsWarningAtMs: Long = 0L
 
-    // Diagnostics.
     private var framesInjected = 0L
     private var keyFramesInjected = 0L
     private var bytesInjected = 0L
     private val keyFrames = KeyFrameTracker()
-    // Per-interval access-unit sizes: large IDRs/P-frames turn into bursts of UDP packets,
-    // and appcasting cannot retransmit lost ones, so size spikes matter for the TV's decoder.
+    // Per-interval AU sizes matter: large IDRs/P-frames become UDP bursts appcasting cannot retransmit.
     private var intervalFrames = 0L
     private var intervalBytes = 0L
     private var intervalMaxFrameBytes = 0
@@ -211,7 +178,8 @@ internal class LgExternalVideo(
                     "diagnostic=${e.diagnosticInfo}",
                 e,
             )
-            failAndRelease("encoder error: ${e.diagnosticInfo ?: e.message}")
+            val detail = e.diagnosticInfo.takeIf { it.isNotBlank() } ?: e.message ?: "unknown"
+            failAndRelease("encoder error: $detail")
         }
 
         override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
@@ -240,8 +208,7 @@ internal class LgExternalVideo(
                         "rate control fell back to the vendor default",
                 )
             }
-            // Some vendor encoders only expose SPS/PPS in csd-0/csd-1 here instead of a
-            // BUFFER_FLAG_CODEC_CONFIG buffer; cache them so the first IDR can carry them.
+            // Some vendor encoders expose SPS/PPS only in csd-*; cache them for the first IDR.
             if (sps == null || pps == null) {
                 for (key in CSD_KEYS) {
                     val bytes = runCatching {
@@ -255,10 +222,7 @@ internal class LgExternalVideo(
         }
     }
 
-    /**
-     * Starts encoding into LG's external-video sink. Returns false when no projection/layout is
-     * available; asynchronous failures arrive through [Listener.onFailed].
-     */
+    /** Starts encoding into LG's sink; false when no projection/layout, failures via [Listener.onFailed]. */
     fun start(
         projection: MediaProjection?,
         layout: Layout,
@@ -291,8 +255,8 @@ internal class LgExternalVideo(
     }
 
     /**
-     * Stops the encoder and releases the VirtualDisplay/surface. Safe to call from any thread and
-     * more than once; blocks briefly (up to ~1.2 s) when called off the encoder thread.
+     * Stops the encoder and releases the VirtualDisplay/surface. Safe from any thread and more
+     * than once; blocks up to ~1.2 s when called off the encoder thread.
      */
     fun stop() {
         running = false
@@ -323,10 +287,6 @@ internal class LgExternalVideo(
         handler = null
         handlerThread = null
     }
-
-    // ---------------------------------------------------------------------------------------
-    // Pipeline lifecycle (encoder thread)
-    // ---------------------------------------------------------------------------------------
 
     private fun startPipeline(advertised: Layout) {
         if (!running) return
@@ -363,12 +323,10 @@ internal class LgExternalVideo(
                 return
             }
 
-            // Start the codec before EGL/the VirtualDisplay so no input buffer is queued into a
-            // codec that has not started (Chromecast does the same in VideoEncoderFrameSource).
+            // Start the codec before EGL/VirtualDisplay so no buffer is queued into an unstarted codec.
             instance.codec.start()
 
-            // VirtualDisplay → SurfaceTexture → fixed 60 Hz swaps → encoder input surface.
-            // If EGL/GLES setup fails, keep the original direct VirtualDisplay→encoder feed.
+            // VirtualDisplay -> GL repeat ticker -> encoder; GL failure keeps the direct feed.
             val comp = createCompositor(instance.surface, fresh)
             compositor = comp
             feedMode = if (comp != null) FEED_GL_REPEAT else FEED_DIRECT
@@ -424,9 +382,8 @@ internal class LgExternalVideo(
     }
 
     /**
-     * Creates the GL repeat compositor that turns the VirtualDisplay's variable-rate captures into
-     * a steady 60 fps encoder feed. Returns null when EGL/GLES setup fails; the caller then feeds
-     * the VirtualDisplay straight into the encoder (the original VFR path, so LG Cast still works).
+     * Creates the GL repeat compositor for a steady 60 fps feed; null on EGL/GLES failure, which
+     * leaves the caller on the direct feed.
      */
     private fun createCompositor(encoderSurface: Surface, layout: Layout): LetterboxCompositor? {
         return try {
@@ -434,9 +391,7 @@ internal class LgExternalVideo(
                 outputSurface = encoderSurface,
                 encodeWidth = layout.width,
                 encodeHeight = layout.height,
-                // The VirtualDisplay renders at the encode canvas size (same aspect as the display),
-                // so the compositor is a same-size GL bridge: no extra display-composition cost and
-                // no scaling artefacts. Its letterbox fit still protects odd aligned aspects.
+                // VirtualDisplay renders at the canvas size (same aspect); letterbox fit handles odd aspects.
                 initialSourceWidth = layout.width,
                 initialSourceHeight = layout.height,
                 repeatFps = FRAME_RATE,
@@ -536,7 +491,7 @@ internal class LgExternalVideo(
             return
         }
 
-        // The new pipeline is attached to the TV; tear down the old one (its ticker stops here).
+        // New pipeline is attached; tear down the old one (its ticker stops here).
         runCatching { oldCompositor?.release() }
         runCatching { oldCodec.stop() }
         runCatching { oldCodec.release() }
@@ -553,8 +508,7 @@ internal class LgExternalVideo(
         pps = null
         waitingForKeyFrame = true
         paramSetIdrsInjected = 0
-        // The new encoder restarts its presentation clock; delivered-PTS tracking stays continuous
-        // so a large rotation gap is still visible in the session worst-case diagnostics.
+        // New encoder restarts its clock; delivered-PTS tracking stays continuous for rotation gaps.
         ptsGaps.resetEncoderClock()
         resetStatsWindow(SystemClock.elapsedRealtime())
         handler?.let { armHealthCheck(it) }
@@ -580,10 +534,6 @@ internal class LgExternalVideo(
             layout.orientation,
         )
     }
-
-    // ---------------------------------------------------------------------------------------
-    // GL feed health: degrade to the direct VirtualDisplay→encoder path if the ticker dies
-    // ---------------------------------------------------------------------------------------
 
     private fun armHealthCheck(h: Handler) {
         cancelHealthCheck()
@@ -633,10 +583,8 @@ internal class LgExternalVideo(
     }
 
     /**
-     * Runtime fallback for the GL feed: switch the VirtualDisplay from the compositor's input
-     * SurfaceTexture back to the encoder input surface directly. The TV keeps receiving frames (at
-     * the VirtualDisplay's variable rate, which is still better than a frozen or stock 30 fps
-     * stream) until the session ends. A failure here reports through onFailed → stock fallback.
+     * Runtime GL fallback: re-attach the VirtualDisplay to the encoder surface (VFR, better than
+     * frozen); failure reports through onFailed -> stock fallback.
      */
     private fun degradeToDirectLocked(reason: String) {
         val comp = compositor ?: return
@@ -649,8 +597,7 @@ internal class LgExternalVideo(
             return
         }
         try {
-            // Detach the VirtualDisplay and stop the GL ticker before re-attaching it to the encoder
-            // surface, so the two producers never write into the same encoder BufferQueue at once.
+            // Detach first so the GL ticker and direct feed never share the encoder BufferQueue.
             vd.setSurface(null)
         } catch (e: Throwable) {
             Log.e(TAG, "external video: could not detach VirtualDisplay from GL input surface", e)
@@ -711,8 +658,7 @@ internal class LgExternalVideo(
             runCatching { vd.release() }
         }
         virtualDisplay = null
-        // Stop the repeat ticker/GL context before stopping the encoder; release() is bounded so a
-        // blocked swap cannot hang teardown (stopping the codec afterwards unblocks it).
+        // Stop the ticker before the encoder; release() is bounded so a blocked swap cannot hang.
         compositor?.let { comp -> runCatching { comp.release() } }
         compositor = null
         codec?.let { c ->
@@ -746,15 +692,9 @@ internal class LgExternalVideo(
         )
     }
 
-    // ---------------------------------------------------------------------------------------
-    // Encoder configuration
-    // ---------------------------------------------------------------------------------------
-
     /**
-     * Tries a ladder of reasonable H.264 configurations and returns the first one the vendor
-     * encoder accepts. In low-burst mode CBR comes first, then the standard VBR attempts; any
-     * rejected configuration falls through to the next one. Main/4.2/limited-BT.709 first, then
-     * progressively safer fallbacks.
+     * Tries the bitrate and format ladders and returns the first configuration the vendor encoder
+     * accepts; rejected attempts fall through to progressively safer ones.
      */
     private fun createEncoder(layout: Layout, requestedBitrate: Int): EncoderInstance? {
         for (bitrate in bitrateLadder(requestedBitrate)) {
@@ -786,23 +726,6 @@ internal class LgExternalVideo(
         }
         return null
     }
-
-    private fun bitrateLadder(requested: Int): List<Int> =
-        listOf(
-            requested,
-            24_000_000,
-            16_000_000,
-            12_000_000,
-            8_000_000,
-            6_000_000,
-        )
-            .filter { it <= requested && it >= 6_000_000 }
-            .distinct()
-            .sortedDescending()
-
-    // ---------------------------------------------------------------------------------------
-    // Frame parsing / injection
-    // ---------------------------------------------------------------------------------------
 
     private fun handleOutputBuffer(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
         if (info.size <= 0) return
@@ -867,7 +790,6 @@ internal class LgExternalVideo(
         logStatsIfDue(now, ptsMs)
     }
 
-    /** Resets the per-interval counters used by the periodic stats line. */
     private fun resetStatsWindow(nowElapsedMs: Long) {
         val compStats = compositor?.snapshot()
         lastStatsAtMs = nowElapsedMs
@@ -885,10 +807,8 @@ internal class LgExternalVideo(
     }
 
     /**
-     * Periodic diagnostics: delivered fps, capture fps, ticker duplicates/coalesced captures, GL
-     * failures and the worst PTS gaps in the interval. In `mode=gl60` a healthy loop looks like
-     * `deliveredFps≈60 renderedFps≈60 captureFps≈30-45 dup≈20-30` (static/moving mix);
-     * in `mode=direct` only the delivered/capture-independent fields are available.
+     * Periodic diagnostics. Healthy `mode=gl60`: `deliveredFps≈60 renderedFps≈60 captureFps≈30-45
+     * dup≈20-30`; `mode=direct` omits GL fields.
      */
     private fun logStatsIfDue(nowElapsedMs: Long, lastPtsMs: Long) {
         if (nowElapsedMs - lastStatsAtMs < STATS_INTERVAL_MS) return
@@ -943,8 +863,8 @@ internal class LgExternalVideo(
     }
 
     /**
-     * Builds one Annex-B access unit. Parameter sets are stripped and re-inserted before every
-     * IDR; delta frames are held back until an IDR with SPS/PPS has gone out.
+     * Builds one Annex-B access unit: parameter sets re-inserted before early IDRs; delta frames
+     * wait for an IDR with SPS/PPS.
      */
     private fun buildAccessUnit(nals: List<ByteArray>, isKeyFrame: Boolean): ByteArray? {
         lastBuildDropReason = null
@@ -983,9 +903,7 @@ internal class LgExternalVideo(
         if (key) {
             val cachedSps = sps
             val cachedPps = pps
-            // LG's stock VideoCaptureIF sends its cached SPS/PPS ahead of the first five IDRs
-            // only; repeating them on every IDR is not what the receiver sees from its own
-            // sender. The RTP setup's codec_data already carries the parameter sets.
+            // LG's sender repeats SPS/PPS only before the first five IDRs; codec_data carries them.
             val includeParamSets = paramSetIdrsInjected < PARAM_SET_IDR_COUNT
             if (includeParamSets && (cachedSps == null || cachedPps == null)) {
                 lastBuildDropReason =
@@ -1108,12 +1026,8 @@ internal class LgExternalVideo(
     }
 
     /**
-     * Converts encoder PTS (arbitrary monotonic clock) into milliseconds relative to
-     * `MirroringService.getStreamStartMs()`. Using the first frame's PTS as the base makes this
-     * independent of whether MediaCodec timestamps use CLOCK_MONOTONIC or CLOCK_BOOTTIME; the
-     * initial offset captures the encoder startup delay relative to PLAY. A PTS jump/restart
-     * (e.g. after an encoder rebuild) continues at frame pace instead of producing a huge or
-     * backwards RTP timestamp.
+     * Converts encoder PTS into ms relative to `getStreamStartMs()`. First-frame base is clock-
+     * independent (MONOTONIC vs BOOTTIME); PTS jumps/restarts continue at frame pace.
      */
     private fun nextPtsMs(framePtsUs: Long, arrivalElapsedMs: Long): Long {
         val first = firstPtsUs
@@ -1132,9 +1046,7 @@ internal class LgExternalVideo(
         val rawRel = (framePtsUs - first) / 1000L
         val arrivalRel = (arrivalElapsedMs - firstArrivalElapsedMs).coerceAtLeast(0L)
         var rel = rawRel
-        // MediaCodec can hand out duplicate PTS for repeated previous frames on a static screen,
-        // and a rebuilt encoder can restart its clock. Keep RTP timestamps strictly increasing
-        // and close to wall-clock pacing when that happens.
+        // Duplicate PTS or a rebuilt encoder clock must not produce backwards/oversized RTP stamps.
         if (rawRel <= lastRelMs || rawRel > arrivalRel + 2_000L) {
             rel = maxOf(lastRelMs + 1L, arrivalRel)
             firstPtsUs = framePtsUs - rel * 1000L
@@ -1172,9 +1084,8 @@ internal class LgExternalVideo(
         private const val KEY_FRAME_INTERVAL_SECONDS = 1
         private const val KEY_INTRA_REFRESH_PERIOD = "intra-refresh-period"
         private const val PARAM_SET_IDR_COUNT = 5
-        // Vendor C2 encoders (MTK's c2.mtk.avc.encoder logs "no c2 equivalents for
-        // repeat-previous-frame-after") ignore this key, so the GL repeat ticker is the real steady
-        // 60 fps source. Kept only as a safety net for the direct-feed fallback / other SoCs.
+        // MTK C2 encoders ignore repeat-previous-frame-after, so the GL ticker is the real 60 fps
+        // source; kept as a safety net for the direct-feed fallback and other SoCs.
         private const val REPEAT_PREVIOUS_FRAME_AFTER_US = 100_000L
         private const val STATS_INTERVAL_MS = 5_000L
         private const val VIRTUAL_DISPLAY_NAME = "LGPower-LGCast"
@@ -1196,9 +1107,7 @@ internal class LgExternalVideo(
         private val CSD_KEYS = listOf("csd-0", "csd-1", "csd-2")
 
         /**
-         * Current display geometry fitted into the TV sink's portrait/landscape bounds without
-         * upscaling. The VirtualDisplay scales the mirrored phone content to fill this canvas
-         * (same aspect as the display), so `activeWidth/activeHeight == width/height`.
+         * Display geometry fitted into the TV sink's portrait/landscape bounds without upscaling.
          */
         fun computeLayout(context: Context): Layout? {
             val app = context.applicationContext
@@ -1226,26 +1135,20 @@ internal class LgExternalVideo(
             )
         }
 
+        private fun bitrateLadder(requested: Int): List<Int> =
+            listOf(requested, 24_000_000, 16_000_000, 12_000_000, 8_000_000, 6_000_000)
+                .filter { it <= requested && it >= 6_000_000 }
+                .distinct()
+                .sortedDescending()
+
         /**
-         * Quick configure-only probe used before asking LG's service to start: if the phone has no
-         * usable H.264 surface encoder for the target geometry, LgCastService starts LG's stock
-         * MediaRecorder path from the beginning instead of failing after the TV has started.
+         * Configure-only probe before starting LG's service: if no H.264 surface encoder accepts
+         * the geometry, LgCastService uses stock MediaRecorder from the start.
          */
         fun probeEncoder(layout: Layout, bitrateBps: Int, lowBurst: Boolean = false): Boolean {
             if (layout.width <= 0 || layout.height <= 0 || bitrateBps <= 0) return false
             var lastError: String? = null
-            val ladder = listOf(
-                bitrateBps,
-                24_000_000,
-                16_000_000,
-                12_000_000,
-                8_000_000,
-                6_000_000,
-            )
-                .filter { it <= bitrateBps && it >= 6_000_000 }
-                .distinct()
-                .sortedDescending()
-            for (bitrate in ladder) {
+            for (bitrate in bitrateLadder(bitrateBps)) {
                 for ((label, format) in formatAttempts(layout, bitrate, lowBurst)) {
                     var codec: MediaCodec? = null
                     try {
@@ -1273,11 +1176,8 @@ internal class LgExternalVideo(
         }
 
         /**
-         * Shared encoder configuration ladder for both the preflight probe and the live encoder.
-         * Low-burst mode (the 6 Mbps resilient tier) asks for CBR before falling back to VBR so
-         * packet rate stays smooth; all attempts use Main/4.2, 1 s IDR, no B-frames and BT.709
-         * limited range. `intra-refresh-period` is deliberately not enabled: MTK C2 exposes the
-         * key, but the TV appcasting receiver's handling of intra-refresh streams is unverified.
+         * Shared encoder ladder. Low-burst asks for CBR first; attempts start at Main/4.2 + BT.709
+         * and drop constraints; `intra-refresh-period` is off (TV handling unverified).
          */
         private fun formatAttempts(
             layout: Layout,
@@ -1297,22 +1197,13 @@ internal class LgExternalVideo(
                     setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, REPEAT_PREVIOUS_FRAME_AFTER_US)
                 }
 
-            fun MediaFormat.main42Vbr() {
+            fun MediaFormat.main42(cbr: Boolean) {
                 setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileMain)
                 setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel42)
                 setInteger(
                     MediaFormat.KEY_BITRATE_MODE,
-                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
-                )
-                setInteger("max-bitrate", bitrateBps)
-            }
-
-            fun MediaFormat.main42Cbr() {
-                setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileMain)
-                setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel42)
-                setInteger(
-                    MediaFormat.KEY_BITRATE_MODE,
-                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
+                    if (cbr) MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
+                    else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
                 )
                 setInteger("max-bitrate", bitrateBps)
             }
@@ -1327,7 +1218,7 @@ internal class LgExternalVideo(
             if (lowBurst) {
                 attempts.add(
                     "main-L4.2-cbr-bt709-limited-lowlatency" to base().apply {
-                        main42Cbr()
+                        main42(cbr = true)
                         limitedBt709()
                         setInteger(MediaFormat.KEY_PRIORITY, 0)
                         setInteger(MediaFormat.KEY_LATENCY, 1)
@@ -1336,14 +1227,14 @@ internal class LgExternalVideo(
                 )
                 attempts.add(
                     "main-L4.2-cbr-bt709-limited" to base().apply {
-                        main42Cbr()
+                        main42(cbr = true)
                         limitedBt709()
                     },
                 )
             }
             attempts.add(
                 "main-L4.2-vbr-bt709-limited-lowlatency" to base().apply {
-                    main42Vbr()
+                    main42(cbr = false)
                     limitedBt709()
                     setInteger(MediaFormat.KEY_PRIORITY, 0)
                     setInteger(MediaFormat.KEY_LATENCY, 1)
@@ -1352,12 +1243,12 @@ internal class LgExternalVideo(
             )
             attempts.add(
                 "main-L4.2-vbr-bt709-limited-filtered" to base().apply {
-                    main42Vbr()
+                    main42(cbr = false)
                     limitedBt709()
                 },
             )
             attempts.add(
-                "main-L4.2-vbr" to base().apply { main42Vbr() },
+                "main-L4.2-vbr" to base().apply { main42(cbr = false) },
             )
             attempts.add(
                 "main-plain" to base().apply {
@@ -1380,12 +1271,9 @@ internal class LgExternalVideo(
 }
 
 /**
- * Tracks keyframe (IDR) interval and size per stats interval and for the whole session.
- *
- * On appcasting's unretransmitted UDP path, a giant VBR IDR is a burst of dozens of packets and
- * error propagation lasts until the next IDR. This tracker lets the stats line show whether the
- * low-burst tier actually shrank keyframes and kept the IDR interval near 1 s. Pure JVM state so
- * it can be unit-tested without a device.
+ * Tracks keyframe (IDR) interval and size per stats interval and for the session. On appcasting's
+ * unretransmitted UDP path a giant VBR IDR is a burst of packets and errors propagate until the
+ * next IDR; this shows whether low-burst shrank keyframes and kept IDRs near 1 s. Pure JVM state.
  */
 internal class KeyFrameTracker {
     data class Snapshot(
@@ -1421,7 +1309,6 @@ internal class KeyFrameTracker {
         if (bytes > sessionMaxBytes) sessionMaxBytes = bytes
     }
 
-    /** Keyframe stats for the current stats interval (cleared after each stats line). */
     fun snapshot(): Snapshot = Snapshot(
         frames = intervalFrames,
         avgBytes = if (intervalFrames > 0) (intervalBytes / intervalFrames).toInt() else 0,
@@ -1429,7 +1316,6 @@ internal class KeyFrameTracker {
         maxIntervalMs = intervalMaxIntervalMs,
     )
 
-    /** Keyframe stats across the whole session (survives interval resets/rotation). */
     fun sessionSnapshot(): Snapshot = Snapshot(
         frames = sessionFrames,
         avgBytes = if (sessionFrames > 0) (sessionBytes / sessionFrames).toInt() else 0,
@@ -1437,7 +1323,6 @@ internal class KeyFrameTracker {
         maxIntervalMs = sessionMaxIntervalMs,
     )
 
-    /** Resets per-interval maxima after a stats line or layout change. */
     fun resetInterval() {
         lastPtsMs = -1L
         intervalFrames = 0
@@ -1446,7 +1331,6 @@ internal class KeyFrameTracker {
         intervalMaxIntervalMs = 0L
     }
 
-    /** Resets everything when the pipeline is released. */
     fun resetAll() {
         resetInterval()
         sessionFrames = 0
@@ -1457,30 +1341,24 @@ internal class KeyFrameTracker {
 }
 
 /**
- * Tracks how evenly the encoder's output PTS and the delivered (RTP) PTS advance.
- *
- * With the GL repeat ticker both should sit around 16-17 ms at 60 fps. A larger interval gap means
- * the encoder stalled, the ticker woke late, or [LgExternalVideo]'s PTS normaliser had to rebase.
- * Pure JVM state so the cadence accounting can be unit-tested without a device.
+ * Tracks how evenly encoder-output PTS and delivered (RTP) PTS advance. With the GL ticker both
+ * should sit around 16-17 ms at 60 fps; a larger gap means a stall, late tick or PTS rebase.
+ * Pure JVM state.
  */
 internal class PtsGapTracker {
     private var lastFramePtsUs = -1L
     private var lastDeliveredPtsMs = 0L
     private var hasDeliveredPts = false
 
-    /** Worst encoder-output PTS gap in the current stats interval. */
     var intervalMaxEncoderGapMs = 0L
         private set
 
-    /** Worst encoder-output PTS gap across the session (including rotation rebuilds). */
     var sessionMaxEncoderGapMs = 0L
         private set
 
-    /** Worst delivered (RTP) PTS gap in the current stats interval. */
     var intervalMaxDeliveredGapMs = 0L
         private set
 
-    /** Worst delivered (RTP) PTS gap across the session. */
     var sessionMaxDeliveredGapMs = 0L
         private set
 
@@ -1502,7 +1380,6 @@ internal class PtsGapTracker {
         hasDeliveredPts = true
     }
 
-    /** Clears the per-interval maxima after a stats line or layout reset. */
     fun resetInterval() {
         intervalMaxEncoderGapMs = 0L
         intervalMaxDeliveredGapMs = 0L
@@ -1513,7 +1390,6 @@ internal class PtsGapTracker {
         lastFramePtsUs = -1L
     }
 
-    /** Forgets both streams when the pipeline is released. */
     fun resetAll() {
         lastFramePtsUs = -1L
         lastDeliveredPtsMs = 0L

@@ -11,24 +11,15 @@ import app.castmirror.util.AppLog
 /**
  * Captures other apps' playback audio off the same [MediaProjection] used for the screen.
  *
- * This is the unprivileged, GrapheneOS-friendly path: `AudioPlaybackCaptureConfiguration` reuses
- * the video projection (no second consent dialog) and needs only the runtime `RECORD_AUDIO`
- * permission — never `CAPTURE_AUDIO_OUTPUT` or `MODIFY_AUDIO_ROUTING`. It captures audio whose
- * usage is [AudioAttributes.USAGE_MEDIA], [AudioAttributes.USAGE_GAME] or
- * [AudioAttributes.USAGE_UNKNOWN]; calls, DRM-protected content and apps that set
- * `allowAudioPlaybackCapture=false` are silent by platform policy, not by anything here.
+ * Unprivileged path: `AudioPlaybackCaptureConfiguration` reuses the video projection and needs
+ * only runtime `RECORD_AUDIO`, never `CAPTURE_AUDIO_OUTPUT`/`MODIFY_AUDIO_ROUTING`. It captures
+ * `USAGE_MEDIA`, `USAGE_GAME` and `USAGE_UNKNOWN` audio; calls, DRM content and apps with
+ * `allowAudioPlaybackCapture=false` stay silent by platform policy.
  *
- * The capture format is fixed at 48 kHz stereo 16-bit PCM, matching the Cast audio timebase and
- * what the AAC/Opus encoder wants. [read] blocks for PCM; the caller (the audio encoder) pumps it
- * into `MediaCodec`.
- *
- * Requires Android 10 (API 29) or newer, where `AudioPlaybackCaptureConfiguration` exists. On
- * older releases [start] throws `UnsupportedOperationException`; callers should catch it and
- * fall back to video-only mirroring.
+ * Fixed format: 48 kHz stereo 16-bit PCM (the Cast audio timebase). Android 10+ only; older
+ * releases throw `UnsupportedOperationException` from [start], so callers fall back to video-only.
  *
  * @param projection the live projection from the video path.
- * @param sampleRate capture sample rate; Cast audio is 48 kHz.
- * @param channelCount 2 for stereo.
  */
 class AudioPlaybackCapture(
     private val projection: MediaProjection,
@@ -44,22 +35,16 @@ class AudioPlaybackCapture(
     ).let { if (it <= 0) sampleRate * channelCount * 2 / 5 else it }
 
     /**
-     * Bytes requested per blocking [read].
-     *
-     * [AudioRecord.read] with a byte array blocks until it has filled the whole array, so this value —
-     * **not** the ring size — decides how long captured PCM sits before the encoder sees it. One
-     * AAC-LC access unit is 1024 samples (~21 ms at 48 kHz), so a single read feeds exactly one
-     * input buffer with minimal delay.
+     * Bytes requested per blocking [read]. `AudioRecord.read` fills the whole array, so this —
+     * not the ring size — decides how long PCM waits before reaching the encoder. One AAC-LC AU
+     * (1024 samples, ~21 ms at 48 kHz) feeds exactly one encoder input buffer.
      */
     val readChunkBytes: Int = AudioCaptureTuning.readChunkBytes(channelCount)
 
     /**
-     * The [AudioRecord] ring buffer.
-     *
-     * This only absorbs scheduling jitter — the reader drains it continuously — so a 2x floor
-     * (about 80 ms at 48 kHz stereo) is plenty of headroom without bloating memory or the codec's
-     * advertised PCM input size. The old 4x (160 ms) buffer, paired with 160 ms blocking reads,
-     * sat directly on the audio latency path.
+     * The [AudioRecord] ring buffer. Only absorbs scheduling jitter (the reader drains it
+     * continuously), so 2x (~80 ms at 48 kHz stereo) suffices; the old 4x/160 ms buffer sat on
+     * the audio latency path.
      */
     val bufferSizeBytes: Int = AudioCaptureTuning.ringBufferBytes(minBufferBytes, readChunkBytes)
 
@@ -69,10 +54,8 @@ class AudioPlaybackCapture(
     private var started = false
 
     /**
-     * Builds and starts the [AudioRecord].
-     *
-     * Must be called after the [MediaProjection] is active. Throws if the record cannot be built
-     * (for example when `RECORD_AUDIO` is not granted); the caller falls back to video-only.
+     * Builds and starts the [AudioRecord] (after the projection is active). Throws if it cannot
+     * be built, e.g. without `RECORD_AUDIO`.
      */
     fun start() {
         check(!started) { "AudioPlaybackCapture already started" }
@@ -116,10 +99,8 @@ class AudioPlaybackCapture(
     }
 
     /**
-     * Reads up to [buffer].size bytes of PCM.
-     *
-     * @return the number of bytes read, `0` when none was available, or a negative
-     *   `AudioRecord.ERROR_*` code.
+     * Reads up to [buffer].size bytes of PCM; returns bytes read, `0` if none, or a negative
+     * `AudioRecord.ERROR_*` code.
      */
     fun read(buffer: ByteArray): Int {
         val r = record ?: return 0
@@ -134,25 +115,5 @@ class AudioPlaybackCapture(
             runCatching { r.release() }
         }
         record = null
-    }
-
-    companion object {
-        /** Multiplier over the minimum ring buffer size, for headroom against scheduling jitter. */
-        const val BUFFER_FACTOR = AudioCaptureTuning.BUFFER_FACTOR
-
-        /** Samples per read call: one AAC-LC access unit at 48 kHz. */
-        const val READ_CHUNK_SAMPLES = AudioCaptureTuning.READ_CHUNK_SAMPLES
-
-        /**
-         * Ring size for a given [AudioRecord.getMinBufferSize] floor and read chunk.
-         *
-         * Kept at least two read chunks so a read can always be serviced without the producer
-         * overrunning the ring while the reader thread is briefly descheduled.
-         */
-        fun bufferSizeBytesFor(minBufferBytes: Int, readChunkBytes: Int): Int =
-            AudioCaptureTuning.ringBufferBytes(minBufferBytes, readChunkBytes)
-
-        /** Bytes per blocking read: [READ_CHUNK_SAMPLES] stereo/mono 16-bit samples. */
-        fun readChunkBytesFor(channelCount: Int): Int = AudioCaptureTuning.readChunkBytes(channelCount)
     }
 }

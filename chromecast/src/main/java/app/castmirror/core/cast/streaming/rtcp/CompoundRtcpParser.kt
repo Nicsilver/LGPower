@@ -12,10 +12,8 @@ sealed class RtcpParseResult {
     ) : RtcpParseResult()
 
     /**
-     * The datagram was well-formed but stale: its Receiver Reference Time is older than one
-     * already processed. libcast drops such datagrams entirely, since processing compound RTCP
-     * out of order is actively harmful and no information is lost (each datagram carries the
-     * peer's complete current state).
+     * Well-formed but stale: its Receiver Reference Time is older than one already processed.
+     * libcast drops these; each datagram carries the peer's complete current state.
      */
     object Stale : RtcpParseResult()
 
@@ -27,22 +25,14 @@ sealed class RtcpParseResult {
 }
 
 /**
- * Parses compound RTCP datagrams sent by the receiver
- * (`openscreen:cast/streaming/impl/compound_rtcp_parser.cc`).
+ * Parses compound RTCP datagrams from the receiver
+ * (`openscreen:cast/streaming/impl/compound_rtcp_parser.cc`). Several packets may be
+ * concatenated; nothing is reported unless the *entire* datagram parses.
  *
- * A datagram may concatenate several RTCP packets; the parser loops until the buffer is
- * exhausted. Nothing is reported unless the *entire* datagram parses.
- *
- * Handled packet types:
- *  * **Receiver Report** (201) — loss/jitter statistics and the RTT anchor.
- *  * **Application-defined** (204, subtype 2) — the receiver event log. A `'TIME'` name is a
- *    time-sync request and is ignored **without** erroring; anything else that is not `'CAST'`
- *    is a parse failure.
- *  * **Payload-specific** (206) — subtype 1 is a PLI, subtype 15 is Cast ACK/NACK feedback.
- *  * **Extended reports** (207) — block type 4 is the Receiver Reference Time.
- *
- * @param senderSsrc this stream's sender SSRC.
- * @param receiverSsrc the receiver SSRC for this stream, taken from the ANSWER's `ssrcs`.
+ * Handled: Receiver Report (201); Application-defined (204/subtype 2, receiver event log, where a
+ * `'TIME'` name is a time-sync request to ignore and any other non-`'CAST'` name is a parse
+ * failure); Payload-specific (206: subtype 1 PLI, subtype 15 Cast ACK/NACK); Extended reports
+ * (207, block type 4 Receiver Reference Time).
  */
 class CompoundRtcpParser(
     private val senderSsrc: Long,
@@ -52,11 +42,8 @@ class CompoundRtcpParser(
     private var latestEventLogRtpTimestamp: Long = 0
 
     /**
-     * Parses [data].
-     *
-     * @param maxFeedbackFrameId the highest frame id enqueued so far. The 8-bit checkpoint frame
-     *   id is expanded relative to this value.
-     * @param length number of valid bytes in [data].
+     * Parses [data]. [maxFeedbackFrameId] is the highest enqueued frame id, used to expand the
+     * 8-bit checkpoint id; [length] is the valid byte count.
      */
     fun parse(data: ByteArray, length: Int = data.size, maxFeedbackFrameId: Int): RtcpParseResult {
         var pos = 0
@@ -132,9 +119,8 @@ class CompoundRtcpParser(
             }
         }
 
-        // A well-behaved receiver timestamps each datagram with a reference time report. It is
-        // not strictly required, so handle its absence; when present, use it to discard
-        // reordered datagrams.
+        // The receiver normally timestamps each datagram with a reference time report; when
+        // present, use it to discard reordered datagrams.
         if (receiverReferenceNtp != null) {
             val previous = latestReceiverNtp
             if (previous != null && java.lang.Long.compareUnsigned(receiverReferenceNtp, previous) < 0) {
@@ -362,9 +348,8 @@ class CompoundRtcpParser(
     // ---- NACK canonicalization -------------------------------------------------------------
 
     /**
-     * Sorts and de-duplicates NACKs so that consumers can make simplifying assumptions:
-     * ordering is lexicographic except that [RtpDefines.ALL_PACKETS_LOST] sorts *first* within a
-     * frame, and any frame carrying it drops its other entries as redundant.
+     * Sorts and de-duplicates NACKs: lexicographic, except [RtpDefines.ALL_PACKETS_LOST] sorts
+     * first within a frame and drops that frame's other entries as redundant.
      */
     private fun canonicalizeNacks(input: List<PacketNack>): List<PacketNack> {
         if (input.isEmpty()) return input
@@ -396,9 +381,8 @@ class CompoundRtcpParser(
         const val NO_NTP = -1L
 
         /**
-         * Wire event types meaning "packet received", for which the leading 16-bit field is a
-         * packet id rather than a signed delay delta: legacy audio (4), legacy video (8) and the
-         * new unified type (14) (`statistics_common.h:53-75`).
+         * Wire event types meaning "packet received" (leading 16 bits = packet id): legacy audio
+         * (4), legacy video (8) and unified (14) (`statistics_common.h:53-75`).
          */
         val PACKET_RECEIVED_WIRE_TYPES = setOf(4, 8, 14)
     }

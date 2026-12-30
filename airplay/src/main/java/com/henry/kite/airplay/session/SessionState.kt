@@ -48,17 +48,3 @@ sealed interface SessionState {
         val requiresRepairing: Boolean = false,
     ) : SessionState
 }
-
-/** The receiver this state concerns, or null when nothing is running. */
-val SessionState.activeReceiver: AirPlayReceiver?
-    get() = when (this) {
-        is SessionState.Connecting -> receiver
-        is SessionState.AwaitingPin -> receiver
-        is SessionState.AwaitingPassword -> receiver
-        is SessionState.Pairing -> receiver
-        is SessionState.SettingUp -> receiver
-        is SessionState.Mirroring -> receiver
-        is SessionState.StreamingAudio -> receiver
-        is SessionState.Failed -> null
-        SessionState.Idle -> null
-    }

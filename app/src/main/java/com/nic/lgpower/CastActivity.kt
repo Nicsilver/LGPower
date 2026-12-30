@@ -2,6 +2,7 @@ package com.nic.lgpower
 
 import android.Manifest
 import android.app.Activity
+import android.app.Dialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -10,22 +11,16 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
-import android.text.InputFilter
 import android.text.InputType
-import android.view.Gravity
 import android.view.View
-import android.view.WindowManager
 import android.widget.Button
-import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -44,15 +39,9 @@ import com.nic.lgpower.cast.LgCastController
 import kotlinx.coroutines.launch
 
 /**
- * Starts and controls native screen mirroring to the active TV.
- *
- * Connection order is by speed: AirPlay is the default and fastest (the TV
- * shows a 4-digit code the first time, asked for once and remembered), LG Cast
- * is second and fast (webOS's native Screen Share receiver, no code, no root),
- * and Chromecast is third and decent (built-in Cast receiver, no code, but a
- * fixed ~0.475 s TV-side pipeline). The session itself runs in
- * [ChromecastService], [CastService] or [LgCastService] so it survives leaving
- * this screen.
+ * Starts and controls native screen mirroring to the active TV. Connection order is
+ * AirPlay (fastest, 4-digit TV code), LG Cast (fast, no code), Chromecast (decent,
+ * no code); sessions run in their services so they survive leaving this screen.
  */
 class CastActivity : AppCompatActivity() {
 
@@ -75,8 +64,8 @@ class CastActivity : AppCompatActivity() {
     private lateinit var methodChange: TextView
     private lateinit var qualityChange: TextView
     private lateinit var volumeChange: TextView
-    private var pinDialog: AlertDialog? = null
-    private var passwordDialog: AlertDialog? = null
+    private var pinDialog: Dialog? = null
+    private var passwordDialog: Dialog? = null
     private var lastAudioDenied = false
     private var selectedMethod = METHOD_AIRPLAY
     private var pendingMethod = METHOD_AIRPLAY
@@ -91,9 +80,7 @@ class CastActivity : AppCompatActivity() {
     ) { result ->
         if (result[Manifest.permission.RECORD_AUDIO] == false) {
             lastAudioDenied = true
-            runCatching {
-                DiagLog.event("cast", "audio_permission_denied", "method" to pendingMethod)
-            }
+            DiagLog.event("cast", "audio_permission_denied", "method" to pendingMethod)
         }
         requestProjectionConsent()
     }
@@ -102,25 +89,21 @@ class CastActivity : AppCompatActivity() {
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         val granted = result.resultCode == Activity.RESULT_OK && result.data != null
-        runCatching {
-            DiagLog.event("cast", "projection_result", "method" to pendingMethod, "granted" to granted)
-        }
+        DiagLog.event("cast", "projection_result", "method" to pendingMethod, "granted" to granted)
         if (granted) {
             val data = result.data!!
-            if (pendingMethod == "chromecast") {
+            if (pendingMethod == METHOD_CHROMECAST) {
                 val quality = chromecastResolution()
                 val longEdge = CastQuality.chromecastLongEdge(quality)
                 val bitrateBps = CastQuality.chromecastBitrateBps(longEdge)
-                runCatching {
-                    DiagLog.event(
-                        "cast",
-                        "start_dispatched",
-                        "method" to "chromecast",
-                        "resolution" to quality,
-                        "long_edge" to longEdge,
-                        "bitrate_bps" to bitrateBps,
-                    )
-                }
+                DiagLog.event(
+                    "cast",
+                    "start_dispatched",
+                    "method" to METHOD_CHROMECAST,
+                    "resolution" to quality,
+                    "long_edge" to longEdge,
+                    "bitrate_bps" to bitrateBps,
+                )
                 ChromecastService.start(
                     context = this,
                     tvIp = tvIp,
@@ -133,18 +116,16 @@ class CastActivity : AppCompatActivity() {
                     bitrateKbps = 0,
                     audio = !lastAudioDenied,
                 )
-            } else if (pendingMethod == "lgcast") {
+            } else if (pendingMethod == METHOD_LGCAST) {
                 val lgMbps = lgCastBitrateMbps()
-                runCatching {
-                    DiagLog.event(
-                        "cast",
-                        "start_dispatched",
-                        "method" to "lgcast",
-                        "bitrate_bps" to CastQuality.lgcastBitrateBpsForMbps(lgMbps),
-                        "tier" to CastQuality.lgcastTierName(lgMbps),
-                        "low_burst" to CastQuality.lgcastLowBurst(lgMbps),
-                    )
-                }
+                DiagLog.event(
+                    "cast",
+                    "start_dispatched",
+                    "method" to METHOD_LGCAST,
+                    "bitrate_bps" to CastQuality.lgcastBitrateBpsForMbps(lgMbps),
+                    "tier" to CastQuality.lgcastTierName(lgMbps),
+                    "low_burst" to CastQuality.lgcastLowBurst(lgMbps),
+                )
                 LgCastController.start(
                     context = this,
                     tvIp = tvIp,
@@ -154,16 +135,14 @@ class CastActivity : AppCompatActivity() {
                 )
             } else {
                 val quality = airplayQuality()
-                runCatching {
-                    DiagLog.event(
-                        "cast",
-                        "start_dispatched",
-                        "method" to "airplay",
-                        "quality" to quality,
-                        "bitrate_bps" to CastQuality.airplayBitrateBps(quality),
-                        "audio" to "aac-eld",
-                    )
-                }
+                DiagLog.event(
+                    "cast",
+                    "start_dispatched",
+                    "method" to METHOD_AIRPLAY,
+                    "quality" to quality,
+                    "bitrate_bps" to CastQuality.airplayBitrateBps(quality),
+                    "audio" to "aac-eld",
+                )
                 CastService.start(
                     this,
                     tvIp,
@@ -174,9 +153,7 @@ class CastActivity : AppCompatActivity() {
                 )
             }
         } else {
-            runCatching {
-                DiagLog.event("cast", "projection_denied", "method" to pendingMethod)
-            }
+            DiagLog.event("cast", "projection_denied", "method" to pendingMethod)
             render()
         }
     }
@@ -209,7 +186,7 @@ class CastActivity : AppCompatActivity() {
         qualityChange = findViewById(R.id.cast_quality_change)
         volumeChange = findViewById(R.id.cast_volume_change)
 
-        runCatching { DiagLog.init(applicationContext) }
+        DiagLog.init(applicationContext)
 
         // LG Cast needs no TV root; drop the obsolete gate pref left by older builds.
         if (castPrefs.contains("tv_rooted")) castPrefs.edit().remove("tv_rooted").apply()
@@ -234,9 +211,7 @@ class CastActivity : AppCompatActivity() {
         systemRow.setOnClickListener { openSystemCast() }
         logsRow.setOnClickListener { openLogs() }
 
-        runCatching {
-            DiagLog.event("cast", "screen_open", "method" to selectedMethod, "tv" to tvName, "ip" to tvIp)
-        }
+        DiagLog.event("cast", "screen_open", "method" to selectedMethod, "tv" to tvName, "ip" to tvIp)
 
         tvView.text = if (tvIp.isNotBlank()) "$tvName · $tvIp" else "No TV configured"
         lifecycleScope.launch {
@@ -279,11 +254,11 @@ class CastActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         CastController.onPinRequired = { receiver -> runOnUiThread { showPinDialog(receiver) } }
-        CastController.onPasswordRequired = { receiver -> runOnUiThread { showPasswordDialog(receiver) } }
-        if (selectedMethod == "airplay") {
+        CastController.onPasswordRequired = { runOnUiThread { showPasswordDialog() } }
+        if (selectedMethod == METHOD_AIRPLAY) {
             when (val state = CastController.state.value) {
                 is SessionState.AwaitingPin -> showPinDialog(state.receiver)
-                is SessionState.AwaitingPassword -> showPasswordDialog(state.receiver)
+                is SessionState.AwaitingPassword -> showPasswordDialog()
                 else -> Unit
             }
         }
@@ -302,22 +277,22 @@ class CastActivity : AppCompatActivity() {
     }
 
     private fun onAction() {
-        if (selectedMethod == "chromecast") {
-            if (chromeStatus.active) stopCurrent("chromecast") else startCasting()
+        if (selectedMethod == METHOD_CHROMECAST) {
+            if (chromeStatus.active) stopCurrent(METHOD_CHROMECAST) else startCasting()
             return
         }
-        if (selectedMethod == "lgcast") {
-            if (lgcastStatus.active) stopCurrent("lgcast") else startCasting()
+        if (selectedMethod == METHOD_LGCAST) {
+            if (lgcastStatus.active) stopCurrent(METHOD_LGCAST) else startCasting()
             return
         }
-        if (isAirplayActive(airplayState)) stopCurrent("airplay") else startCasting()
+        if (isAirplayActive(airplayState)) stopCurrent(METHOD_AIRPLAY) else startCasting()
     }
 
     private fun stopCurrent(method: String) {
-        runCatching { DiagLog.event("cast", "stop_requested", "method" to method, "tv" to tvName) }
+        DiagLog.event("cast", "stop_requested", "method" to method, "tv" to tvName)
         when (method) {
-            "chromecast" -> ChromecastService.stop(this)
-            "lgcast" -> LgCastController.stop(this)
+            METHOD_CHROMECAST -> ChromecastService.stop(this)
+            METHOD_LGCAST -> LgCastController.stop(this)
             else -> CastService.stop(this)
         }
     }
@@ -327,40 +302,38 @@ class CastActivity : AppCompatActivity() {
 
     private fun isCurrentActive(): Boolean =
         when (selectedMethod) {
-            "chromecast" -> chromeStatus.active
-            "lgcast" -> lgcastStatus.active
+            METHOD_CHROMECAST -> chromeStatus.active
+            METHOD_LGCAST -> lgcastStatus.active
             else -> isAirplayActive(airplayState)
         }
 
     private fun startCasting() {
         val quality = when (selectedMethod) {
-            "chromecast" -> chromecastResolution()
-            "lgcast" -> "lgcast-${lgCastBitrateMbps()}mbps"
+            METHOD_CHROMECAST -> chromecastResolution()
+            METHOD_LGCAST -> "lgcast-${lgCastBitrateMbps()}mbps"
             else -> airplayQuality()
         }
         val audio = when (selectedMethod) {
-            "chromecast" -> "aac-lc"
-            "lgcast" -> "native"
+            METHOD_CHROMECAST -> "aac-lc"
+            METHOD_LGCAST -> "native"
             else -> "aac-eld"
         }
-        runCatching {
-            DiagLog.event(
-                "cast",
-                "start_requested",
-                "method" to selectedMethod,
-                "tv" to tvName,
-                "ip" to tvIp,
-                "quality" to quality,
-                "audio" to audio,
-            )
-        }
+        DiagLog.event(
+            "cast",
+            "start_requested",
+            "method" to selectedMethod,
+            "tv" to tvName,
+            "ip" to tvIp,
+            "quality" to quality,
+            "audio" to audio,
+        )
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            runCatching { DiagLog.event("cast", "start_blocked", "reason" to "android<10") }
+            DiagLog.event("cast", "start_blocked", "reason" to "android<10")
             render()
             return
         }
         if (tvIp.isBlank()) {
-            runCatching { DiagLog.event("cast", "start_blocked", "reason" to "no_tv_ip") }
+            DiagLog.event("cast", "start_blocked", "reason" to "no_tv_ip")
             render()
             return
         }
@@ -396,8 +369,8 @@ class CastActivity : AppCompatActivity() {
     }
 
     private fun render() {
-        val isChrome = selectedMethod == "chromecast"
-        val isLgCast = selectedMethod == "lgcast"
+        val isChrome = selectedMethod == METHOD_CHROMECAST
+        val isLgCast = selectedMethod == METHOD_LGCAST
         val airplay = airplayState
         if (isChrome || isLgCast || airplay !is SessionState.AwaitingPin) {
             pinDialog?.takeIf { it.isShowing }?.dismiss()
@@ -411,11 +384,7 @@ class CastActivity : AppCompatActivity() {
         val canStart = sdkOk && configured
         val active = isCurrentActive()
 
-        methodView.text = when (selectedMethod) {
-            "chromecast" -> "Chromecast — Decent · 1080p60, no code"
-            "lgcast" -> "LG Cast — Fast · webOS Screen Share, no code"
-            else -> "AirPlay — Fastest · 4-digit TV code, up to 4K60"
-        }
+        methodView.text = connectionLabel(selectedMethod)
         qualityView.text = when {
             isChrome -> chromecastQualityLabel(chromecastResolution())
             isLgCast -> lgCastQualityLabel()
@@ -423,15 +392,8 @@ class CastActivity : AppCompatActivity() {
         }
         volumeView.text = if (isLgCast) {
             val s = volumeStatus
-            if (s.active && s.audioPathActive) {
-                "TV-controlled" + when {
-                    s.phoneMuted -> " · phone muted"
-                    s.mutePhoneRequested -> " · phone sound on — mute blocked"
-                    else -> " · phone sound on"
-                }
-            } else {
-                "Controlled by the TV's Screen Share receiver"
-            }
+            if (s.active && s.audioPathActive) "TV-controlled" + s.phoneAudioSuffix()
+            else "Controlled by the TV's Screen Share receiver"
         } else {
             volumeRowText()
         }
@@ -449,42 +411,29 @@ class CastActivity : AppCompatActivity() {
         volumeRow.alpha = if (isLgCast) lockedAlpha else 1f
         volumeChange.visibility = if (isLgCast) View.INVISIBLE else View.VISIBLE
 
+        fun setAction(label: String, enabled: Boolean) {
+            actionButton.text = label
+            actionButton.isEnabled = enabled
+        }
+
         if (isChrome) {
             when {
-                chromeStatus.active -> {
-                    actionButton.text = "Stop casting"
-                    actionButton.isEnabled = true
-                }
-                chromeStatus.failed -> {
-                    actionButton.text = "Try again"
-                    actionButton.isEnabled = canStart
-                }
-                else -> {
-                    actionButton.text = "Start casting"
-                    actionButton.isEnabled = canStart
-                }
+                chromeStatus.active -> setAction("Stop casting", true)
+                chromeStatus.failed -> setAction("Try again", canStart)
+                else -> setAction("Start casting", canStart)
             }
             statusView.text = when {
                 !configured -> "No TV is configured. Go back and add your LG TV first."
                 !sdkOk -> "Screen casting requires Android 10 or newer."
-                chromeStatus.active -> chromeStatus.message + audioSuffix(active = true)
+                chromeStatus.active -> chromeStatus.message + audioSuffix()
                 chromeStatus.failed -> "Couldn't cast: ${chromeStatus.message}"
                 else -> "Ready to mirror this phone to $tvName with Chromecast."
             }
         } else if (isLgCast) {
             when {
-                lgcastStatus.active -> {
-                    actionButton.text = "Stop casting"
-                    actionButton.isEnabled = true
-                }
-                lgcastStatus.failed -> {
-                    actionButton.text = "Try again"
-                    actionButton.isEnabled = canStart
-                }
-                else -> {
-                    actionButton.text = "Start casting"
-                    actionButton.isEnabled = canStart
-                }
+                lgcastStatus.active -> setAction("Stop casting", true)
+                lgcastStatus.failed -> setAction("Try again", canStart)
+                else -> setAction("Start casting", canStart)
             }
             statusView.text = when {
                 !configured -> "No TV is configured. Go back and add your LG TV first."
@@ -496,18 +445,10 @@ class CastActivity : AppCompatActivity() {
             }
         } else {
             when (airplay) {
-                is SessionState.Idle -> {
-                    actionButton.text = "Start casting"
-                    actionButton.isEnabled = canStart
-                }
-                is SessionState.Failed -> {
-                    actionButton.text = "Try again"
-                    actionButton.isEnabled = canStart
-                }
-                else -> {
-                    actionButton.text = if (airplay is SessionState.Mirroring) "Stop casting" else "Cancel"
-                    actionButton.isEnabled = true
-                }
+                is SessionState.Idle -> setAction("Start casting", canStart)
+                is SessionState.Failed -> setAction("Try again", canStart)
+                is SessionState.Mirroring -> setAction("Stop casting", true)
+                else -> setAction("Cancel", true)
             }
             statusView.text = when (airplay) {
                 is SessionState.Idle -> when {
@@ -523,7 +464,7 @@ class CastActivity : AppCompatActivity() {
                 is SessionState.Mirroring -> buildString {
                     append("Casting ${airplay.width}×${airplay.height} at ${airplay.frameRate} fps")
                     if (airplay.kilobitsPerSecond > 0) append(" · ${rateText(airplay.kilobitsPerSecond)}")
-                    append(audioSuffix(active = true))
+                    append(audioSuffix())
                 }
                 is SessionState.StreamingAudio -> "Casting audio…"
                 is SessionState.Failed -> "Couldn't cast: ${airplay.reason}"
@@ -535,12 +476,12 @@ class CastActivity : AppCompatActivity() {
                 append("Microphone permission was denied, so this cast has no app audio. Allow microphone access in Android settings to capture sound.\n\n")
             }
             when {
-                isChrome -> append("Chromecast uses the TV's built-in Cast receiver — no code. It adds about half a second of delay on the TV; use AirPlay or LG Cast for the lowest latency.")
+                isChrome -> append("Chromecast uses the TV's built-in Cast receiver, so no code is needed. It adds about half a second of delay on the TV; use AirPlay or LG Cast for the lowest latency.")
                 isLgCast -> append("LG Cast uses the TV's built-in Screen Share receiver. Accept the prompt on the TV if it appears, and use the TV remote for volume.")
                 else -> append("AirPlay is the fastest connection. Enter the 4-digit code shown on the TV once; the pairing is remembered.")
             }
             append("\n\nGood to know\n")
-            append("• Keep the phone and TV on the same Wi-Fi/LAN. If a VPN is active, exempt LG Power from it — a secure VPN can block local casting.\n")
+            append("• If a VPN is active, exempt LG Power from it; a secure VPN can block local casting.\n")
             append("• Phone audio is muted while casting. If it still plays, disconnect Bluetooth headsets and turn on System logs (Shizuku) once in Logs & diagnostics to allow the fallback.\n")
             append("• Some apps block audio capture; if the status says audio: silent, use the app's own Cast button or System screen mirroring.")
             if (active) {
@@ -552,49 +493,47 @@ class CastActivity : AppCompatActivity() {
     // Quality labels. Every bitrate and resolution cap comes from CastQuality, so preset
     // changes there update the rows, pickers and notes without touching this file.
 
-    private fun chromecastQualityLabel(resolution: String): String {
-        val longEdge = CastQuality.chromecastLongEdge(resolution)
-        return if (longEdge >= 1920) "1080p60 — recommended" else "720p60 — lower bandwidth"
+    private fun connectionLabel(method: String): String = when (method) {
+        METHOD_CHROMECAST -> "Chromecast · Decent · 1080p60, no code"
+        METHOD_LGCAST -> "LG Cast · Fast · webOS Screen Share, no code"
+        else -> "AirPlay · Fastest · 4-digit TV code, up to 4K60"
     }
 
-    /** Short label for the quality picker sheet, whose rows are a fixed height. */
-    private fun chromecastQualityPickerLabel(resolution: String): String {
-        val longEdge = CastQuality.chromecastLongEdge(resolution)
-        return if (longEdge >= 1920) "1080p60 — recommended" else "720p60 — lower bandwidth"
+    private fun connectionPickerLabel(method: String): String = when (method) {
+        METHOD_CHROMECAST -> "Chromecast · Decent · 1080p60, no code"
+        METHOD_LGCAST -> "LG Cast · Fast · webOS Screen Share, no code"
+        else -> "AirPlay · Fastest · 4-digit TV code (default)"
     }
+
+    private fun chromecastQualityLabel(resolution: String): String =
+        if (CastQuality.chromecastLongEdge(resolution) >= 1920) "1080p60 (recommended)"
+        else "720p60 (lower bandwidth)"
 
     private fun lgCastQualityLabel(): String {
         val mbps = lgCastBitrateMbps()
-        return "1080p60 — $mbps Mbps" + if (mbps == CastQuality.LGCAST_DEFAULT_BITRATE_MBPS) " (recommended)" else ""
+        val suffix = if (mbps == CastQuality.LGCAST_DEFAULT_BITRATE_MBPS) " (recommended)" else ""
+        return "1080p60 · $mbps Mbps$suffix"
     }
 
-    private fun airplayQualityLabel(quality: String): String {
-        return when (quality) {
-            CastQuality.AIRPLAY_QUALITY_1080 -> "1080p60 — compatible H.264"
-            CastQuality.AIRPLAY_QUALITY_720 -> "720p60 — lower bandwidth"
-            else -> {
+    private fun airplayQualityLabel(quality: String, compact: Boolean = false): String =
+        when (quality) {
+            CastQuality.AIRPLAY_QUALITY_1080 -> "1080p60 (compatible H.264)"
+            CastQuality.AIRPLAY_QUALITY_720 -> "720p60 (lower bandwidth)"
+            else -> if (compact) {
+                "Best · up to 4K60"
+            } else {
                 val longEdge = CastQuality.airplayMaxLongEdge(quality)
                 val cap = when {
                     longEdge >= 3840 -> "up to 4K"
                     longEdge >= 1920 -> "up to 1080p"
                     else -> "up to ${longEdge}px"
                 }
-                "Best — native resolution, $cap, 60 fps"
+                "Best · native resolution, $cap, 60 fps"
             }
         }
-    }
-
-    /** Shorter label for the quality picker sheet, whose rows are a fixed height. */
-    private fun airplayQualityPickerLabel(quality: String): String {
-        return when (quality) {
-            CastQuality.AIRPLAY_QUALITY_1080 -> "1080p60 — compatible H.264"
-            CastQuality.AIRPLAY_QUALITY_720 -> "720p60 — lower bandwidth"
-            else -> "Best — up to 4K60"
-        }
-    }
 
     private fun openLogs() {
-        runCatching { DiagLog.event("ui", "logs_button", "method" to selectedMethod) }
+        DiagLog.event("ui", "logs_button", "method" to selectedMethod)
         startActivity(Intent(this, LogsActivity::class.java))
     }
 
@@ -632,9 +571,7 @@ class CastActivity : AppCompatActivity() {
                 .putBoolean(PREF_AIRPLAY_DEFAULT_MIGRATED, true)
                 .putString(PREF_METHOD, METHOD_AIRPLAY)
                 .apply()
-            runCatching {
-                DiagLog.event("cast", "default_method_migrated", "from" to previous, "to" to METHOD_AIRPLAY)
-            }
+            DiagLog.event("cast", "default_method_migrated", "from" to previous, "to" to METHOD_AIRPLAY)
         }
         return castPrefs.getString(PREF_METHOD, METHOD_AIRPLAY)
             ?.takeIf { it == METHOD_AIRPLAY || it == METHOD_CHROMECAST || it == METHOD_LGCAST }
@@ -643,34 +580,18 @@ class CastActivity : AppCompatActivity() {
 
     private fun chooseMethod() {
         if (isCurrentActive()) return
-        val items = listOf(
-            Triple(
-                METHOD_AIRPLAY,
-                "AirPlay — Fastest · 4-digit TV code (default)",
-                selectedMethod == METHOD_AIRPLAY,
-            ),
-            Triple(
-                METHOD_LGCAST,
-                "LG Cast — Fast · webOS Screen Share, no code",
-                selectedMethod == METHOD_LGCAST,
-            ),
-            Triple(
-                METHOD_CHROMECAST,
-                "Chromecast — Decent · 1080p60, no code",
-                selectedMethod == METHOD_CHROMECAST,
-            ),
-        )
+        val items = METHODS.map { method ->
+            Triple(method, connectionPickerLabel(method), selectedMethod == method)
+        }
         showPickerSheet("Connection", items) { method -> selectMethod(method) }
     }
 
     /** Applies a connection picked from the Connection sheet and remembers it for next launch. */
     private fun selectMethod(method: String) {
-        if (isCurrentActive()) return
-        if (method != METHOD_AIRPLAY && method != METHOD_CHROMECAST && method != METHOD_LGCAST) return
-        if (method == selectedMethod) return
+        if (isCurrentActive() || method == selectedMethod || method !in METHODS) return
         selectedMethod = method
         castPrefs.edit().putString(PREF_METHOD, method).apply()
-        runCatching { DiagLog.event("cast", "method_selected", "method" to method) }
+        DiagLog.event("cast", "method_selected", "method" to method)
         if (!chromeStatus.active) ChromecastController.reset()
         if (!lgcastStatus.active) LgCastController.reset()
         render()
@@ -678,89 +599,87 @@ class CastActivity : AppCompatActivity() {
 
     private fun chooseQuality() {
         if (isCurrentActive()) return
-        if (selectedMethod == METHOD_LGCAST) {
-            val current = lgCastBitrateMbps()
-            val items = listOf(
-                Triple("6", "6 Mbps — recommended for most links", current == 6),
-                Triple("8", "8 Mbps — balanced", current == 8),
-                Triple("12", "12 Mbps — high", current == 12),
-                Triple("16", "16 Mbps — maximum", current == 16),
-                Triple("24", "24 Mbps — very strong links only", current == 24),
-            )
-            showPickerSheet("LG Cast video quality", items) { value ->
-                val mbps = value.toIntOrNull() ?: CastQuality.LGCAST_DEFAULT_BITRATE_MBPS
-                castPrefs.edit().putInt("lgcast_bitrate_mbps", mbps).apply()
-                runCatching {
-                    DiagLog.event(
-                        "cast",
-                        "quality_selected",
-                        "method" to "lgcast",
-                        "quality" to "${mbps}mbps",
-                        "bitrate_bps" to CastQuality.lgcastBitrateBpsForMbps(mbps),
-                        "tier" to CastQuality.lgcastTierName(mbps),
-                        "low_burst" to CastQuality.lgcastLowBurst(mbps),
-                    )
-                }
-                render()
-            }
-            return
+        when (selectedMethod) {
+            METHOD_LGCAST -> chooseLgCastQuality()
+            METHOD_CHROMECAST -> chooseChromecastQuality()
+            else -> chooseAirPlayQuality()
         }
-        if (selectedMethod == METHOD_CHROMECAST) {
-        val items = listOf(
-            Triple(
-                CastQuality.RESOLUTION_1080,
-                chromecastQualityPickerLabel(CastQuality.RESOLUTION_1080),
-                chromecastResolution() == CastQuality.RESOLUTION_1080,
-            ),
-            Triple(
-                CastQuality.RESOLUTION_720,
-                chromecastQualityPickerLabel(CastQuality.RESOLUTION_720),
-                chromecastResolution() == CastQuality.RESOLUTION_720,
-            ),
+    }
+
+    private fun chooseLgCastQuality() {
+        val current = lgCastBitrateMbps()
+        val notes = mapOf(
+            6 to "recommended for most links",
+            8 to "balanced",
+            12 to "high",
+            16 to "maximum",
+            24 to "very strong links only",
         )
-            showPickerSheet("Chromecast video quality", items) { value ->
-                castPrefs.edit().putString("chromecast_resolution", value).apply()
-                runCatching {
-                    DiagLog.event(
-                        "cast",
-                        "quality_selected",
-                        "method" to "chromecast",
-                        "quality" to value,
-                        "bitrate_bps" to CastQuality.chromecastBitrateBps(CastQuality.chromecastLongEdge(value)),
-                    )
-                }
-                render()
-            }
-            return
+        val items = CastQuality.LGCAST_BITRATE_CHOICES_MBPS.map { mbps ->
+            Triple(mbps.toString(), "$mbps Mbps (${notes[mbps] ?: "custom tier"})", current == mbps)
         }
+        showPickerSheet("LG Cast video quality", items) { value ->
+            val mbps = value.toIntOrNull() ?: CastQuality.LGCAST_DEFAULT_BITRATE_MBPS
+            castPrefs.edit().putInt("lgcast_bitrate_mbps", mbps).apply()
+            DiagLog.event(
+                "cast",
+                "quality_selected",
+                "method" to METHOD_LGCAST,
+                "quality" to "${mbps}mbps",
+                "bitrate_bps" to CastQuality.lgcastBitrateBpsForMbps(mbps),
+                "tier" to CastQuality.lgcastTierName(mbps),
+                "low_burst" to CastQuality.lgcastLowBurst(mbps),
+            )
+            render()
+        }
+    }
+
+    private fun chooseChromecastQuality() {
+        val current = chromecastResolution()
+        val items = listOf(CastQuality.RESOLUTION_1080, CastQuality.RESOLUTION_720).map { resolution ->
+            Triple(resolution, chromecastQualityLabel(resolution), current == resolution)
+        }
+        showPickerSheet("Chromecast video quality", items) { value ->
+            castPrefs.edit().putString("chromecast_resolution", value).apply()
+            DiagLog.event(
+                "cast",
+                "quality_selected",
+                "method" to METHOD_CHROMECAST,
+                "quality" to value,
+                "bitrate_bps" to CastQuality.chromecastBitrateBps(CastQuality.chromecastLongEdge(value)),
+            )
+            render()
+        }
+    }
+
+    private fun chooseAirPlayQuality() {
+        val current = airplayQuality()
         val items = listOf(
             Triple(
                 CastQuality.AIRPLAY_QUALITY_BEST,
-                airplayQualityPickerLabel(CastQuality.AIRPLAY_QUALITY_BEST) + " (recommended)",
-                airplayQuality() == CastQuality.AIRPLAY_QUALITY_BEST,
+                airplayQualityLabel(CastQuality.AIRPLAY_QUALITY_BEST, compact = true) + " (recommended)",
+                current == CastQuality.AIRPLAY_QUALITY_BEST,
             ),
             Triple(
                 CastQuality.AIRPLAY_QUALITY_1080,
-                airplayQualityPickerLabel(CastQuality.AIRPLAY_QUALITY_1080),
-                airplayQuality() == CastQuality.AIRPLAY_QUALITY_1080,
+                airplayQualityLabel(CastQuality.AIRPLAY_QUALITY_1080),
+                current == CastQuality.AIRPLAY_QUALITY_1080,
             ),
             Triple(
                 CastQuality.AIRPLAY_QUALITY_720,
-                airplayQualityPickerLabel(CastQuality.AIRPLAY_QUALITY_720),
-                airplayQuality() == CastQuality.AIRPLAY_QUALITY_720,
+                airplayQualityLabel(CastQuality.AIRPLAY_QUALITY_720),
+                current == CastQuality.AIRPLAY_QUALITY_720,
             ),
         )
         showPickerSheet("AirPlay video quality", items) { value ->
             castPrefs.edit().putString("airplay_quality", value).apply()
-            runCatching {
-                DiagLog.event(
-                    "cast",
-                    "quality_selected",
-                    "method" to "airplay",
-                    "quality" to value,
-                    "bitrate_bps" to CastQuality.airplayBitrateBps(value),
-                )
-            }
+            DiagLog.event(
+                "cast",
+                "quality_selected",
+                "method" to METHOD_AIRPLAY,
+                "quality" to value,
+                "bitrate_bps" to CastQuality.airplayBitrateBps(value),
+            )
             render()
         }
     }
@@ -771,17 +690,8 @@ class CastActivity : AppCompatActivity() {
             return buildString {
                 append(if (s.linkEnabled) "Phone keys → TV" else "Phone volume not linked")
                 s.tvVolume?.let { append(" · TV $it%") }
-                if (s.audioPathActive) {
-                    append(
-                        when {
-                            s.phoneMuted -> " · phone muted"
-                            s.mutePhoneRequested -> " · phone sound on — mute blocked"
-                            else -> " · phone sound on"
-                        },
-                    )
-                } else {
-                    append(" · phone sound on (no audio capture)")
-                }
+                if (s.audioPathActive) append(s.phoneAudioSuffix())
+                else append(" · phone sound on (no audio capture)")
             }
         }
         return buildString {
@@ -794,6 +704,12 @@ class CastActivity : AppCompatActivity() {
                 else " · phone sound on",
             )
         }
+    }
+
+    private fun CastVolumeMonitor.Status.phoneAudioSuffix(): String = when {
+        phoneMuted -> " · phone muted"
+        mutePhoneRequested -> " · phone sound on (mute blocked)"
+        else -> " · phone sound on"
     }
 
     private fun chooseVolume() {
@@ -816,21 +732,18 @@ class CastActivity : AppCompatActivity() {
             val mute = "mute" in selected
             CastVolumePrefs.setLinkEnabled(this, link)
             CastVolumePrefs.setMutePhone(this, mute)
-            runCatching {
-                DiagLog.event(
-                    "cast",
-                    "volume_prefs",
-                    "link_phone_keys" to link,
-                    "mute_phone" to mute,
-                )
-            }
+            DiagLog.event(
+                "cast",
+                "volume_prefs",
+                "link_phone_keys" to link,
+                "mute_phone" to mute,
+            )
             render()
         }
     }
 
     /** Audio pipeline status, appended to the live casting line. */
-    private fun audioSuffix(active: Boolean): String {
-        if (!active) return ""
+    private fun audioSuffix(): String {
         if (lastAudioDenied) return " · audio: off (permission denied)"
         val a = audioMonitor
         if (a.updatedAtMs == 0L) return ""
@@ -851,7 +764,7 @@ class CastActivity : AppCompatActivity() {
      */
     private fun openSystemCast() {
         if (chromeStatus.active || lgcastStatus.active || isAirplayActive(airplayState)) {
-            runCatching { DiagLog.event("cast", "system_mirroring", "blocked" to true) }
+            DiagLog.event("cast", "system_mirroring", "blocked" to true)
             Toast.makeText(
                 this,
                 "Stop the current LGPower cast first, then open system mirroring.",
@@ -868,22 +781,19 @@ class CastActivity : AppCompatActivity() {
             if (intent.resolveActivity(packageManager) == null) continue
             val launched = runCatching { startActivity(intent) }.isSuccess
             if (launched) {
-                runCatching { DiagLog.event("cast", "system_mirroring", "opened" to true) }
+                DiagLog.event("cast", "system_mirroring", "opened" to true)
                 return
             }
         }
-        runCatching { DiagLog.event("cast", "system_mirroring", "opened" to false) }
-        AlertDialog.Builder(this)
-            .setTitle("System screen mirroring")
-            .setMessage(
-                "LGPower could not open a system cast screen on this phone.\n\n" +
-                    "Open Quick Settings / Control Center and tap Cast, Smart View or Screen mirroring, " +
-                    "or go to Settings → Connected devices → Cast. Choose your LG TV.\n\n" +
-                    "The phone's own mirroring controls audio and resolution; it often works with " +
-                    "apps that block third-party audio capture.",
-            )
-            .setPositiveButton("OK", null)
-            .show()
+        DiagLog.event("cast", "system_mirroring", "opened" to false)
+        showCastMessageDialog(
+            title = "System screen mirroring",
+            message = "LGPower could not open a system cast screen on this phone.\n\n" +
+                "Open Quick Settings / Control Center and tap Cast, Smart View or Screen mirroring, " +
+                "or go to Settings → Connected devices → Cast. Choose your LG TV.\n\n" +
+                "The phone's own mirroring controls audio and resolution; it often works with " +
+                "apps that block third-party audio capture.",
+        )
     }
 
     private fun rateText(kilobitsPerSecond: Long): String = if (kilobitsPerSecond < 1_000) {
@@ -894,99 +804,37 @@ class CastActivity : AppCompatActivity() {
 
     private fun showPinDialog(receiver: AirPlayReceiver) {
         if (isFinishing || isDestroyed || pinDialog?.isShowing == true) return
-        val input = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            filters = arrayOf(InputFilter.LengthFilter(4))
-            hint = "4-digit code"
-            textSize = 24f
-            gravity = Gravity.CENTER
-            isSingleLine = true
-        }
-        val container = dialogContainer(
-            "A 4-digit AirPlay code is shown on ${receiver.name}.",
-            input,
+        val dialog = showCastInputDialog(
+            title = "Enter pairing code",
+            message = "A 4-digit AirPlay code is shown on ${receiver.name}.",
+            hint = "4-digit code",
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD,
+            maxLength = 4,
+            inputTextSize = 24f,
+            centerText = true,
+            confirmLabel = "Pair",
+            confirmEnabled = { it.length == 4 && it.all(Char::isDigit) },
+            onConfirm = { CastController.providePin(it) },
+            onCancel = { CastController.providePin(null) },
         )
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Enter pairing code")
-            .setView(container)
-            .setPositiveButton("Pair", null)
-            .setNegativeButton("Cancel") { _, _ -> CastController.providePin(null) }
-            .setOnCancelListener { CastController.providePin(null) }
-            .create()
-        dialog.setOnShowListener {
-            val positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            positive.isEnabled = false
-            input.doAfterTextChanged { positive.isEnabled = input.text.length == 4 }
-            positive.setOnClickListener {
-                val pin = input.text.toString()
-                dialog.dismiss()
-                CastController.providePin(pin)
-            }
-            input.requestFocus()
-            dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
-        }
         dialog.setOnDismissListener { if (pinDialog === dialog) pinDialog = null }
         pinDialog = dialog
-        dialog.show()
     }
 
-    private fun showPasswordDialog(receiver: AirPlayReceiver) {
+    private fun showPasswordDialog() {
         if (isFinishing || isDestroyed || passwordDialog?.isShowing == true) return
-        val input = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            hint = "AirPlay password"
-            textSize = 20f
-            isSingleLine = true
-        }
-        val container = dialogContainer(
-            "This TV requires an AirPlay password to connect.",
-            input,
+        val dialog = showCastInputDialog(
+            title = "Enter AirPlay password",
+            message = "This TV requires an AirPlay password to connect.",
+            hint = "AirPlay password",
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            confirmLabel = "Connect",
+            onConfirm = { CastController.providePassword(it) },
+            onCancel = { CastController.providePassword(null) },
         )
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Enter AirPlay password")
-            .setView(container)
-            .setPositiveButton("Connect", null)
-            .setNegativeButton("Cancel") { _, _ -> CastController.providePassword(null) }
-            .setOnCancelListener { CastController.providePassword(null) }
-            .create()
-        dialog.setOnShowListener {
-            val positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            positive.isEnabled = false
-            input.doAfterTextChanged { positive.isEnabled = input.text.isNotEmpty() }
-            positive.setOnClickListener {
-                val password = input.text.toString()
-                dialog.dismiss()
-                CastController.providePassword(password)
-            }
-            input.requestFocus()
-            dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
-        }
         dialog.setOnDismissListener { if (passwordDialog === dialog) passwordDialog = null }
         passwordDialog = dialog
-        dialog.show()
     }
-
-    private fun dialogContainer(message: String, input: EditText): LinearLayout =
-        LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(8), dp(24), 0)
-            addView(
-                TextView(this@CastActivity).apply {
-                    text = message
-                    textSize = 15f
-                    setPadding(0, 0, 0, dp(16))
-                },
-            )
-            addView(
-                input,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ),
-            )
-        }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private companion object {
         const val PREF_METHOD = "method"
@@ -995,6 +843,6 @@ class CastActivity : AppCompatActivity() {
         const val METHOD_AIRPLAY = "airplay"
         const val METHOD_CHROMECAST = "chromecast"
         const val METHOD_LGCAST = "lgcast"
-
+        val METHODS = listOf(METHOD_AIRPLAY, METHOD_LGCAST, METHOD_CHROMECAST)
     }
 }

@@ -13,6 +13,12 @@ object ReleaseNotes {
     fun since(lastSeenCode: Int) = all.filter { it.code > lastSeenCode }
 
     val all = listOf(
+        Release(59, "1.45.1", "2026-12-30", listOf(
+            "The AirPlay pairing code and password prompts now match the app theme",
+            "LG Cast no longer shows a leftover DEBUG version message",
+            "Cast screen: removed the same-Wi-Fi tip and cleaned up labels and text",
+            "Cleaner code and docs, with far fewer comments",
+        )),
         Release(58, "1.45.0", "2026-12-30", listOf(
             "New: cast your phone screen to the TV with AirPlay (Fastest), LG Cast (Fast) or Chromecast (Decent), with phone audio muted while casting",
             "New: Logs & diagnostics with app logs and optional TV logs; TV logs fetched into a ZIP are cleared on the TV afterwards so they don't build up",

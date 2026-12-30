@@ -6,45 +6,32 @@ package app.castmirror.core
  * Verbatim from `openscreen:cast/common/public/cast_streaming_app_ids.h:26-56`.
  */
 object CastAppIds {
-    /** Chrome tab/desktop mirroring, audio + video. Our fallback rung. */
+    /** Chrome tab/desktop mirroring, A/V; fallback rung. */
     const val CAST_STREAMING_AUDIO_VIDEO = "0F5096E8"
 
     /** Chrome mirroring, audio only (Cast-for-audio devices). */
     const val CAST_STREAMING_AUDIO_ONLY = "85CDB22F"
 
     /**
-     * Android screen mirroring, audio + video. **The default.**
+     * Android screen mirroring, A/V. **The default.**
      *
-     * This is the id Google's own Android "Cast screen" launches for any device with video output,
-     * so it is the best-supported path on real receiver firmware; `0F5096E8` (Chrome mirroring) is
-     * kept only as a fallback rung.
-     *
-     * It expects the [OfferProfile.GMS_SYSTEM_MIRRORING] dialect, including the Android-TV RTP
-     * payload-type quirk on the primary streams.
+     * Google's own Android "Cast screen" launches this id for any device with video output, so it
+     * is the best-supported path on real firmware. It expects the
+     * [OfferProfile.GMS_SYSTEM_MIRRORING] dialect, including the Android-TV RTP payload-type quirk
+     * on primary streams.
      */
     const val ANDROID_MIRRORING_AUDIO_VIDEO = "674A0243"
 
-    /**
-     * Android screen mirroring, audio only.
-     *
-     * What GMS launches for a device with audio output but no video output
-     * (`audio_mirroring_app_id`).
-     */
+    /** Android screen mirroring, audio only; GMS's `audio_mirroring_app_id`. */
     const val ANDROID_MIRRORING_AUDIO_ONLY = "8E6C866D"
 
-    /** Android *app* streaming (Cast Remote Display), audio + video. Not screen mirroring. */
+    /** Android *app* streaming (Cast Remote Display), A/V. Not screen mirroring. */
     const val ANDROID_APP_STREAMING_AUDIO_VIDEO = "96084372"
 
-    /** iOS app streaming, audio + video. Not relevant to an Android sender. */
+    /** iOS app streaming, A/V. Not relevant to an Android sender. */
     const val IOS_APP_STREAMING_AUDIO_VIDEO = "BFD92C23"
 
-    /**
-     * App ids for a receiver with video output (`ca & 0x01`), most-preferred first.
-     *
-     * GMS's id comes first because it is what every Android phone sends and therefore the
-     * best-tested path on real firmware. See `SessionConfig.DEFAULT_LAUNCH_LADDER`, which pairs
-     * each id with the OFFER dialect it expects.
-     */
+    /** App ids for a receiver with video output (`ca & 0x01`), most-preferred first. */
     val AUDIO_VIDEO_LADDER = listOf(ANDROID_MIRRORING_AUDIO_VIDEO, CAST_STREAMING_AUDIO_VIDEO)
 
     /** App ids for an audio-only receiver (`ca & 0x04` without `ca & 0x01`). */
@@ -59,57 +46,48 @@ object CastAppIds {
  * `chromium:components/mirroring/service/mirror_settings.cc`.
  */
 object StreamingConstants {
-    /** Video RTP timebase, in ticks per second. */
+    /** Video RTP timebase, ticks per second. */
     const val VIDEO_TIMEBASE = 90_000
 
-    /** Audio RTP timebase, in ticks per second (equal to the Opus sample rate). */
+    /** Audio RTP timebase, ticks per second (equal to the Opus sample rate). */
     const val AUDIO_TIMEBASE = 48_000
 
     /**
-     * openscreen's default end-to-end playout delay, in milliseconds.
-     *
-     * GMS's system mirroring preset uses **100** instead (with `maxTargetDelay` 500 negotiated
-     * through the adaptive-playout-delay RTP extension); see `OfferProfile.targetDelayMs`.
+     * openscreen's default end-to-end playout delay, ms. GMS's system-mirroring preset uses
+     * **100** instead; see `OfferProfile.targetDelayMs`.
      */
     const val DEFAULT_TARGET_DELAY_MS = 400
 
-    /** Minimum accepted `targetDelay`; out-of-range values are silently replaced with the default. */
+    /** Minimum accepted `targetDelay`; out-of-range values fall back to the default. */
     const val MIN_TARGET_DELAY_MS = 0
 
     /** Maximum accepted `targetDelay`. */
     const val MAX_TARGET_DELAY_MS = 5_000
 
     /**
-     * Maximum number of frames that may be in flight unacknowledged.
-     *
-     * "This value is carefully chosen such that it fits in the 8-bits range for frame IDs. It is
-     * also less than half of the full 8-bits range such that logic can handle wrap around and
-     * compare two frame IDs meaningfully." (`constants.h:46`)
+     * Maximum frames in flight unacknowledged. Fits the 8-bit wire frame id and is under half its
+     * range so wrap-around comparisons stay meaningful (`constants.h:46`).
      */
     const val MAX_UNACKED_FRAMES = 120
 
     /** RTCP sender-report cadence. */
     const val RTCP_REPORT_INTERVAL_MS = 500L
 
-    /** Media-level inactivity timeout from [SSP]: tear down after this long with no RTCP. */
+    /** Tear down after this long with no RTCP (spec §SSP). */
     const val MEDIA_TIMEOUT_MS = 15_000L
 
     /** Pacer burst interval (`sender_packet_router.h`). */
     const val BURST_INTERVAL_MS = 10L
 
     /**
-     * Floor on the kickstart resend interval, in milliseconds.
-     *
-     * Kickstart resends the last packet of the newest frame so the receiver learns a frame exists
-     * even when *all* of its packets were lost. openscreen's interval is `targetDelay / 20`, which
-     * at GMS's 100 ms target is a hair-trigger 5 ms; on a static screen (a new "repeat" frame only
-     * every ~70 ms) that fires several redundant kickstarts per second even with zero loss. This
-     * floor keeps a kickstart from firing until the newest frame has genuinely gone unacknowledged
-     * for longer than one repeat-frame gap, so with loss ≈ 0 kickstarts stay rare.
+     * Floor on the kickstart resend interval, ms. Kickstart resends the last packet of the newest
+     * frame so the receiver learns it exists when all its packets were lost. openscreen's
+     * `targetDelay / 20` is 5 ms at GMS's 100 ms target, which fires redundantly on a static screen
+     * (~70 ms repeat gap) even at zero loss; this floor keeps kickstarts rare.
      */
     const val MIN_KICKSTART_INTERVAL_MS = 100L
 
-    /** Pacer ceiling, `24 << 20` bits/s = 25165824 (not 24 000 000 — the shift is deliberate). */
+    /** Pacer ceiling, `24 << 20` = 25165824 bits/s (not 24 000 000). */
     const val MAX_BURST_BITRATE = 24 shl 20
 
     /** Max RTP packet size for IPv4 UDP on Ethernet: `1500 - 20 - 8`. */

@@ -19,10 +19,9 @@ import java.util.UUID
 import kotlin.random.Random
 
 /**
- * Descriptor-only SETUP sequence for PD-paired (macOS class) receivers,
- * following doubletake's modern flow: the control SETUP creates the session
- * without root ekey/eiv, the video SETUP carries the mixed key inside the
- * stream descriptor, and identity headers stay off the wire.
+ * Descriptor-only SETUP sequence for PD-paired (macOS class) receivers, following doubletake's
+ * modern flow: control SETUP creates the session without root ekey/eiv, video SETUP carries the
+ * mixed key in the stream descriptor, and identity headers stay off the wire.
  */
 internal class ModernSessionSetup(
     private val client: RtspClient,
@@ -78,8 +77,7 @@ internal class ModernSessionSetup(
         val port = receiver.port
         if (control.timing == "NTP") timing.probeAdvertisedPort(receiver.address, control.response)
 
-        // Video is phase 3 of the modern session; audio (phase 2) is a valid
-        // stopping point — sound-only sessions end here with no video SETUP.
+        // Video is phase 3; audio (phase 2) is a valid stopping point for sound-only sessions.
         var stream: MirrorStream? = null
         if (videoEnabled) {
             val videoConnectionId = Random.nextLong(1, Long.MAX_VALUE)
@@ -139,10 +137,9 @@ internal class ModernSessionSetup(
     }
 
     /**
-     * The macOS session pipeline advances past the first video frame only once
-     * the screen-audio stream exists (doubletake always creates it in phase 2,
-     * even for silent sessions). Announce it with a random ChaCha stream key,
-     * send the initial TimeAnnounce, and keep the sockets for real audio.
+     * The macOS pipeline advances past the first video frame only once the screen-audio stream
+     * exists (doubletake creates it in phase 2 even for silent sessions): announce it with a random
+     * ChaCha stream key, send the initial TimeAnnounce, and keep the sockets for real audio.
      */
     private suspend fun announceAudio(
         timingProtocol: String,
@@ -172,12 +169,9 @@ internal class ModernSessionSetup(
         sharedSecret: ByteArray,
     ): ModernAudioStream {
         val audioShk = ByteArray(32).also(java.security.SecureRandom()::nextBytes)
-        // doubletake gives the audio stream its own connection id and shares it
-        // between the SETUP URI path and the descriptor's streamConnectionID.
-        // RECORD and SET_PARAMETER also share this URI (doubletake sends them
-        // all to audioURI) — a volume sent to a different URI than the audio
-        // stream's SETUP leaves the stream at whatever gain the receiver
-        // defaulted to.
+        // doubletake gives the audio stream its own connection id shared by the SETUP URI path and
+        // the descriptor's streamConnectionID. RECORD and SET_PARAMETER use the same audio URI; a
+        // volume sent elsewhere leaves the stream at the receiver's default gain.
         val audioConnectionId = kotlin.random.Random.nextLong(1, Long.MAX_VALUE)
         audioUri = "rtsp://${receiver.address.hostAddress}:${receiver.port}/$audioConnectionId"
         val audioSetup = negotiateMirrorAudioSetup(receiver, allowAudioFeedback, client::send) { layout, seed ->
@@ -211,9 +205,8 @@ internal class ModernSessionSetup(
         )
         sender.start()
 
-        // Real senders set the receiver volume after the audio SETUP — twice
-        // in captured pcaps, on the audio URI itself. Without this the Mac
-        // may start the stream muted.
+        // Real senders set receiver volume after audio SETUP (twice in captured pcaps); without
+        // this the Mac may start the stream muted.
         if (allowAudioFeedback) {
             volume = ReceiverVolumeControl(client, audioUri).also { it.initialize(receiver, receiverInfo) }
         }
@@ -226,17 +219,16 @@ internal class ModernSessionSetup(
     }
 
     /**
-     * Sends one control SETUP on this authenticated connection. The caller can
-     * retry with NTP on a fresh connection after an explicit PTP failure.
+     * Sends one control SETUP on this authenticated connection; callers retry with NTP on a fresh
+     * connection after an explicit PTP failure.
      */
     private suspend fun sendControlSetup(pairing: PairingCredentials, timingPort: Int): ControlResult {
         client.sendIdentityHeaders = false
 
         val hostAddress = receiver.address.hostAddress
         val port = receiver.port
-        // Stable per-pairing identity: derived from the Ed25519 public key the
-        // receiver recorded at pair-setup, so every session on this pairing
-        // advertises the same deviceID (like a real sender's WLAN MAC).
+        // Stable per-pairing identity from the Ed25519 public key the receiver recorded at
+        // pair-setup, so every session advertises the same deviceID (like a real sender's MAC).
         val senderId = senderDeviceId(pairing.identity().publicKey.toHex())
 
         val controlConnectionId = Random.nextLong(1, Long.MAX_VALUE)
@@ -266,10 +258,9 @@ internal class ModernSessionSetup(
     }
 
     /**
-     * Anchors the receiver's PTP timeline (doubletake configureFromSetup):
-     * ClockID from the response's timingPeerInfo, and the receiver's clock at
-     * received+processing from the private timestamp headers. NTP sessions
-     * stay on the local clock.
+     * Anchors the receiver's PTP timeline (doubletake configureFromSetup): ClockID from the
+     * response's timingPeerInfo, receiver clock at received+processing from private timestamp
+     * headers. NTP sessions stay on the local clock.
      */
     private fun configureMediaClock(response: RtspResponse): Boolean {
         val receivedMs = response["X-Apple-RequestReceivedTimestamp"]?.toLongOrNull() ?: return false

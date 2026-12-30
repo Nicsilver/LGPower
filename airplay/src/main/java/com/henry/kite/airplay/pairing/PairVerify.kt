@@ -7,39 +7,28 @@ import com.henry.kite.airplay.crypto.HkdfSha512
 import com.henry.kite.airplay.crypto.X25519Ephemeral
 
 /**
- * HAP pair-verify: the per-connection handshake that turns stored credentials
- * into fresh session keys. No PIN, no user interaction, runs on every connect.
+ * HAP pair-verify: the per-connection handshake turning stored credentials into fresh session
+ * keys (no PIN, no user interaction, runs on every connect).
  *
- *   M1 -> our ephemeral X25519 public key
- *   M2 <- receiver ephemeral public key, encrypted { its id, its signature }
- *   M3 -> encrypted { our id, our signature }
- *   M4 <- confirmation
+ *   M1 -> ephemeral X25519 public key                M2 <- receiver ephemeral, encrypted {id, sig}
+ *   M3 -> encrypted { our id, our signature }        M4 <- confirmation
  *
- * Each side signs `ownEphemeral || peerId || peerEphemeral` with its long-term
- * Ed25519 key, which is what binds this ephemeral exchange to the identities
- * established during pair-setup.
- *
- * [protocol] selects the framing: HKP generation header, X-Apple-PD for
- * PD-mixed stream keys, and how strictly the receiver's M2 identity is checked.
- * Transient and raw pairings never revealed the receiver's long-term key, so
- * there the successful M2 decryption is itself the proof of authenticity —
- * the same posture doubletake takes.
+ * Each side signs `ownEphemeral || peerId || peerEphemeral` with its long-term Ed25519 key,
+ * binding this exchange to the pair-setup identities. [protocol] selects the HKP header,
+ * X-Apple-PD mixing and how strictly M2 identity is checked. Transient/raw pairings never saw the
+ * receiver's long-term key, so successful M2 decryption is the authenticity proof.
  */
 class PairVerify(
     private val transport: PairingTransport,
     private val credentials: PairingCredentials,
     private val protocol: PairingProtocol = PairingProtocol.HAP_LEGACY,
     /**
-     * Ask the receiver to mix the X25519 secret into FairPlay stream keys.
-     * HKP type 3 normally keeps the raw FairPlay key, but CoreUtils receivers
-     * (and third-party HAP TVs such as Samsung/LG) request the mixture even
-     * when pairing used type 3.
+     * Ask the receiver to mix the X25519 secret into FairPlay stream keys. HKP 3 keeps the raw
+     * FairPlay key, but CoreUtils (and third-party HAP TVs) request the mixture even on type 3.
      */
     private val mixStreamKey: Boolean = protocol.usesPdMixing,
 ) {
-    // The receiver keys its pairing session on this identifier: it has to be
-    // the same value on the wire header and inside M3, exactly as doubletake
-    // keeps PairingID consistent across both.
+    // Receiver keys its pairing session on this identifier; it must match the wire header and M3.
     private val pairingHeaders = buildMap {
         protocol.hkpVersion?.let { put("X-Apple-HKP", it) }
         if (mixStreamKey || protocol.usesPdMixing) put(PairingTransport.HEADER_PD, "1")
@@ -50,9 +39,8 @@ class PairVerify(
         val ephemeral = X25519Ephemeral.generate()
         val ourEphemeralPublic = ephemeral.publicKey
 
-        // M1: State + ephemeral public key only — no Method TLV, matching
-        // doubletake and the HAP profile (a Method here makes the receiver
-        // answer with state 1 instead of V2).
+        // M1: State + ephemeral public key only, no Method TLV (a Method makes receivers answer
+        // state 1 instead of V2).
         val m1 = Tlv8.builder()
             .put(TlvType.STATE, STATE_M1)
             .put(TlvType.PUBLIC_KEY, ourEphemeralPublic)
@@ -113,8 +101,7 @@ class PairVerify(
                 ciphertext = sealedPayload,
             )
         }.getOrElse {
-            // Wrong key means our stored credentials no longer match this receiver,
-            // usually because it was factory reset or unpaired.
+            // Wrong key: stored credentials no longer match this receiver (factory reset/unpaired).
             throw PairingException("pair-verify M2 failed to decrypt; re-pairing required")
         }
 
@@ -124,8 +111,7 @@ class PairVerify(
         val peerSignature = inner[TlvType.SIGNATURE]
             ?: throw PairingException("pair-verify M2 is missing the receiver signature")
 
-        // Without a stored receiver key (transient/raw pairing) the M2 decrypt
-        // already proved the peer holds the session key; skip the identity check.
+        // Without a stored receiver key (transient/raw), the M2 decrypt already proved the peer.
         if (credentials.receiverPublicKey.isEmpty() || credentials.receiverId.isEmpty()) return
 
         if (peerId != credentials.receiverId) {

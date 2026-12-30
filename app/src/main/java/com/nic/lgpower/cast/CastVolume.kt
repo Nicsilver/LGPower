@@ -32,10 +32,7 @@ internal object CastVolumeMath {
         return (percent.coerceIn(0, 100) * max / 100.0).roundToInt().coerceIn(0, max)
     }
 
-    /**
-     * LG's AirPlay volume law maps -30 dB..0 dB linearly to TV 0..100
-     * (measured: -15 dB -> 50, -10 dB -> 67, -9.9 dB -> 67). -144 dB is muted.
-     */
+    /** LG's AirPlay law: -30..0 dB linear to TV 0..100 (-15 -> 50, -10 -> 67); -144 dB is muted. */
     fun airPlayDbToTvPercent(db: Double): Int {
         if (!db.isFinite() || db <= -60.0) return 0
         return ((db + 30.0) / 30.0 * 100.0).roundToInt().coerceIn(0, 100)
@@ -54,9 +51,8 @@ internal object CastVolumeMath {
 /** Pure decision helper for a programmatic STREAM_MUSIC write that did not stick. */
 internal object PhoneVolumeWrite {
     /**
-     * True when the first read-back did not match [target] and the stream was not
-     * already at [target] before the write, so one retry (with FLAG_SHOW_UI) is
-     * worth it. If the target was already current, a stale read is just lag.
+     * True when the first read-back missed [target] and the stream was not already at [target]
+     * before the write, so one retry (with FLAG_SHOW_UI) is worth it; otherwise stale read = lag.
      */
     fun shouldRetry(before: Int, target: Int, observed: Int): Boolean =
         observed != target && before != target
@@ -85,17 +81,15 @@ internal object CastVolumePrefs {
     }
 }
 
-/** How the phone's STREAM_MUSIC is currently being kept silent. */
+/**
+ * How STREAM_MUSIC is kept silent; [wire] is logged in diagnostics. ZERO_VOLUME holds index 0,
+ * ALREADY_SILENT was silent pre-cast, FAILED means the phone is audible.
+ */
 internal enum class CastMuteMethod(val wire: String) {
-    /** Mute not requested, or already released. */
     NONE("none"),
-    /** ADJUST_MUTE set the stream mute flag; verified with isStreamMute. */
     ADJUST_MUTE("adjust_mute"),
-    /** ADJUST_MUTE was ignored; STREAM_MUSIC index is held at 0. */
     ZERO_VOLUME("volume_zero"),
-    /** The stream was already muted or already at index 0 before the bridge acted. */
     ALREADY_SILENT("already_silent"),
-    /** Both ADJUST_MUTE and the volume-0 fallback failed; the phone is audible. */
     FAILED("failed"),
 }
 
@@ -127,38 +121,20 @@ internal object CastVolumeMonitor {
 }
 
 /**
- * Deterministic phone-volume <-> TV-volume state machine.
+ * Deterministic phone-volume <-> TV-volume state machine, free of Android types so JVM tests pin:
+ *  - writes we initiate never echo back to the TV, even when the platform read lags;
+ *  - mute tries ADJUST_MUTE (verified by isStreamMute), else saves the index and sets
+ *    STREAM_MUSIC to 0 with FLAG_SHOW_UI, verified (like LG's MirroringVolume);
+ *  - while zero-muted, any index > 0 is re-zeroed and never forwarded (that +1 step once
+ *    marched the TV to 100%); never invent a step when only the mute flag changed;
+ *  - a phone already muted or at 0 before the cast must not be unmuted by restore.
  *
- * Kept free of Android types so the tricky parts — echo suppression after the
- * bridge itself moves the phone volume, vendors that ignore ADJUST_MUTE, and
- * volume keys pressed while muted — are pinned by JVM tests.
- *
- * The bridge polls STREAM_MUSIC instead of using a volume broadcast: volume keys
- * are handled by whichever app is in front, and the stream index is the one
- * source of truth for both directions. AudioPlaybackCapture (REMOTE_SUBMIX) is a
- * fixed-volume loopback path, so muting or zeroing the speaker does not silence
- * what the TV receives. Preferences are re-read while running, so the user can
- * un-mute the phone if the source app blocks capture (the "audio: silent" case).
- *
- * Rules that matter (learned on some Vivo/MediaTek phones driving an LG TV):
- *  - Try ADJUST_MUTE first and verify it with isStreamMute. If the vendor ignores
- *    it, fall back to saving the phone's current media index and
- *    setting STREAM_MUSIC to 0 with FLAG_SHOW_UI, then verify the read-back — the
- *    same mechanism LG's own MirroringVolume uses for LG Cast.
- *  - While muted by zero, any index > 0 is a key press or an app changing volume.
- *    Re-zero it immediately and never forward it to the TV. Forwarding that +1
- *    step is what used to march the TV to 100% ("airplay.service set volume 100").
- *  - Never invent a +1 step when only the mute flag changed. If a key press
- *    unmuted the stream without changing its index, re-mute and leave TV volume
- *    alone rather than guessing a direction.
- *  - A phone index write we initiated (align, TV-originated change, mute, restore)
- *    is never forwarded back to the TV, even if the platform's read lags.
- *  - If the phone was already muted or at index 0 before the cast, restore must
- *    not unexpectedly unmute it.
+ * Polls STREAM_MUSIC; AudioPlaybackCapture is fixed-volume loopback, so speaker mute does not
+ * silence the TV feed. Preferences are re-read while running.
  */
 internal class VolumeBridgeEngine(
     private val phoneMax: Int,
-    initialPhoneIndex: Int,
+    private val initialPhoneIndex: Int,
     private val initialMuted: Boolean,
     private val readTvPercent: () -> Int?,
     private val setTvPercent: suspend (Int) -> Boolean,
@@ -190,16 +166,14 @@ internal class VolumeBridgeEngine(
     @Volatile var mutedByBridge: Boolean = false
         private set
 
-    /** True while the stream index is being held at 0 to keep the phone silent. */
+    /** True while the stream index is held at 0. */
     @Volatile var mutedByZero: Boolean = false
         private set
 
-    /** Mechanism currently holding the phone silent; verified state is in [phoneMuted]. */
     @Volatile var muteMethod: CastMuteMethod = CastMuteMethod.NONE
         private set
 
-    val initialIndex: Int get() = startIndex
-    private val startIndex = initialPhoneIndex
+    val initialIndex: Int get() = initialPhoneIndex
 
     /** True when stop() should un-mute and put the phone back where it started. */
     val restorePhoneOnStop: Boolean get() = !initialMuted && mutedByBridge
@@ -230,12 +204,7 @@ internal class VolumeBridgeEngine(
         }
     }
 
-    /**
-     * Polls the phone stream and reconciles it with the TV. Only a phone volume
-     * change that is not one of our own writes is forwarded to the TV. While the
-     * bridge holds the stream at index 0, a key press is re-zeroed and never
-     * forwarded (so TV volume is left exactly where the user had set it).
-     */
+    /** Polls STREAM_MUSIC: only non-own changes are forwarded; while at 0 key presses are re-zeroed. */
     suspend fun tick(linkEnabled: Boolean, muteEnabled: Boolean, audioPathActive: Boolean) {
         var sendToTv: Int? = null
         synchronized(lock) {
@@ -250,10 +219,8 @@ internal class VolumeBridgeEngine(
             var zeroReaction = false
 
             if (muting && !mutedByZero && actualIndex == 0 && muteMethod == CastMuteMethod.FAILED) {
-                // A volume-0 write can land asynchronously (notably over Bluetooth A2DP):
-                // the immediate read-back said 6, but the next poll reports 0. Adopt the
-                // verified silence instead of treating it as a key press and forwarding 0% to
-                // the TV.
+                // A volume-0 write can land asynchronously (notably A2DP): the immediate read-back
+                // said 6, the next poll sees 0. Adopt it rather than forwarding 0% to the TV.
                 val previousIndex = lastIndex
                 mutedByZero = true
                 mutedByBridge = mutedByBridge || previousIndex > 0 || (preMuteIndex ?: 0) > 0
@@ -268,8 +235,7 @@ internal class VolumeBridgeEngine(
                 zeroReaction = true
                 val guard = recentApply
                 if (guard != null && actualIndex == guard.previous && timestamp - guard.at < APPLY_SETTLE_MS) {
-                    // Read-back of our own zeroing has not landed yet; a stale
-                    // non-zero index is not a key press.
+                    // Read-back of our own zeroing has not landed; a stale non-zero index is not a key press.
                 } else if (muteRetryDueLocked(timestamp)) {
                     log(
                         "Phone media volume moved to $actualIndex/$phoneMax while muted by " +
@@ -286,7 +252,6 @@ internal class VolumeBridgeEngine(
                         recentApply = null
                     }
                 } else {
-                    // Genuine external change (volume keys or another app).
                     recentApply = null
                     lastIndex = actualIndex
                     if (this.linkEnabled) sendToTv = CastVolumeMath.phonePercent(actualIndex, phoneMax)
@@ -339,8 +304,7 @@ internal class VolumeBridgeEngine(
     fun onTvVolumeChanged(percent: Int) {
         synchronized(lock) {
             if (!started || !linkEnabled) return
-            // Poll fallback re-reports the level every couple of seconds; a
-            // known unchanged value must not reset the self-write guard.
+            // Poll fallback re-reports the level; an unchanged value must not reset the self-write guard.
             if (percent == tvPercent) return
             val timestamp = now()
             if (timestamp - lastSetAt < ECHO_WINDOW_MS && abs(percent - lastSetPercent) <= ECHO_TOLERANCE) {
@@ -348,8 +312,7 @@ internal class VolumeBridgeEngine(
             }
             tvPercent = percent
             if (shouldMuteLocked() && mutedByZero) {
-                // Never write the aligned level to the stream while it is held at
-                // 0: save it for unmute instead, and keep the phone silent.
+                // Never write the aligned level while held at 0: save it for unmute instead.
                 val target = CastVolumeMath.phoneIndex(percent, phoneMax)
                 preMuteIndex = target
                 lastIndex = 0
@@ -368,10 +331,7 @@ internal class VolumeBridgeEngine(
         }
     }
 
-    /**
-     * Completes a cast-stop restore synchronously. Returns true when the phone
-     * was un-muted and restored to [initialIndex]. Safe to call more than once.
-     */
+    /** Synchronous stop restore; true when the phone was un-muted and restored to [initialIndex]. */
     fun restoreOnStop(): Boolean {
         synchronized(lock) {
             if (!started) return false
@@ -443,22 +403,19 @@ internal class VolumeBridgeEngine(
     private fun alignPhoneLocked(percent: Int) {
         val target = CastVolumeMath.phoneIndex(percent, phoneMax)
         if (shouldMuteLocked() && mutedByZero) {
-            // Do not raise STREAM_MUSIC out of a zero mute just to align it:
-            // remember the target for unmute and leave the stream at 0.
+            // Do not raise STREAM_MUSIC out of a zero mute; keep the target for unmute.
             preMuteIndex = target
             lastIndex = 0
             log("Phone volume alignment deferred while muted by volume 0 (target $target/$phoneMax saved for unmute)")
             return
         }
         if (initialMuted && readPhoneMuted()) {
-            // A phone muted before the cast must not be raised or un-muted by
-            // alignment; stop() must leave it exactly as it started.
+            // A phone muted before the cast must not be raised or un-muted by alignment.
             log("Phone volume alignment deferred while phone was muted before the cast (target $target/$phoneMax)")
             return
         }
         if (shouldMuteLocked() && initialIndex == 0 && !mutedByBridge) {
-            // A phone that started silent at index 0 must not be raised out of
-            // silence just to align before muting.
+            // A phone that started at index 0 must not be raised just to align before muting.
             log("Phone volume alignment deferred while phone starts at volume 0 (target $target/$phoneMax)")
             return
         }
@@ -474,9 +431,8 @@ internal class VolumeBridgeEngine(
     }
 
     /**
-     * Keeps the phone silent when mute is wanted. Handles flag-mute re-application,
-     * retries a failed mute (never short-circuiting on a stale muteSupported=false),
-     * and enters zero-volume enforcement when the stream is already at index 0.
+     * Keeps the phone silent when mute is wanted: re-applies flag mute, retries a failed mute
+     * (never trusting stale muteSupported=false), and enforces zero if at index 0.
      */
     private fun reassertMuteLocked() {
         if (!shouldMuteLocked()) return
@@ -493,16 +449,13 @@ internal class VolumeBridgeEngine(
             }
             mutedByBridge && muteMethod == CastMuteMethod.ADJUST_MUTE -> {
                 if (!readPhoneMuted()) {
-                    // First key press often only clears the mute flag; re-mute
-                    // without guessing a TV step if the index did not move.
+                    // First key press often only clears the flag; re-mute without guessing a step.
                     applyMuteLocked()
                 }
             }
             else -> {
                 if (!effectiveMuteLocked()) {
-                    // Not muted yet (e.g. an earlier mute failed, or a key press
-                    // unmuted a pre-muted stream): apply now, but do not hammer the
-                    // platform every 120 ms if both mute mechanisms were rejected.
+                    // Not muted yet: apply now, but do not hammer the platform every 120 ms.
                     val timestamp = now()
                     if (muteRetryDueLocked(timestamp)) applyMuteLocked()
                 } else if (!readPhoneMuted() && readPhoneIndex() == 0 && !mutedByBridge) {
@@ -514,18 +467,15 @@ internal class VolumeBridgeEngine(
     }
 
     /**
-     * A verified mute is re-applied immediately (a key press must not leave the
-     * phone audible for long). Only a FAILED mute is retried at a bounded rate:
-     * on some vendor builds, both mechanisms were rejected and the old per-tick
-     * retry issued 256 setStreamVolume calls / 35 s, flooding the log and volume UI.
+     * Verified mute re-applies immediately; only FAILED mute retries at a bounded rate (the old
+     * per-tick retry flooded setStreamVolume calls, log and volume UI).
      */
     private fun muteRetryDueLocked(timestamp: Long): Boolean =
         muteMethod != CastMuteMethod.FAILED || timestamp - lastMuteAttemptAt >= MUTE_RETRY_MS
 
     /**
-     * Applies the phone mute: ADJUST_MUTE first, then the volume-0 fallback LG's
-     * MirroringVolume uses. Logs exactly which mechanism worked, or that both
-     * failed, so diagnostics never claim the phone is muted when it is not.
+     * Applies the mute: ADJUST_MUTE first, then volume-0 fallback; logs which mechanism actually
+     * worked so diagnostics never claim muted when the phone is audible.
      */
     private fun applyMuteLocked() {
         lastMuteAttemptAt = now()
@@ -533,8 +483,7 @@ internal class VolumeBridgeEngine(
             val index = readPhoneIndex()
             val muted = readPhoneMuted()
             if (muted || index == 0) {
-                // Already silent before the bridge acted: report it, and never
-                // unmute it later. Keep enforcing zero if that is why it is silent.
+                // Already silent before the bridge acted: report it, never unmute later.
                 mutedByZero = !muted
                 muteMethod = CastMuteMethod.ALREADY_SILENT
                 phoneMuted = true
@@ -573,8 +522,7 @@ internal class VolumeBridgeEngine(
             phoneMuted = true
             return
         }
-        // Remember the level to return to if the user turns mute off while
-        // casting, even if both mute attempts end up failing.
+        // Remember the level to return to if the user turns mute off while casting.
         preMuteIndex = beforeIndex
         if (muteSupported) {
             val adjusted = runCatching { mutePhone() }.getOrDefault(false)
@@ -618,8 +566,7 @@ internal class VolumeBridgeEngine(
                     "read-back $afterIndex, streamMuted=$afterMuted)",
             )
         } else if (zeroed) {
-            // The write callback verified 0, but our read still lags; treat as
-            // zero-muted and let tick() adopt the read-back.
+            // Write callback verified 0 but our read still lags; tick() adopts the read-back.
             lastIndex = 0
             recentApply = RecentApply(target = 0, previous = savedIndex, at = now())
             mutedByBridge = true
@@ -638,11 +585,7 @@ internal class VolumeBridgeEngine(
         }
     }
 
-    /**
-     * Re-applies zero-volume mute after the stream index was raised externally
-     * (volume key or another app). Keeps the pre-mute index for a later unmute
-     * and never forwards the key-press index to the TV.
-     */
+    /** Re-applies zero-volume mute after an external raise, without forwarding to the TV. */
     private fun enforceZeroLocked(observedIndex: Int, timestamp: Long) {
         lastMuteAttemptAt = timestamp
         val saved = preMuteIndex?.takeIf { it > 0 } ?: lastIndex.takeIf { it > 0 }
@@ -682,11 +625,7 @@ internal class VolumeBridgeEngine(
         }
     }
 
-    /**
-     * Unmutes (when needed), restores [targetIndex], and clears the mute state.
-     * Used both for "Mute phone" off while running (target = linked pre-mute
-     * index) and for stop (target = initial pre-cast index).
-     */
+    /** Unmutes if needed, restores [targetIndex] and clears the mute state. */
     private fun releaseMuteLocked(reason: String, targetIndex: Int) {
         val wasMethod = muteMethod
         val wasMutedByBridge = mutedByBridge
@@ -721,8 +660,7 @@ internal class VolumeBridgeEngine(
         mutedByZero = false
         preMuteIndex = null
         muteMethod = CastMuteMethod.NONE
-        // If a running restore failed, keep ownership so stop() retries the
-        // original index; otherwise the bridge no longer owes the phone anything.
+        // If a running restore failed, keep ownership so stop() retries the original index.
         mutedByBridge = wasMutedByBridge && !initialMuted && !restoreOk
         refreshPhoneMutedLocked()
     }
@@ -745,26 +683,14 @@ internal class VolumeBridgeEngine(
 }
 
 /**
- * Android wrapper that keeps the phone's media volume and the TV's volume in
- * step while casting, and (optionally) mutes the phone's media stream so the TV
- * is the only speaker.
- *
- * Volume keys are observed by polling STREAM_MUSIC (the stream index is the
- * source of truth for both directions). Muting tries ADJUST_MUTE and, when a
- * vendor build ignores it, falls back to the
- * volume-0 + FLAG_SHOW_UI mechanism LG's own MirroringVolume uses, saving and
- * restoring the media index. AudioPlaybackCapture sits before device
- * volume/mute, so muting the speaker does not silence the TV feed.
+ * Android wrapper keeping phone and TV volume in step while casting, optionally muting the
+ * phone. Polls STREAM_MUSIC; mutes via ADJUST_MUTE or volume 0 + FLAG_SHOW_UI.
  */
 internal class CastVolumeBridge(
     private val context: Context,
     private val readTvPercent: () -> Int?,
     private val setTvPercent: suspend (Int) -> Boolean,
-    /**
-     * False for LG Cast: its TV volume is owned by the TV's Screen Share receiver, so this
-     * bridge only mutes/restores the phone. Keeping the engine's link off stops phone volume
-     * keys from being forwarded into a TV volume path that does not exist.
-     */
+    /** False for LG Cast, whose TV volume is owned by the TV's Screen Share receiver. */
     private val linkVolume: Boolean = true,
 ) {
     private val tag = "CastVolume"
@@ -776,7 +702,6 @@ internal class CastVolumeBridge(
     private var initialIndex = 0
     private var initialMuted = false
     private var lastObservedIndex = 0
-    private var lastPrefsAt = 0L
     private var started = false
     private var stopped = false
     private var lastDiagMuteState: String? = null
@@ -801,9 +726,7 @@ internal class CastVolumeBridge(
         initialMuted = runCatching { manager.isStreamMute(AudioManager.STREAM_MUSIC) }.getOrDefault(false)
         lastObservedIndex = initialIndex
         outputRoute = describeOutputs(manager)
-        // Bind Shizuku off the main thread before the bridge starts, so the very first mute
-        // attempt has the fallback ready on phones (Vivo/OriginOS) that reject background
-        // volume writes. No-op when Shizuku is not running or permission was not granted.
+        // Prepare Shizuku before the first mute so the fallback is ready on Vivo/OriginOS.
         if (CastVolumePrefs.mutePhone(context)) shizuku.prepare()
         Log.i(
             tag,
@@ -883,10 +806,6 @@ internal class CastVolumeBridge(
 
     private suspend fun tick(bridgeEngine: VolumeBridgeEngine) {
         val manager = audio ?: return
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastPrefsAt >= PREFS_INTERVAL_MS) {
-            lastPrefsAt = now
-        }
         bridgeEngine.tick(
             linkEnabled = linkVolume && CastVolumePrefs.linkEnabled(context),
             muteEnabled = CastVolumePrefs.mutePhone(context),
@@ -907,13 +826,8 @@ internal class CastVolumeBridge(
         runCatching { manager.isStreamMute(AudioManager.STREAM_MUSIC) }.getOrDefault(false)
 
     /**
-     * Writes STREAM_MUSIC and returns the read-back.
-     *
-     * Direct writes are tried twice (plain, then FLAG_SHOW_UI — the flag LG's MirroringVolume
-     * uses). Some vendor builds log every one of those writes as a no-op while the app is in
-     * the background, so the remaining fallbacks are: Shizuku
-     * (`cmd media_session volume --set ...`, then volume key events) and finally
-     * ADJUST_RAISE/LOWER, which some OEM builds honour when they reject setStreamVolume.
+     * Writes STREAM_MUSIC and returns the read-back. Direct writes are tried twice (plain, then
+     * FLAG_SHOW_UI), then Shizuku, then ADJUST_RAISE/LOWER.
      */
     private fun setMediaVolume(manager: AudioManager, target: Int): Int? {
         val before = readIndex(manager)
@@ -936,10 +850,8 @@ internal class CastVolumeBridge(
         }
         val afterDirect = readIndex(manager)
         if (isTargetReached(manager, target)) return afterDirect
-        if (afterDirect != target) {
-            if (tryShizukuVolume(manager, target, "set")) return readIndex(manager)
-            if (adjustWithKeys(manager, target, "set")) return readIndex(manager)
-        }
+        if (tryShizukuVolume(manager, target, "set")) return readIndex(manager)
+        if (adjustWithKeys(manager, target, "set")) return readIndex(manager)
         return readIndex(manager)
     }
 
@@ -947,13 +859,8 @@ internal class CastVolumeBridge(
         readIndex(manager) == target || (target == 0 && isMediaMuted(manager))
 
     /**
-     * Mute fallback used when ADJUST_MUTE / setStreamMute are ignored.
-     *
-     * On some vendor builds the direct `setStreamVolume(STREAM_MUSIC, 0, FLAG_SHOW_UI)` write is
-     * also a no-op when called from our background service. The layers here are, in order:
-     * direct volume 0, Shizuku shell (including key events), then ADJUST_LOWER. Each level is
-     * verified by reading STREAM_MUSIC / isStreamMute back, so `muteMethod=failed` is only
-     * reported when the phone really is still audible. A partial ADJUST_LOWER is rolled back.
+     * Mute fallback when ADJUST_MUTE is ignored: direct volume 0, Shizuku, then ADJUST_LOWER;
+     * each layer is verified by read-back and a partial ADJUST_LOWER is rolled back.
      */
     private fun zeroMediaVolume(manager: AudioManager): Boolean {
         val before = readIndex(manager)
@@ -997,10 +904,7 @@ internal class CastVolumeBridge(
         return false
     }
 
-    /**
-     * Shizuku fallback: set STREAM_MUSIC through the ADB shell user, verify the read-back, then
-     * fall back to injected volume key events if `cmd media_session` is unavailable or ignored.
-     */
+    /** Shizuku fallback: set STREAM_MUSIC as shell user, verify, else fall back to key events. */
     private fun tryShizukuVolume(manager: AudioManager, target: Int, why: String): Boolean {
         if (!shizuku.isAvailable()) {
             noteShizukuUnavailable(shizukuAvailability())
@@ -1019,9 +923,7 @@ internal class CastVolumeBridge(
                 "timedOut=${result.timedOut} ms=${result.durationMs} " +
                 "out=${clipForLog(result.output)} err=${clipForLog(result.error.orEmpty())}",
         )
-        // Exit code 0 is not proof of success: AOSP VolumeCtrl rejects an out-of-range index
-        // (or an unknown subcommand) with an Error: line and still returns 0. ShizukuVolume
-        // folds those lines into result.error; only a clean exit may skip the key-event fallback.
+        // Exit 0 is not proof of success: VolumeCtrl prints Error: and returns 0.
         if (result.invoked && !result.timedOut && result.exitCode == 0 && result.error == null) {
             Thread.sleep(SHIZUKU_SETTLE_MS)
             val observed = readIndex(manager)
@@ -1030,8 +932,7 @@ internal class CastVolumeBridge(
                 if (target == 0) mutePath = "shizuku"
                 return true
             }
-            // AudioService may apply a shell write a little after the process exits; one short
-            // extra wait avoids firing volume key events on top of an already-applied change.
+            // AudioService may apply a shell write shortly after exit; wait before key events.
             Thread.sleep(SHIZUKU_SETTLE_SLOW_MS)
             val settled = readIndex(manager)
             val settledMuted = isMediaMuted(manager)
@@ -1086,10 +987,7 @@ internal class CastVolumeBridge(
         return ok
     }
 
-    /**
-     * `input keyevent` returns once the event is injected, but AudioService/vendor volume UI may
-     * apply the step a little later. Poll briefly before concluding the key was blocked.
-     */
+    /** `input keyevent` returns on injection, but AudioService/vendor UI applies the step later. */
     private fun waitForIndexChange(manager: AudioManager, current: Int): Int {
         val deadline = SystemClock.elapsedRealtime() + SHIZUKU_KEY_SETTLE_MS
         while (true) {
@@ -1099,10 +997,7 @@ internal class CastVolumeBridge(
         }
     }
 
-    /**
-     * ADJUST_LOWER / ADJUST_RAISE fallback for builds that reject direct setStreamVolume. Bounded
-     * to the stream's 0..mediaMax range and a short time budget so it never spins.
-     */
+    /** ADJUST_LOWER / ADJUST_RAISE fallback, bounded by stream range and a short time budget. */
     private fun adjustWithKeys(manager: AudioManager, target: Int, why: String): Boolean {
         val deadline = SystemClock.elapsedRealtime() + ADJUST_BUDGET_MS
         var current = readIndex(manager)
@@ -1142,9 +1037,8 @@ internal class CastVolumeBridge(
     }
 
     /**
-     * Tries ADJUST_MUTE (plain then FLAG_SHOW_UI) and the deprecated setStreamMute. Returns true
-     * only when isStreamMute confirms the flag; the volume-0 fallback runs from the engine when
-     * this returns false.
+     * Tries ADJUST_MUTE (plain then FLAG_SHOW_UI) and the deprecated setStreamMute; true only when
+     * isStreamMute confirms; the engine then runs the volume-0 fallback.
      */
     private fun muteMedia(manager: AudioManager): Boolean {
         for (flags in intArrayOf(0, AudioManager.FLAG_SHOW_UI)) {
@@ -1248,11 +1142,7 @@ internal class CastVolumeBridge(
         }
     }
 
-    /**
-     * Active output route summary for diagnostics. A Bluetooth A2DP headset can route media
-     * away from the speaker, which explains a silent phone more reliably than a mute write
-     * that AudioService logged as a no-op.
-     */
+    /** Output route summary for diagnostics; an A2DP headset can explain a silent phone. */
     private fun describeOutputs(manager: AudioManager): String = runCatching {
         manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             .map { deviceTypeName(it.type) }
@@ -1277,9 +1167,7 @@ internal class CastVolumeBridge(
 
     private companion object {
         const val POLL_MS = 120L
-        const val PREFS_INTERVAL_MS = 500L
-        // Bounded so a stop() on the main thread never waits on a long bind/fallback: prepare()
-        // runs at bridge start, and if the bind is not ready yet the engine retries after 1.5 s.
+        // Bounded so stop() on main never waits long on a bind; prepare() runs at bridge start.
         const val SHIZUKU_BIND_WAIT_MS = 1_800L
         const val SHIZUKU_COMMAND_TIMEOUT_MS = 2_500
         const val SHIZUKU_SETTLE_MS = 150L

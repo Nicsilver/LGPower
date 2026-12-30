@@ -22,17 +22,13 @@ import java.util.UUID
 /**
  * RTSP client for the AirPlay control connection.
  *
- * The same TCP connection carries pairing, stream setup, and teardown, and it has
- * to stay open for the whole mirroring session: closing it tells the receiver to
- * stop. After [enableEncryption] every byte in both directions is wrapped by
- * [EncryptedStream], which is why reads and writes share one mutex.
+ * The same TCP connection carries pairing, stream setup and teardown and must stay open for the
+ * whole session: closing it stops the receiver. After [enableEncryption] every byte in both
+ * directions is wrapped by [EncryptedStream], which is why reads and writes share one mutex.
  *
- * Receivers with "require password" enabled answer *every* request — pairing
- * included — with an RTSP Digest challenge (doubletake arms its Digest state on
- * the first 401 and then rides the same challenge on all later requests). Set
- * [digestPasswordProvider] before the first request and this client answers the
- * challenges itself: one retry on the challenged request, then the cached
- * challenge is reused preemptively for the rest of the connection.
+ * "Require password" receivers Digest-challenge *every* request, pairing included. Set
+ * [digestPasswordProvider] before the first request: this client retries the challenged request
+ * once, then reuses the cached challenge preemptively for the rest of the connection.
  */
 class RtspClient(
     private val address: InetAddress,
@@ -44,16 +40,15 @@ class RtspClient(
     Closeable {
 
     /**
-     * Resolves the receiver's AirPlay password when a Digest challenge arrives.
-     * May suspend (dialog) or throw to abort the session; invoked at most once
-     * per connection unless the password is rejected.
+     * Resolves the AirPlay password when a Digest challenge arrives; may suspend (dialog) or
+     * throw to abort. Invoked at most once per connection unless the password is rejected.
      */
     var digestPasswordProvider: (suspend () -> String)? = null
 
     /**
-     * When false, requests carry only CSeq, User-Agent and Content-Type —
-     * doubletake's SETUP shape. Identity headers (Client-Instance, DACP-ID,
-     * Active-Remote, Client-Name/ID) stay on for pairing and legacy sessions.
+     * When false, requests carry only CSeq, User-Agent and Content-Type (doubletake's SETUP
+     * shape). Identity headers (Client-Instance, DACP-ID, Active-Remote, Client-Name/ID) stay on
+     * for pairing and legacy sessions.
      */
     @Volatile
     var sendIdentityHeaders: Boolean = true
@@ -101,8 +96,8 @@ class RtspClient(
     }
 
     /**
-     * Turns on the ChaCha20-Poly1305 layer. Call immediately after pair-verify M4
-     * and before any other request, since the receiver switches at the same point.
+     * Turns on the ChaCha20-Poly1305 layer. Call immediately after pair-verify M4 and before any
+     * other request, since the receiver switches at the same point.
      */
     suspend fun enableEncryption(keys: SessionKeys) = withContext(Dispatchers.IO) {
         lock.withLock {
@@ -137,10 +132,9 @@ class RtspClient(
         }
 
     /**
-     * Writes [request] without waiting for a response — for TEARDOWN on stop,
-     * where blocking up to the read timeout on the caller's thread (the main
-     * service thread) would freeze the UI. The receiver also tears down when
-     * the socket closes, so an unread response is harmless.
+     * Writes [request] without waiting for a response — for TEARDOWN on stop, where blocking up
+     * to the read timeout on the main service thread would freeze the UI. The receiver also tears
+     * down when the socket closes, so an unread response is harmless.
      */
     fun writeOnly(request: RtspRequest) {
         if (!lock.tryLock()) return
@@ -184,9 +178,8 @@ class RtspClient(
         var response = transmit(request)
         val challenge = response.authChallenge() ?: return response
 
-        // First challenge on this connection: answer it once and remember the
-        // nonce for every later request. A receiver that challenges one request
-        // challenges them all, and a mirroring session issues around two dozen.
+        // First challenge: answer once and remember the nonce for all later requests (a receiver
+        // that challenges one request challenges them all).
         digestChallenge = challenge
         val provider = digestPasswordProvider
         val password = if (digestAuth != null) {
@@ -329,10 +322,9 @@ class RtspClient(
 class DigestRejectedException(message: String) : RtspException(message, 401)
 
 /**
- * Presents [EncryptedStream]'s frames as a byte stream, so the RTSP parser does
- * not need to know where frame boundaries fall. Frames and RTSP messages are
- * unrelated: one response can span several frames, and one frame can hold the
- * tail of one message plus the head of the next.
+ * Presents [EncryptedStream]'s frames as a byte stream so the RTSP parser need not know frame
+ * boundaries: one response can span several frames, and one frame can hold the tail of one
+ * message plus the head of the next.
  */
 internal class FrameReassemblingStream(private val stream: EncryptedStream) : InputStream() {
     private var buffer = ByteArray(0)

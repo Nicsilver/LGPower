@@ -1,9 +1,8 @@
 package com.henry.kite.airplay.session
 
 /**
- * FairPlay's proprietary SAP hash (doubletake fairplay_sap.go). Not a standard
- * hash. All values are Int in 0..255; every arithmetic op must re-mask because
- * Go's byte arithmetic wraps where Kotlin's would widen.
+ * FairPlay's proprietary SAP hash (doubletake fairplay_sap.go), not a standard hash. Values are
+ * Int in 0..255; arithmetic is re-masked because Go's byte wrapping differs from Kotlin's.
  */
 internal object FairplaySap {
 
@@ -35,8 +34,7 @@ internal object FairplaySap {
         // Input is loaded in reversed four-byte groups.
         for (i in work.indices) work[i] = block[(i and 63) xor 3]
 
-        // Go iterates uint32 i over 0..839, so subtractions wrap before the
-        // modulo; 2^32 ≡ 46 (mod 210), which is what the wrapped branch adds.
+        // Go iterates uint32 i over 0..839, wrapping before modulo: 2^32 ≡ 46 (mod 210).
         fun workIndex(i: Int, base: Int): Int {
             val diff = i - base
             return if (diff >= 0) diff % 210 else (diff + 46).mod(210)
@@ -79,8 +77,7 @@ internal object FairplaySap {
         return out
     }
 
-    // Mirrors Go's rotateOrZero: a count of 0 yields 0 rather than a rotation,
-    // and bits.RotateLeft8 takes the count modulo 8.
+    // Go's rotateOrZero: count 0 yields 0 rather than a rotation; counts are mod 8.
     private fun rol8(value: Int, count: Int): Int {
         if (count == 0) return 0
         val v = value and 0xFF
@@ -88,8 +85,7 @@ internal object FairplaySap {
         return ((v shl k) and 0xFF) or (v ushr (8 - k))
     }
 
-    // A faithful line-by-line transcription of doubletake's 100-step circuit;
-    // splitting it would only obscure the correspondence with the original.
+    // Faithful line-by-line transcription of doubletake's 100-step circuit.
     @Suppress("LongMethod")
     private fun nonlinearCircuit(hash: IntArray, matrix: IntArray, aux: IntArray, work: IntArray) {
         fun hi(i: Int): Int = hash[i % 20]

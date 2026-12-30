@@ -5,12 +5,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Live view of what the casting audio pipeline is actually receiving.
- *
- * The TV can accept an AirPlay/Chromecast audio stream and still play silence
- * when the captured PCM is silent (the source app blocks capture, or the system
- * withheld playback capture). Publishing the PCM byte count and peak level lets
- * the Cast screen tell "audio: live" apart from "audio: silent" without adb.
+ * Live view of captured audio. The TV can accept the stream and still play silence when PCM is
+ * silent (source app blocks capture); byte count and peak separate "audio: live" from "silent".
  */
 object CastAudioMonitor {
 
@@ -31,8 +27,6 @@ object CastAudioMonitor {
             audibleAtMs > 0L && nowMs - audibleAtMs <= AUDIBLE_WINDOW_MS
     }
 
-    /** Silence below this 16-bit peak is treated as no usable signal. */
-    const val AUDIBLE_PEAK = 32
     const val AUDIBLE_WINDOW_MS = 3_000L
 
     private val _status = MutableStateFlow(Status())

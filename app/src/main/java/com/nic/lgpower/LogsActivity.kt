@@ -42,30 +42,14 @@ import java.util.Locale
 /**
  * "Logs & diagnostics": live view of this app's own logcat, plus Copy logs and Share ZIP.
  *
- * Own-process logs need no root, ADB or storage permission. Logs are captured from Application
- * start by [Diagnostics]; the live view refreshes once a second from the in-memory ring while
- * the screen is resumed. Copy logs puts a redacted text summary on the clipboard; Share ZIP
- * builds `filesDir/diag/LGPower-logs-<timestamp>.zip` with device/settings/network/TV context
- * and all app/audio/video/cast logs, then opens the Android share sheet through a FileProvider.
+ * Own-process capture starts in Application and the live view refreshes once a second while
+ * resumed. Share ZIP writes `filesDir/diag/LGPower-logs-<timestamp>.zip` and opens the share
+ * sheet via FileProvider; Copy logs puts a redacted summary on the clipboard.
  *
- * Optional "System logs (Shizuku)" toggle (default off): when enabled and permitted, Share ZIP
- * also includes full system logcat (all processes) and bounded ADB-only diagnostics through a
- * Shizuku UserService ([ShizukuLogs]). The own-process capture above is never replaced. If
- * Shizuku isn't running or permission is missing at export time, export falls back to
- * own-process logs with warnings.
- *
- * "TV logs (root / Dev mode)" toggle (default on): while the screen is open [TvDiagnostics]
- * probes the saved TV for root SSH (22) and Developer Mode SSH (9922) and shows the detected
- * access in the row's status line, including the per-install root key source. Share ZIP then
- * reads the TV's `/var/log/legacy-log` + `/var/log/messages` (plus a detection report) when
- * possible and merges matching TV lines into the audio/video/cast views; failures degrade to
- * warnings. On a rooted TV, when "Clear TV logs after fetching" is on (default), the fetched
- * TV logs are truncated/removed after a successful non-empty fetch (root SSH only; nothing
- * else on the TV is written). The row's "How to set up TV logs" link (and the status line
- * when no Dev Mode password is expected) opens an in-app guide covering what works without
- * TV setup, the Developer Mode path, the rooted-TV per-install key command, automatic
- * clearing, and the no-SSH case. If Developer Mode SSH is reachable but root SSH is not, the
- * row offers a compact password dialog (`prisoner@9922`).
+ * Optional "System logs (Shizuku)" (default off) adds system logcat + ADB diagnostics. "TV logs
+ * (root / Dev mode)" (default on) probes SSH access and adds TV logs + a detection report. The
+ * only TV-side write is optional post-fetch cleanup on rooted TVs; the per-install private key
+ * never leaves the phone and the Developer Mode password stays in private preferences.
  */
 class LogsActivity : AppCompatActivity() {
 
@@ -192,7 +176,7 @@ class LogsActivity : AppCompatActivity() {
         copyButton.setOnClickListener { copyLogs() }
         shareButton.setOnClickListener { shareZip() }
 
-        // Application.onCreate already started both; defensive in case the process was reused.
+        // Application.onCreate already started capture; defensive in case the process was reused.
         runCatching { DiagLog.init(applicationContext) }
         runCatching { Diagnostics.ensureCapture(applicationContext) }
         runCatching { DiagLog.event("ui", "logs_open") }
@@ -223,8 +207,7 @@ class LogsActivity : AppCompatActivity() {
         refreshShizukuUi(updateStatus = false)
         refreshTvUi()
         refreshTvDetection()
-        // Keep an action/export message visible; only refresh the status line when it was
-        // blank or the Shizuku state actually changed while we were in the background.
+        // Keep action/export messages visible; refresh status only if blank or Shizuku state changed.
         if (!busy && (statusView.text.isBlank() || shizukuState != previous)) {
             setStatus(ShizukuLogs.statusLine(shizukuState))
         }
@@ -259,8 +242,6 @@ class LogsActivity : AppCompatActivity() {
             setStatus(ShizukuLogs.statusLine(shizukuState))
         }
     }
-
-    // ── TV logs (root / Dev mode) ─────────────────────────────────────────────
 
     private fun setTvSwitchChecked(checked: Boolean) {
         if (tvSwitch.isChecked == checked) return
@@ -318,14 +299,10 @@ class LogsActivity : AppCompatActivity() {
     }
 
     private fun updateTvStatusText(detection: TvLogText.Detection?) {
-        if (detection == null) {
-            tvStatusView.isClickable = true
-            return
-        }
+        if (detection == null) return
         val hasPassword = TvDiagnostics.hasPassword(this)
         tvStatusView.text = TvLogText.uiStatus(detection, hasPassword)
-        // Always clickable: the click opens the help sheet, except when a Developer Mode
-        // password is still missing (that keeps the existing password-dialog flow).
+        // Tapping opens the help sheet, or the password dialog while Developer Mode is pending.
         tvStatusView.isClickable = true
         if (detection.needsDevModePassword && !hasPassword && !tvPasswordPrompted) {
             tvPasswordPrompted = true
@@ -399,11 +376,7 @@ class LogsActivity : AppCompatActivity() {
         )
     }
 
-    /**
-     * Loads the per-install public key off the main thread, then shows the in-app setup guide.
-     * Reachable from the "How to set up TV logs" link and from the status line even when
-     * detection failed or the TV is unreachable.
-     */
+    /** Loads the per-install public key off the main thread, then shows the in-app setup guide. */
     private fun showTvAccessHelp() {
         if (isFinishing || isDestroyed) return
         runCatching { DiagLog.event("tv_logs", "help_open") }
@@ -425,10 +398,8 @@ class LogsActivity : AppCompatActivity() {
     }
 
     /**
-     * Theme-styled bottom-sheet guide for TV logs: works with no TV setup, Path A Developer
-     * Mode (prisoner@9922), Path B rooted TV (per-install public key + authorized_keys command),
-     * Path C no SSH. Copy actions only ever touch the public key line and command; the private
-     * key stays in app-private storage and is never shown, logged or put in the ZIP.
+     * Theme-styled bottom-sheet setup guide. Copy actions only ever touch the public key line
+     * and command; the private key is never shown, logged or put in the ZIP.
      */
     private fun showTvAccessHelpDialog(detection: TvLogText.Detection?, keyInfo: TvDiagnostics.AccessKeyInfo?) {
         if (isFinishing || isDestroyed) return
@@ -438,7 +409,6 @@ class LogsActivity : AppCompatActivity() {
         val info = keyInfo ?: TvDiagnostics.AccessKeyInfo(
             publicKeyLine = null,
             source = null,
-            perInstallAvailable = false,
             error = "key setup did not complete; tap 'How to set up TV logs' again",
         )
         val keyLine = info.publicKeyLine?.takeIf { TvLogText.isValidPublicKeyLine(it) }
@@ -597,10 +567,8 @@ class LogsActivity : AppCompatActivity() {
     }
 
     /**
-     * Compact password dialog for Developer Mode TVs: root SSH is unavailable or LGPower's key
-     * is not authorized, port 9922 is open, so capture needs the passphrase shown by the TV's
-     * Developer Mode app for user `prisoner`. Stored in private SharedPreferences only; never
-     * written to logs or the ZIP.
+     * Asks for the TV's Developer Mode passphrase (`prisoner@9922`) when root SSH is unavailable.
+     * Stored in private SharedPreferences only; never written to logs or the ZIP.
      */
     private fun showTvPasswordDialog() {
         if (isFinishing || isDestroyed) return
@@ -686,8 +654,7 @@ class LogsActivity : AppCompatActivity() {
                 runCatching { DiagLog.event("export", "shizuku_enabled") }
             }
             else -> {
-                // Permission not granted yet: request it and keep the toggle off until the
-                // result arrives (the listener persists + enables on grant).
+                // Request permission; the listener persists + enables the toggle on grant.
                 setShizukuSwitchChecked(false)
                 ShizukuLogs.setEnabled(this, false)
                 refreshShizukuUi(updateStatus = false)
@@ -733,8 +700,7 @@ class LogsActivity : AppCompatActivity() {
         if (!forceScroll && key == lastLiveKey) return
         lastLiveKey = key
 
-        // Follow new lines only while the reader is already at the bottom, so scrolling back
-        // through earlier lines is not yanked away every second.
+        // Follow new lines only while already at the bottom, so scrolling back is not yanked down.
         val follow = forceScroll || !scroll.canScrollVertically(1)
 
         val text = live.text.ifEmpty {

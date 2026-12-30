@@ -8,7 +8,6 @@ import android.os.SystemClock
 import app.castmirror.capture.AudioPlaybackCapture
 import app.castmirror.capture.AudioCaptureTuning
 import app.castmirror.core.cast.streaming.EncodedFrame
-import app.castmirror.core.cast.streaming.FrameIds
 import app.castmirror.core.cast.streaming.FrameSource
 import app.castmirror.core.cast.streaming.RtpTime
 import app.castmirror.util.AppLog
@@ -28,38 +27,22 @@ data class AudioEncodeSnapshot(
 /**
  * A [FrameSource] backed by a `MediaCodec` audio encoder fed from [AudioPlaybackCapture].
  *
- * One [EncodedFrame] is produced per audio access unit, following the Cast audio contract:
- * `isKeyFrame = true`, `referencedFrameId == frameId` (self-referential — every audio AU is
- * independently decodable), and an `rtpTimestamp` in 48 kHz ticks derived from the cumulative
- * sample count (not wall clock), strictly increasing by 1024 per AAC-LC AU (960 per 20 ms Opus
- * frame).
+ * One [EncodedFrame] per audio access unit, following the Cast audio contract: `isKeyFrame =
+ * true`, `referencedFrameId == frameId`, and an `rtpTimestamp` in 48 kHz ticks derived from the
+ * cumulative sample count (1024 per AAC-LC AU, 960 per 20 ms Opus frame), strictly increasing.
  *
- * ### Threading
+ * Threading: a dedicated reader thread pulls PCM and feeds the encoder input; the core's
+ * `cast-pump-audio` thread calls [nextFrame], draining one output AU.
  *
- * A dedicated reader thread pulls PCM from the capture and feeds the encoder's input buffers; the
- * core's `cast-pump-audio` thread calls [nextFrame], which drains one output AU. `MediaCodec`
- * tolerates input and output being serviced on different threads, and this keeps capture latency
- * off the pump.
+ * AAC framing: Android's `audio/mp4a-latm` emits raw AUs plus a `csd-0` config buffer, which is
+ * cached and never sent (Cast has no out-of-band config channel). With [adtsEnabled], a 7-byte
+ * ADTS header (AAC-LC, 48 kHz, stereo) is prepended unless the AU already has a `0xFFF` syncword;
+ * with it false, raw AUs go out (the fallback for receivers that play ADTS as silence).
+ * Opus output is one raw packet per AU with no framing ([hasEncoder] gates availability).
  *
- * ### AAC framing
- *
- * Android's `audio/mp4a-latm` encoder emits raw AAC access units plus a `csd-0`
- * `BUFFER_FLAG_CODEC_CONFIG` buffer (the AudioSpecificConfig). Cast has no out-of-band config
- * channel, so `csd-0` is cached and **never sent**, and — when [adtsEnabled] — a 7-byte ADTS
- * header is prepended to each AU (AAC-LC, 48 kHz, stereo). If the encoder already emits ADTS (a
- * `0xFFF` syncword is present) the AU is passed through unchanged. With [adtsEnabled] false, raw
- * AUs are sent: the documented fallback for a receiver that plays ADTS-wrapped audio as silence.
- *
- * ### Opus
- *
- * `audio/opus` output is a raw Opus packet per AU with no framing; the `csd` buffers are likewise
- * discarded. Only usable where a `MediaCodec` Opus **encoder** exists ([hasEncoder]).
- *
- * @param capture the started PCM source; released by [close].
- * @param codecName the negotiated audio codec: `aac` or `opus`.
- * @param bitRate target bitrate in bits per second.
- * @param rtpTimebase the stream's RTP timebase (48000 for audio).
- * @param adtsEnabled whether to wrap AAC output in ADTS framing (ignored for Opus).
+ * @param capture started PCM source; released by [close].
+ * @param codecName negotiated codec: `aac` or `opus`.
+ * @param adtsEnabled wrap AAC output in ADTS framing (ignored for Opus).
  */
 class AudioEncoderFrameSource(
     private val capture: AudioPlaybackCapture,
@@ -80,12 +63,9 @@ class AudioEncoderFrameSource(
     private var basePresentationUs = Long.MIN_VALUE
     private var lastRtpTimestamp = -1L
     /**
-     * Monotonic-millisecond time of the first sample in the stream.
-     *
-     * MediaCodec's audio PTS is sample-relative (0, 1024, …), while video's is `CLOCK_MONOTONIC`
-     * microseconds from the capture surface. Mapping audio capture time onto the same monotonic
-     * clock keeps the sender-report NTP/RTP anchor on the same timeline as video, which is what the
-     * receiver uses for lip-sync.
+     * Monotonic-ms time of the first sample. MediaCodec audio PTS is sample-relative, while
+     * video's is `CLOCK_MONOTONIC` µs; mapping audio onto the same clock keeps the sender-report
+     * NTP/RTP anchor on the video timeline for lip-sync.
      */
     @Volatile
     private var audioOriginMonotonicMs = Long.MIN_VALUE
@@ -119,10 +99,8 @@ class AudioEncoderFrameSource(
     // ---- input: PCM -> encoder --------------------------------------------------------------
 
     /**
-     * Continuously reads PCM from the capture and queues it into the encoder.
-     *
-     * The input presentation time is computed from the cumulative sample count, which is what makes
-     * the resulting RTP timestamps sample-accurate and monotonic regardless of read scheduling.
+     * Continuously reads PCM and queues it into the encoder. Input PTS comes from the cumulative
+     * sample count, keeping RTP timestamps sample-accurate regardless of read scheduling.
      */
     private fun pumpPcm() {
         var totalSamples = 0L
@@ -234,9 +212,8 @@ class AudioEncoderFrameSource(
 
             val origin = audioOriginMonotonicMs
             val captureTimeMs = if (origin == Long.MIN_VALUE) {
-                // The reader has not anchored the stream yet (cannot normally happen before an AU
-                // is emitted); fall back to the current monotonic time rather than a sample-relative
-                // value that would put the sender-report anchor hours away from video.
+                // No anchor yet (should not happen before an AU); use monotonic time rather than
+                // a sample-relative value that would put the anchor hours from video.
                 System.nanoTime() / 1_000_000L
             } else {
                 AudioCaptureTuning.monotonicCaptureTimeMs(origin, presentationUs)
@@ -286,10 +263,8 @@ class AudioEncoderFrameSource(
     }
 
     /**
-     * Writes a 7-byte ADTS header (no CRC) for one AAC-LC AU at 48 kHz, stereo.
-     *
-     * profile=AAC-LC (object type 2, ADTS profile field 1), sampling-frequency index 3 (48 kHz),
-     * channel configuration 2, variable-bitrate buffer fullness (`0x7FF`), one raw block.
+     * Writes a 7-byte ADTS header (no CRC) for one AAC-LC AU at 48 kHz stereo: profile field 1
+     * (AAC-LC), sample-rate index 3, channel config 2, VBR fullness 0x7FF, one raw block.
      */
     private fun writeAdtsHeader(out: ByteArray, auLength: Int) {
         val frameLength = ADTS_HEADER_LEN + auLength

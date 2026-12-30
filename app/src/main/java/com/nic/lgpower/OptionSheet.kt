@@ -22,13 +22,8 @@ data class ChecklistItem(
 )
 
 /**
- * App-styled multi-select bottom sheet for a short list of on/off options.
- *
- * Matches [showPickerSheet] and [showWarningSheet]: same bottom sheet, rounded
- * surface card, theme colours and accent confirmation button, with none of the
- * phone's stock Material checkbox dialog chrome. Rows toggle in place; changes
- * are only handed to [onConfirm] when the confirm button is tapped, so
- * cancelling leaves the current settings untouched.
+ * App-styled multi-select bottom sheet matching [showPickerSheet] and [showWarningSheet].
+ * Rows toggle in place; [onConfirm] receives the selection only when confirm is tapped.
  */
 fun Activity.showChecklistSheet(
     title: String,

@@ -89,7 +89,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
-                        android:text="AirPlay — Fastest · 4-digit TV code"
+                        android:text="AirPlay · Fastest · 4-digit TV code"
                         android:textSize="14sp" />
 
                 </LinearLayout>
@@ -145,7 +145,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
-                        android:text="Best — native resolution, up to 4K60"
+                        android:text="Best · native resolution, up to 4K60"
                         android:textSize="14sp" />
 
                 </LinearLayout>

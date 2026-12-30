@@ -55,10 +55,6 @@ class DigestAuth(private val username: String, private val password: String) {
         return body.toString()
     }
 
-    /** True when this header value is a Digest challenge we can answer. */
-    fun canHandle(challenge: String?): Boolean =
-        challenge != null && challenge.trim().startsWith("Digest", ignoreCase = true)
-
     private fun parseChallenge(challenge: String): Map<String, String> {
         val params = linkedMapOf<String, String>()
         // Drop the scheme, then split on commas that are outside quotes.

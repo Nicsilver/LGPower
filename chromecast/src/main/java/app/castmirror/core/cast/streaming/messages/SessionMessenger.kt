@@ -23,9 +23,7 @@ interface SessionMessengerListener {
     /** An `INPUT` arrived. Draft feature, gated behind the `input_events` extension. */
     fun onInput(base64Payload: String) {}
 
-    /**
-     * A `STATISTICS` message arrived. Purely informational: GMS parses these and discards them.
-     */
+    /** A `STATISTICS` message arrived (GMS parses and discards these). */
     fun onStatistics(payload: Json.Obj) {}
 
     /** Any streaming-namespace message that was not a reply to an outstanding request. */
@@ -33,26 +31,16 @@ interface SessionMessengerListener {
 }
 
 /**
- * OFFER/ANSWER messaging over an established [CastChannel].
+ * OFFER/ANSWER messaging over an established [CastChannel]: session messages ride on
+ * `urn:x-cast:com.google.cast.webrtc` (and `...remoting` for RPC/INPUT) from the per-session
+ * sender id to the app's `transportId`. libcast asserts nothing else is sent there.
  *
- * Session messages ride on `urn:x-cast:com.google.cast.webrtc` (and `...remoting` for RPC/INPUT),
- * addressed from the per-session sender id to the launched app's `transportId`. libcast hard-
- * asserts that nothing else is sent on these namespaces.
+ * Replies match purely on non-negative `seqNum` (Chrome starts large/random); unknown seqNums are
+ * dropped. Outgoing messages also carry `requestId` equal to `seqNum`, as GMS's channel adapter
+ * puts on the wire; inbound replies are never matched on it. Reply timeout is 4000 ms.
  *
- * Replies are matched **purely on `seqNum`**; a reply carrying an unknown `seqNum` is dropped.
- * `seqNum` must be non-negative; Chrome starts from a large random value. Outgoing messages also
- * carry `requestId` equal to that `seqNum`, which is what GMS's channel adapter puts on the wire;
- * inbound replies are never matched on it.
- *
- * The reply timeout is 4000 ms, exactly libcast's `kReplyTimeout`.
- *
- * @param channel an already-started control channel.
- * @param sourceId the per-session sender id, e.g. `sender-8371`. Must match the source used for
- *   the virtual connection to [destinationId].
- * @param destinationId the launched app's `transportId`.
- * @param initialSeqNum starting sequence number. GMS starts at **1** and passes the same integer
- *   as the Cast `requestId`; Chrome starts from a large random value. Any negative value means
- *   "pick a large random start", which is how [OfferProfile.OPENSCREEN_CHROME] expresses it.
+ * @param initialSeqNum GMS starts at **1** and uses the same int as Cast `requestId`; a negative
+ *   value means "pick a large random start" (how [OfferProfile.OPENSCREEN_CHROME] expresses it).
  */
 class SessionMessenger(
     private val channel: CastChannel,
@@ -82,16 +70,12 @@ class SessionMessenger(
     /** Registers a listener for unsolicited streaming messages. */
     fun setListener(l: SessionMessengerListener?) { listener = l }
 
-    /** The next `seqNum` that will be used. */
-    fun peekSeqNum(): Int = seq.get()
-
     /**
      * Sends [offer] and waits up to [timeoutMs] for the matching `ANSWER`.
      *
-     * @return the parse result: [AnswerResult.Ok], [AnswerResult.Error] (the receiver refused the
-     *   offer — terminate unless you have a simpler fallback offer) or [AnswerResult.Invalid].
-     * @throws IOException if no reply arrives before the timeout, which libcast reports as
-     *   `kAnswerTimeout` and treats as a fatal session error.
+     * @return [AnswerResult.Ok], [AnswerResult.Error] (the receiver refused; terminate unless a
+     *   simpler fallback offer exists) or [AnswerResult.Invalid].
+     * @throws IOException on timeout, which libcast treats as a fatal session error.
      */
     fun sendOffer(offer: Offer, timeoutMs: Long = StreamingConstants.REPLY_TIMEOUT_MS): AnswerResult {
         val n = nextSeqNum()
@@ -100,10 +84,8 @@ class SessionMessenger(
     }
 
     /**
-     * Sends `GET_CAPABILITIES` and waits for `CAPABILITIES_RESPONSE`.
-     *
-     * A timeout or `result: "error"` simply means "no remoting", which is irrelevant to a
-     * mirroring sender — hence `null` rather than an exception on failure.
+     * Sends `GET_CAPABILITIES` and waits for `CAPABILITIES_RESPONSE`; timeout or error means "no
+     * remoting", irrelevant to mirroring, hence `null` rather than an exception.
      */
     fun getCapabilities(timeoutMs: Long = StreamingConstants.REPLY_TIMEOUT_MS): ReceiverCapabilities? {
         val n = nextSeqNum()
@@ -119,10 +101,6 @@ class SessionMessenger(
         if (reply["result"]?.asStringOrNull() == StreamingMessageTypes.RESULT_ERROR) return null
         return reply["capabilities"]?.asObjOrNull()?.let(ReceiverCapabilities::parse)
     }
-
-    /** Sends an `RPC` on the remoting namespace. No reply is expected. */
-    fun sendRpc(rpc: RpcMessage) =
-        channel.sendJson(Namespaces.REMOTING, destinationId, rpc.toJson(), sourceId)
 
     /** Detaches from the channel. Does not close the channel itself. */
     override fun close() {
@@ -144,18 +122,11 @@ class SessionMessenger(
         val slot = Slot()
         pending[seqNum] = slot
         try {
-            // GMS's mirroring layer builds the envelope without a requestId — `behq.o` Gson-
-            // serializes `CastMirroringMessage(type, seqNum, offer, …)` and nothing else — and
-            // then hands it to the Cast channel adapter, which stamps the Cast v2 `requestId`
-            // onto the payload: `beho.m(json, seqNum, transportId)` -> `befr.m` ->
-            // `begv.b(namespace, msg, requestId, transportId)`. The mirroring `seqNum` and that
-            // `requestId` are deliberately the same integer, so the message on the wire carries
-            // both. Stamping it here rather than in `Offer.toMessage` keeps the OFFER body
-            // byte-identical to the reference OFFER and puts the key at the layer that owns it.
-            //
-            // Safe for the openscreen dialect too: `SenderMessage::Parse` (sender_message.cc:41)
-            // reads only `seqNum`, `type` and the body key by name, so an unknown key is ignored,
-            // and the normative spec's OFFER table does not forbid extra fields.
+            // GMS's mirroring envelope has no requestId; its channel adapter stamps Cast v2
+            // requestId = seqNum onto the payload (beho.m -> befr.m -> begv.b), so the wire
+            // carries both. Stamping here keeps the OFFER body byte-identical to the reference
+            // and puts the key at the layer that owns it. Safe for openscreen too:
+            // SenderMessage::Parse reads only seqNum, type and the body key by name.
             payload.put("requestId", seqNum)
             channel.sendJson(namespace, destinationId, payload, sourceId)
             return slot.await(timeoutMs)

@@ -6,10 +6,8 @@ import com.henry.kite.airplay.plist.plistDict
 import com.henry.kite.airplay.rtsp.RtspRequest
 
 /**
- * Builders for the RTSP bodies that open a mirroring session.
- *
- * Keys are the ones receivers read; RPiPlay and UxPlay parse `streams`,
- * `timingPort`, `isMedia`, `latencyMin` and `latencyMax` out of these plists.
+ * Builders for the RTSP bodies that open a mirroring session. Keys are the ones receivers read:
+ * RPiPlay and UxPlay parse `streams`, `timingPort`, `isMedia`, `latencyMin` and `latencyMax`.
  */
 @Suppress("TooManyFunctions")
 object SetupRequests {
@@ -20,15 +18,10 @@ object SetupRequests {
     const val STREAM_TYPE_AUDIO = 96
 
     /**
-     * First SETUP: announces the session, our timing port, and the stream keys.
-     *
-     * The receiver only initializes its mirror pipeline when this body carries
-     * BOTH `eiv` and `ekey` as DATA; without them UxPlay/RPiPlay respond to the
-     * later stream SETUP with "Mirroring not initialized at SETUP".
-     *
-     * `ekey` is a FairPlay-wrapped AES key the receiver unwraps with the keymsg
-     * we sent during `/fp-setup`. The sender computes the same key via
-     * (legacy path) and feeds it to [StreamCipher.forAudioKey].
+     * First SETUP: session, timing port and stream keys. The receiver initializes its mirror
+     * pipeline only when this carries BOTH `eiv` and `ekey` as DATA; otherwise UxPlay/RPiPlay
+     * answer the later stream SETUP with "Mirroring not initialized at SETUP". `ekey` is the
+     * FairPlay-wrapped AES key unwrapped with the keymsg sent during `/fp-setup`.
      */
     fun sessionSetup(
         deviceId: String,
@@ -64,11 +57,8 @@ object SetupRequests {
     }
 
     /**
-     * Second SETUP: asks for the video stream itself. The reply carries the
-     * `dataPort` that [MirrorStream] connects to.
-     *
-     * `streamConnectionID` is echoed into the stream key derivation, so the same
-     * value has to reach [StreamCipher.forAudioKey].
+     * Second SETUP: the video stream. The reply carries the `dataPort` [MirrorStream] connects
+     * to; `streamConnectionID` is echoed into the stream key derivation ([StreamCipher.forAudioKey]).
      */
     fun videoStreamSetup(
         deviceId: String,
@@ -107,18 +97,12 @@ object SetupRequests {
     }
 
     /**
-     * Third SETUP: asks for the audio stream. The reply carries the UDP
-     * `dataPort` [AudioStream] sends to.
+     * Third SETUP: the audio stream. The reply carries the UDP `dataPort` [AudioStream] sends to.
      *
-     * AirPlay mirroring audio is AAC-ELD only (ct=8, 480-sample frames, 44.1 kHz
-     * stereo, audioFormat bit 24): ALAC is no longer shipped or negotiated
-     * because LG's receiver accepts it but plays it silently. This legacy
-     * FairPlay/UxPlay-class descriptor carries the same AAC-ELD parameters as
-     * the modern/HAP descriptors; UxPlay-lineage receivers accept AAC-ELD and
-     * FDK's 480-sample frames are inside the historical Apple first-byte range.
-     * `controlPort` must be non-zero or the receiver never asks for a resend.
-     * `isMedia` false with `usingScreen` true is what a mirroring session looks
-     * like, as opposed to AirPlay audio streaming.
+     * Mirroring audio is AAC-ELD only (ct=8, 480-sample frames, 44.1 kHz stereo, audioFormat bit
+     * 24); ALAC is not negotiated because LG accepts it but plays it silently. `controlPort` must
+     * be non-zero or the receiver never asks for a resend; `isMedia` false with `usingScreen` true
+     * means mirroring rather than AirPlay audio streaming.
      */
     fun audioStreamSetup(
         deviceId: String,
@@ -151,11 +135,9 @@ object SetupRequests {
     }
 
     /**
-     * First SETUP for HAP receivers that omit FairPlay and use the legacy
-     * media-first dialect (Samsung/LG TVs). Unlike [sessionSetup] there is no
-     * root ekey/eiv: media keys come from the encrypted pair-verify session.
-     * The audio stream rides on the session-creating request, exactly as
-     * doubletake's `legacyStreamPlist` does after a media-first fallback.
+     * First SETUP for HAP receivers without FairPlay using the legacy media-first dialect
+     * (Samsung/LG TVs): no root ekey/eiv (media keys come from pair-verify), and the audio stream
+     * rides on the session-creating request (doubletake `legacyStreamPlist`).
      */
     fun hapLegacyAudioSessionSetup(
         deviceId: String,
@@ -193,9 +175,8 @@ object SetupRequests {
     }
 
     /**
-     * Screen-audio descriptor for encrypted HAP receivers without FairPlay
-     * that use the legacy `controlPort` layout. This is doubletake's
-     * `audioStreamBase` + `addScreenAudioStreamFields(controlPort)`.
+     * Screen-audio descriptor for encrypted HAP receivers without FairPlay using the legacy
+     * `controlPort` layout (doubletake `audioStreamBase` + `addScreenAudioStreamFields`).
      */
     internal fun hapLegacyAudioDescriptor(
         streamConnectionId: Long,
@@ -260,10 +241,8 @@ object SetupRequests {
     )
 
     /**
-     * The client "heartbeat". UxPlay expects one every two seconds once RECORD
-     * has been sent and drops the connection after 15 seconds without one
-     * ("client may be offline"). The receiver only registers its arrival — no
-     * body is sent and none comes back.
+     * Client heartbeat: UxPlay expects one every two seconds once RECORD is sent and drops the
+     * connection after 15 s without one. Body is empty; the receiver only registers arrival.
      */
     fun feedback(): RtspRequest = RtspRequest(method = "POST", uri = "/feedback")
 
@@ -276,8 +255,7 @@ object SetupRequests {
     private const val SOURCE_VERSION = "770.8.1"
 
     /**
-     * Test seam: `android.os.Build` is unreachable in JVM unit tests, so tests
-     * pin the value here; production reads the real OS release.
+     * Test seam: `android.os.Build` is unreachable in JVM unit tests, so tests pin the value here.
      */
     internal var osVersionOverride: String? = null
 
@@ -292,12 +270,10 @@ object SetupRequests {
     private const val STATUS_FLAGS = 0x04
 }
 
-
 /**
- * SETUP bodies for PD-paired (CoreUtils/HAP-encrypted) sessions — macOS class.
- * The shapes follow doubletake's descriptor-only flow: the control SETUP
- * creates the session with no root ekey/eiv, and each stream descriptor
- * carries its own key material.
+ * SETUP bodies for PD-paired (CoreUtils/HAP-encrypted) sessions (macOS class): the control SETUP
+ * creates the session with no root ekey/eiv, and each stream descriptor carries its own key
+ * material (doubletake descriptor-only flow).
  */
 object ModernSetupRequests {
     const val CONTENT_TYPE_PLIST = SetupRequests.CONTENT_TYPE_PLIST
@@ -307,13 +283,10 @@ object ModernSetupRequests {
     private const val DEFAULT_LATENCY_MS = SetupRequests.DEFAULT_LATENCY_MS
 
     /**
-     * Modern control SETUP (doubletake `controlPlist`, descriptor-only form).
-     *
-     * A HAP-encrypted session must NOT carry root ekey/eiv — the stream
-     * descriptors reference the keys instead, and macOS answers 400 when the
-     * legacy root fields appear. `combinedGetInfoWithControlSetup` makes the
-     * receiver return display metadata under the response's `info` key, and
-     * `updateSessionRequest=false` marks this as session creation.
+     * Modern control SETUP (doubletake `controlPlist`, descriptor-only). A HAP-encrypted session
+     * must NOT carry root ekey/eiv — stream descriptors reference keys instead and macOS answers
+     * 400 to legacy root fields. `combinedGetInfoWithControlSetup` returns display metadata under
+     * `info`; `updateSessionRequest=false` marks session creation.
      */
     fun modernSessionSetup(
         deviceId: String,
@@ -359,10 +332,8 @@ object ModernSetupRequests {
     }
 
     /**
-     * Modern video SETUP (doubletake `streamOnlyPlist` + video descriptor):
-     * one type-110 stream whose `shk`/`shiv` are the PD-mixed stream key and
-     * IV, and whose `timestampInfo` lists the CoreUtils timestamps the
-     * receiver's pipeline expects.
+     * Modern video SETUP (doubletake `streamOnlyPlist` + video descriptor): type-110 stream whose
+     * `shk`/`shiv` are the PD-mixed stream key and IV.
      */
     fun modernVideoSetup(
         streamConnectionId: Long,
@@ -406,11 +377,9 @@ object ModernSetupRequests {
     )
 
     /**
-     * Modern screen-audio stream (doubletake phase-2 audio descriptor). The
-     * macOS session pipeline gates continuous video on this stream existing.
-     * AirPlay mirroring audio is AAC-ELD only (ct=8, 480-sample frames,
-     * audioFormat bit 24); ALAC is no longer shipped or negotiated. The 32-byte
-     * ChaCha stream key rides in `shk`.
+     * Modern screen-audio stream (doubletake phase-2 audio descriptor; macOS gates continuous
+     * video on it existing): AAC-ELD only (ct=8, 480-sample frames, audioFormat bit 24), 32-byte
+     * ChaCha stream key in `shk`.
      */
     fun modernAudioSetup(
         streamConnectionId: Long,
@@ -453,8 +422,8 @@ object ModernSetupRequests {
     }
 
     /**
-     * Audio SETUP for the legacy `controlPort` descriptor shape on an already
-     * created HAP session (the control-first probe for Samsung/LG TVs).
+     * Audio SETUP for the legacy `controlPort` shape on an existing HAP session (control-first
+     * probe for Samsung/LG TVs).
      */
     fun hapAudioSetup(
         streamConnectionId: Long,
@@ -485,10 +454,9 @@ object ModernSetupRequests {
     }
 
     /**
-     * SET_PARAMETER volume=0 (doubletake audioVolumeBody(false)): real senders
-     * set the receiver's audio volume after the audio SETUP — twice in captured
-     * pcaps — and 0 dB is the sender's fixed choice. Positive dB values are
-     * invalid here and current receivers may read them as zero gain.
+     * SET_PARAMETER volume=0 (doubletake `audioVolumeBody(false)`): real senders set receiver audio
+     * volume after audio SETUP (twice in captured pcaps); positive dB values are invalid and may
+     * read as zero gain.
      */
     fun modernVolume(controlUri: String, db: Double = 0.0): RtspRequest = RtspRequest(
         method = "SET_PARAMETER",

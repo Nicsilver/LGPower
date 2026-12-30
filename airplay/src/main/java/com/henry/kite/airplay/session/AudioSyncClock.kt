@@ -33,12 +33,10 @@ internal class AudioSyncClock(
         val expected = previous.capturedAtNanos + samples.toLong() * NANOS_PER_SECOND / SAMPLE_RATE
         val phase = capturedAtNanos - expected
         lastPhaseNanos = phase
-        // AudioRecord.getTimestamp() on some phones (seen on Vivo/MediaTek) jitters by tens
-        // to hundreds of milliseconds frame to frame. Announcing every such phase as the new
-        // playhead makes the receiver jump forward/back once per one-second TimeAnnounce,
-        // which is audible as broken/stuttering sound. Only a genuinely large discontinuity
-        // (a capture restart or a long stall) re-anchors the mapping; ordinary jitter is
-        // rejected, and real clock drift is followed slowly.
+        // AudioRecord.getTimestamp() on some phones (seen on Vivo/MediaTek) jitters tens to
+        // hundreds of ms frame to frame; announcing each phase as playhead makes the receiver jump
+        // once per TimeAnnounce (audible stutter). Only a large discontinuity re-anchors; ordinary
+        // jitter is rejected and real clock drift followed slowly.
         val discontinuity = samples != samplesPerFrame || abs(phase) >= RESET_THRESHOLD_NS
         if (discontinuity) {
             resetCount++
@@ -62,15 +60,14 @@ internal class AudioSyncClock(
         const val SAMPLE_RATE = 44_100
         const val NANOS_PER_SECOND = 1_000_000_000L
         /**
-         * A jump larger than this is a real clock/capture reset, not timestamp jitter.
-         * The old 100 ms threshold was inside the jitter range of phone AudioRecord
-         * timestamps, so ordinary capture jitter re-anchored the receiver's playhead.
+         * Jump larger than this is a real clock/capture reset, not jitter (the old 100 ms threshold
+         * was inside phone AudioRecord jitter).
          */
         const val RESET_THRESHOLD_NS = 500_000_000L
 
         /**
-         * Phase is folded into the anchor slowly (~256 frames, 2.8 s) so constant clock
-         * drift is tracked without letting sample-to-sample jitter move the playhead.
+         * Phase is folded into the anchor slowly (~256 frames, 2.8 s): tracks drift without letting
+         * sample-to-sample jitter move the playhead.
          */
         const val PHASE_DIVISOR = 256
     }

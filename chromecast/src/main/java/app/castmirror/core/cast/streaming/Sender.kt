@@ -12,16 +12,13 @@ import app.castmirror.core.cast.streaming.rtp.RtpPacketizer
 
 /** Why [Sender.enqueue] refused a frame. */
 enum class EnqueueResult {
-    /** The frame was accepted and its packets are queued for transmission. */
+    /** Accepted; packets are queued for transmission. */
     OK,
 
-    /**
-     * `frameId - checkpointFrameId` would exceed [StreamingConstants.MAX_UNACKED_FRAMES].
-     * The frame is dropped — shedding frames early is the sender's congestion response.
-     */
+    /** `frameId - checkpointFrameId` would exceed [StreamingConstants.MAX_UNACKED_FRAMES]. */
     REACHED_ID_SPAN_LIMIT,
 
-    /** More media would be in flight than the current RTT/playout-delay budget allows. */
+    /** More media in flight than the current RTT/playout-delay budget allows. */
     MAX_DURATION_IN_FLIGHT,
 
     /** The encrypted frame needs more than 65535 packets. */
@@ -30,7 +27,7 @@ enum class EnqueueResult {
 
 /** Cumulative counters for one stream. */
 data class SenderStats(
-    /** RTP packets handed to the transport, retransmissions included. */
+    /** RTP packets handed to the transport, including retransmissions. */
     val packetsSent: Long,
     /** Approximate payload octets sent, excluding RTP headers. */
     val octetsSent: Long,
@@ -49,42 +46,29 @@ data class SenderStats(
     /** Highest frame id handed to [Sender.enqueue]. */
     val lastEnqueuedFrameId: Int,
     /**
-     * The receiver's most recent RTCP "fraction lost" numerator (over 256), or 0 if no Receiver
-     * Report has arrived. This is the **real** congestion signal — a genuine measure of packets the
-     * receiver did not get — as opposed to [framesDropped], which is a purely sender-side pacing
-     * decision. Drive bitrate adaptation from this, never from [framesDropped]/[kickstartsSent].
+     * Receiver's latest RTCP "fraction lost" numerator (over 256), 0 if no Receiver Report has
+     * arrived. This is the real congestion signal; [framesDropped] is only sender-side pacing.
      */
     val fractionLostNumerator: Int,
     /**
-     * The receiver's current playout delay from the most recent Cast feedback, in milliseconds;
-     * 0 when no Cast feedback has arrived yet.
-     *
-     * This is what the receiver is actually buffering, which can differ from the offered
-     * [Sender.targetPlayoutDelayMs] — log both to see where a latency gap comes from.
+     * Receiver's current playout delay from the latest Cast feedback, in ms (0 before any).
+     * This is what the receiver actually buffers; it can differ from [targetPlayoutDelayMs].
      */
     val receiverPlayoutDelayMs: Int = 0,
-    /** Frames retained awaiting acknowledgement (video or audio, whichever this sender drives). */
+    /** Frames retained awaiting acknowledgement. */
     val framesInFlight: Int = 0,
     /** Monotonic ms of the first accepted enqueue, or [Sender.NEVER] before any frame was enqueued. */
     val firstEnqueueTimeMs: Long = Sender.NEVER,
     /** Monotonic ms of the first RTP packet on the wire, or [Sender.NEVER] before any packet was sent. */
     val firstRtpSendTimeMs: Long = Sender.NEVER,
     /**
-     * Capture timestamp to enqueue time of the most recently accepted frame, in milliseconds, or
-     * `-1` when no frame with a plausible capture timestamp has been enqueued yet.
-     *
-     * For video this is the capture→encoder→enqueue pipeline latency; for audio it covers the
-     * bounded PCM read chunk plus AAC encoding. Both are part of the end-to-end latency the
-     * receiver's `targetDelay` has to cover, so logging them shows how much headroom remains.
+     * Capture→enqueue time of the last accepted frame in ms, or `-1`. For video this is the
+     * capture→encoder→enqueue pipeline latency; for audio the PCM read chunk plus AAC encoding.
      */
     val lastCaptureToEnqueueMs: Long = -1L,
     /**
-     * Enqueue to first RTP packet on the wire for the most recently transmitted frame, in
-     * milliseconds, or `-1` before any frame has been sent.
-     *
-     * This is the sender's own queueing/pacer delay (the packet router bursts every 10 ms), not
-     * network time. It is measured only on a frame's first-ever transmission, never on a
-     * retransmission.
+     * Enqueue→first RTP packet on the wire for the last transmitted frame, in ms, or `-1`.
+     * Sender queueing/pacer delay (the router bursts every 10 ms), not network time.
      */
     val lastEnqueueToRtpMs: Long = -1L,
 )
@@ -104,37 +88,24 @@ interface SenderObserver {
 /**
  * The per-stream Cast Streaming sender: encryption, packetization, retransmission and RTCP.
  *
- * Ported from `openscreen:cast/streaming/impl/sender_impl.cc`. One instance per SSRC — audio and
- * video are entirely independent, with their own frame-id, sequence-number and key spaces.
+ * Ported from `openscreen:cast/streaming/impl/sender_impl.cc`. One instance per SSRC; audio and
+ * video are independent, with their own frame-id, sequence-number and key spaces.
  *
  * This class holds **no threads**. [SenderPacketRouter] drives it: it asks for the next RTP or
- * RTCP packet to send and feeds it inbound RTCP. All public methods are synchronized on the
- * instance, so the router's send and receive threads may both call in.
+ * RTCP packet to send and feeds it inbound RTCP. Public methods are synchronized on the instance.
  *
- * ### Reliability model
+ * Reliability: the receiver reports a non-decreasing **checkpoint** frame id, optional
+ * out-of-order frame ACKs and per-packet **NACKs**. Retransmits are filtered by an RTT staleness
+ * test, otherwise a NACK for an in-flight packet would cause redundant retransmits, congestion and
+ * more NACKs. When the newest frames are lost entirely the receiver cannot NACK what it does not
+ * know exists, so the sender **kickstarts** by resending the last packet of the last-enqueued frame
+ * (every packet advertises the frame's total packet count).
  *
- * The receiver reports a monotonically non-decreasing **checkpoint** frame id ("everything up to
- * and including this arrived"), optional out-of-order frame ACKs, and per-packet **NACKs**.
- * Retransmission is filtered by an RTT-based staleness test — without it, a NACK issued while
- * the packet was still in flight triggers a redundant retransmit, which causes congestion, which
- * causes more NACKs. When the newest frames are lost *entirely* the receiver cannot NACK what it
- * does not know exists, so the sender periodically **kickstarts** by resending the last packet of
- * the last-enqueued frame (every packet advertises the frame's total packet count).
- *
- * @param senderSsrc this stream's SSRC, as offered.
- * @param receiverSsrc the receiver's SSRC for this stream, from the ANSWER. Must differ from
- *   [senderSsrc].
- * @param rtpPayloadType the payload type; must match the OFFER.
  * @param rtpTimebase 90000 for video, the sample rate for audio.
- * @param aesKey the 16-byte key offered for this stream.
- * @param aesIvMask the 16-byte IV mask offered for this stream.
  * @param targetPlayoutDelayMs the offered `targetDelay`.
- * @param maxPacketSize on-the-wire packet ceiling.
- * @param isAudio whether this is the audio stream; audio is paced ahead of video.
- * @param clock monotonic millisecond clock, injectable for tests.
- * @param wallClock wall-clock millisecond source. Read **once**, at construction, to fix the NTP
- *   origin; every subsequent NTP timestamp is [clock] advanced from there, as
- *   `NtpTimeConverter` does.
+ * @param isAudio audio stream; audio is paced ahead of video.
+ * @param wallClock wall-clock source, read **once** to fix the NTP origin; all later NTP
+ *   timestamps advance from it via [clock], like `NtpTimeConverter`.
  */
 class Sender(
     val senderSsrc: Long,
@@ -162,10 +133,8 @@ class Sender(
     /** In-flight frames, keyed by full 32-bit frame id. */
     private val slots = LinkedHashMap<Int, FrameSlot>()
 
-    // All five frame-id trackers start at the "leader" (-1), exactly as `sender_impl.h:202-241`
-    // initialises them. That is what makes `nextFrameId()` return FrameId::first() == 0 for the
-    // very first frame, which is what openscreen's receiver waits for before it will play
-    // anything (`receiver_impl.cc:162`, with allow_skip_to_keyframe defaulting to false).
+    // All frame-id trackers start at "leader" (-1), as sender_impl.h does, so nextFrameId()
+    // returns 0 for the first frame — the id openscreen's receiver waits for before playing.
     private var checkpointFrameId = FrameIds.LEADER
     private var lastEnqueuedFrameId = FrameIds.LEADER
     private var lastEnqueuedKeyFrameId = FrameIds.LEADER
@@ -197,15 +166,9 @@ class Sender(
     private var rtcpSendRequested = false
 
     /**
-     * The fixed `(monotonic, wall)` origin all NTP timestamps are derived from.
-     *
-     * This is openscreen's `NtpTimeConverter`, which is constructed once per session with the
-     * current monotonic time and the current wall time and then converts *only* monotonic
-     * `Clock::time_point`s (`ntp_time.cc:22-38`). Reading the wall clock afresh for every Sender
-     * Report would let an Android NTP resync step the reported timeline sideways, which the
-     * receiver's clock-offset smoother reads as a sudden several-hundred-millisecond skew. It
-     * also keeps the report's NTP and RTP timestamps derived from the *same* instant, which is
-     * the whole point of the pair.
+     * Fixed `(monotonic, wall)` origin for all NTP timestamps, as openscreen's `NtpTimeConverter`
+     * does. Reading the wall clock afresh per report would let an Android NTP resync step the
+     * reported timeline sideways; this also derives NTP and RTP from the same instant.
      */
     private val ntpOriginWallMs: Long = wallClock()
     private val ntpOriginMonotonicMs: Long = clock()
@@ -224,12 +187,7 @@ class Sender(
     @Synchronized
     fun needsKeyFrame(): Boolean = lastEnqueuedKeyFrameId <= pictureLostAtFrameId
 
-    /**
-     * The frame id the next [enqueue] call must use.
-     *
-     * Zero for the first frame of the stream ([FrameIds.FIRST]), matching
-     * `SenderImpl::GetNextFrameId()`.
-     */
+    /** Frame id the next [enqueue] call must use (0 for the first frame, like `GetNextFrameId()`). */
     @Synchronized
     fun nextFrameId(): Int = lastEnqueuedFrameId + 1
 
@@ -262,14 +220,10 @@ class Sender(
      * Whether [enqueue] would accept a frame whose RTP timestamp is [rtpTimestamp], **without**
      * mutating anything or counting a drop.
      *
-     * This is the backpressure predicate for video. Video frames are an H.264 reference chain and
-     * must never be shed after encoding — dropping frame N leaves frame N+1 referencing content the
-     * receiver never got, which datamoshes until the next key frame. So the pump calls this before
-     * pulling from the encoder and, when it returns false, simply stops draining the encoder: the
-     * backpressure propagates to the capture surface and drops frames **pre-encode**, which is
-     * harmless. It mirrors exactly the two limits [enqueue] enforces (the 8-bit id-span window and
-     * the in-flight media-duration budget); the payload-size limit is not predictable here but is
-     * unreachable for real video.
+     * Backpressure predicate for video: an encoded frame must never be shed (dropping frame N
+     * leaves frame N+1 referencing unseen content, datamoshing until the next key frame), so the
+     * pump stops draining the encoder instead, dropping capture frames pre-encode. Mirrors the two
+     * limits [enqueue] enforces (8-bit id-span window, in-flight duration budget).
      */
     @Synchronized
     fun canEnqueue(rtpTimestamp: Long): Boolean {
@@ -279,11 +233,7 @@ class Sender(
         return true
     }
 
-    /**
-     * Encrypts [frame] and queues all of its packets for transmission.
-     *
-     * @return [EnqueueResult.OK], or the reason the frame was dropped.
-     */
+    /** Encrypts [frame] and queues its packets for transmission; returns why it was dropped. */
     @Synchronized
     fun enqueue(frame: EncodedFrame): EnqueueResult {
         require(frame.frameId == lastEnqueuedFrameId + 1) {
@@ -323,8 +273,8 @@ class Sender(
             lastEnqueuedKeyFrameId = frame.frameId
             lastEnqueuedKeyFrameTimeMs = enqueuedAtMs
         }
-        // A PTS from a different epoch (or a synthetic 0 in a test) must not show up as a
-        // multi-decade pipeline latency; only accept sane monotonic-clock differences.
+        // A PTS from another clock epoch (or a synthetic 0 in a test) must not become a
+        // multi-decade pipeline latency.
         if (frame.captureTimeMs > 0L && enqueuedAtMs >= frame.captureTimeMs) {
             val latencyMs = enqueuedAtMs - frame.captureTimeMs
             if (latencyMs <= MAX_PIPELINE_LATENCY_MS) lastCaptureToEnqueueMs = latencyMs
@@ -334,9 +284,8 @@ class Sender(
         anchorTimeMs = if (anchorTimeMs == NEVER) frame.captureTimeMs else maxOf(frame.captureTimeMs, anchorTimeMs)
         anchorRtpTimestamp = frame.rtpTimestamp
 
-        // If RTT is still unknown then the receiver has never sent us a Receiver Report, which it
-        // can only do after processing a Sender Report from us. Send one right now, before any
-        // RTP, so the receiver gets its lip-sync anchor.
+        // Unknown RTT means no Receiver Report yet (it needs a Sender Report first). Send one
+        // now, before any RTP, so the receiver gets its lip-sync anchor.
         if (roundTripTimeMs == 0L) rtcpSendRequested = true
 
         return EnqueueResult.OK
@@ -345,11 +294,8 @@ class Sender(
     /**
      * Returns the next RTP packet to put on the wire, or `null` when nothing is due.
      *
-     * Strictly oldest-first: the scan runs from `checkpoint + 1` to `lastEnqueued` and takes the
-     * lowest-numbered flagged packet of the first frame that has one. If nothing is flagged, a
-     * kickstart packet may be produced instead.
-     *
-     * @param nowMs the current monotonic time.
+     * Strictly oldest-first: lowest flagged packet of the first frame from `checkpoint + 1` to
+     * `lastEnqueued`; if none is flagged, a kickstart packet may be produced instead.
      */
     @Synchronized
     fun nextRtpPacket(nowMs: Long = clock()): ByteArray? {
@@ -373,9 +319,8 @@ class Sender(
 
         packetsSent++
         if (firstRtpSendTimeMs == NEVER) firstRtpSendTimeMs = nowMs
-        // RFC 3550 excludes the RTP header from the octet count. This approximation is 4 bytes
-        // off on the rare packet carrying the adaptive-latency extension; no known receiver uses
-        // the value for anything.
+        // RFC 3550 excludes the RTP header from the octet count; this is 4 bytes off on the rare
+        // packet with the adaptive-latency extension, which no known receiver uses.
         octetsSent += (packet.size - RtpDefines.BASE_RTP_HEADER_SIZE).coerceAtLeast(0)
         if (kickstart) kickstartsSent++
         return packet
@@ -384,10 +329,8 @@ class Sender(
     /**
      * Returns a Sender Report if one is due, or `null`.
      *
-     * A report is due when [enqueue] requested an immediate one (before the first RTP packet of
-     * the session, and any time RTT is still unknown) or when the 500 ms cadence has elapsed.
-     * Only ever one report per burst: RTCP is meant to carry the most up-to-date sender state,
-     * so several in one burst would just thrash the receiver.
+     * Due when [enqueue] requested one (before the first RTP, or while RTT is unknown) or the
+     * 500 ms cadence elapsed. At most one per burst, since RTCP should carry current state.
      */
     @Synchronized
     fun nextRtcpPacket(nowMs: Long = clock()): ByteArray? {
@@ -418,8 +361,7 @@ class Sender(
     /**
      * Feeds an inbound RTCP datagram in.
      *
-     * @return the parsed feedback when the datagram was well-formed, fresh and addressed to this
-     *   stream; `null` when it was malformed, stale, or for another SSRC.
+     * Returns parsed feedback, or `null` if malformed, stale or addressed to another SSRC.
      */
     @Synchronized
     fun handleRtcpPacket(data: ByteArray, length: Int = data.size, nowMs: Long = clock()): RtcpFeedback? {
@@ -446,16 +388,13 @@ class Sender(
         val sentAt = recentReports[report.lastStatusReportId] ?: return
         val totalDelayMs = nowMs - sentAt
         val nonNetworkDelayMs = report.delaySinceLastReportMs()
-        // A measurement of zero or less means clock imprecision; 75 microseconds is openscreen's
-        // "optimistic wired-Ethernet LAN ping time" floor. Milliseconds cannot represent that, so
-        // the floor here is 1 ms.
+        // Clamp imprecise/negative measurements to 1 ms (milliseconds cannot represent
+        // openscreen's 75 µs wired-LAN floor).
         var measurement = maxOf(totalDelayMs - nonNetworkDelayMs, MIN_RTT_MS)
-        // Cap at the playout delay: a larger RTT means the network is hopeless for streaming
-        // anyway, but capping (rather than ignoring) keeps the sender backing off.
+        // Cap at playout delay; capping rather than ignoring keeps the sender backing off.
         if (measurement > targetPlayoutDelayMs) measurement = targetPlayoutDelayMs.toLong()
         roundTripTimeMs = smoothRoundTripTime(roundTripTimeMs, measurement)
-        // Surface the receiver's real loss measurement for the bitrate controller. Held between
-        // reports; a receiver seeing no loss keeps this at 0, which must hold the bitrate at ceiling.
+        // Real loss signal for the bitrate controller; held between reports (0 = no loss).
         latestFractionLostNumerator = report.fractionLostNumerator
     }
 
@@ -477,8 +416,8 @@ class Sender(
     }
 
     private fun onNacks(nacks: List<app.castmirror.core.cast.streaming.rtcp.PacketNack>, nowMs: Long) {
-        // A NACK may have been issued while the packet was still in flight. Anything sent more
-        // recently than one RTT ago is presumed still travelling, and the NACK is stale.
+        // A NACK may have been issued while the packet was still in flight; anything sent within
+        // the last RTT is presumed travelling and the NACK is stale.
         val tooRecentASendTime = nowMs - roundTripTimeMs
         var retransmitted = 0
 
@@ -487,8 +426,7 @@ class Sender(
             val frameId = nacks[i].frameId
             val slot = if (frameId <= lastEnqueuedFrameId) slots[frameId] else null
             if (slot == null) {
-                // The receiver NACKed a frame we never sent, which happens when RTCP is
-                // reordered. Skip every NACK for that frame.
+                // NACK for a frame we never sent (reordered RTCP): skip all NACKs for it.
                 while (i < nacks.size && nacks[i].frameId == frameId) i++
                 continue
             }
@@ -525,10 +463,8 @@ class Sender(
      *
      * The receiver keeps sending PLIs until a key frame arrives, so a key frame already in flight
      * must not trigger another expensive one — unless [keyFrameCooldownMs] has elapsed since it
-     * was enqueued, which catches the case where the in-flight key frame will never land.
-     *
-     * In-flight frames are deliberately **not** cancelled: the receiver remains the authority on
-     * what is ACKed, and corrupted-but-watchable video beats a stall.
+     * was enqueued (it may never land). In-flight frames are not cancelled: the receiver remains
+     * the authority on what is ACKed, and corrupted-but-watchable video beats a stall.
      */
     private fun onPictureLoss(nowMs: Long) {
         var keyFrameTimedOut = false
@@ -540,10 +476,7 @@ class Sender(
         observer?.onPictureLost()
     }
 
-    /**
-     * Cooldown after enqueuing a key frame during which further PLIs are ignored, in
-     * milliseconds. Zero disables the timeout, matching libcast's default of "no cooldown".
-     */
+    /** Cooldown (ms) after enqueuing a key frame during which PLIs are ignored; 0 disables. */
     var keyFrameCooldownMs: Long = 0
 
     // ---- internals -------------------------------------------------------------------------
@@ -587,11 +520,9 @@ class Sender(
         val lastSent = slot.sentTimes[packetId]
         if (lastSent == NEVER) return null
 
-        // Be a good network citizen: less aggressive for larger playout-delay windows, and never
-        // more often than two round trips. The floor (MIN_KICKSTART_INTERVAL_MS) stops the
-        // hair-trigger `targetDelay/20` (= 5 ms at GMS's 100 ms target) from firing redundant
-        // kickstarts on a static screen, where a new "repeat" frame only arrives every ~70 ms and
-        // is itself enough to keep the receiver informed. With loss ≈ 0 a kickstart is pure waste.
+        // Less aggressive for larger playout windows, never more often than two RTTs.
+        // MIN_KICKSTART_INTERVAL_MS stops targetDelay/20 (5 ms at GMS's 100 ms) from firing
+        // redundant kickstarts on a static screen, where a repeat frame arrives every ~70 ms.
         val desiredIntervalMs = maxOf(targetPlayoutDelayMs / 20L, StreamingConstants.MIN_KICKSTART_INTERVAL_MS)
         val intervalMs = maxOf(desiredIntervalMs, 2 * roundTripTimeMs)
         return KickstartPacket(lastEnqueuedFrameId, packetId, lastSent + intervalMs)
@@ -607,15 +538,10 @@ class Sender(
     /**
      * How much media the sender is willing to keep in flight.
      *
-     * The budget has to fit **inside** the offered playout delay: holding more media in flight
-     * than the receiver's playout window lets the pacer queue (and the NACK/retransmit backlog)
-     * grow past the receiver's deadline, which shows up as late frames and underruns. GMS's
-     * 100 ms default used to get a flat 66 ms floor ("~2 frames at 30 fps"), which is larger
-     * than a 40 ms or 60 ms offer.
-     *
-     * [inFlightBudgetMs] makes the floor target-aware: two 60 fps frames (33 ms) minimum, capped
-     * at `targetDelay - 10 ms` and at the old 66 ms ceiling. For long targets (above ~200 ms) the
-     * original "up to two RTTs, at most a third of the playout window" behaviour is retained.
+     * The budget must fit inside the offered playout delay: more media in flight than the
+     * receiver's playout window lets pacer/NACK backlogs push frames past the receiver's deadline
+     * (late frames, underruns). [inFlightBudgetMs] makes the floor target-aware and keeps the
+     * historical two-RTT / one-third-window rule for long targets.
      */
     private fun maxInFlightMediaDurationMs(): Long {
         return inFlightBudgetMs(targetPlayoutDelayMs, roundTripTimeMs)
@@ -637,14 +563,10 @@ class Sender(
         /**
          * Maximum in-flight media duration for a given offered playout delay and smoothed RTT.
          *
-         * Low-latency offers get a fixed, target-aware budget (independent of the small LAN RTT):
-         * 40 ms -> 33 ms, 60 ms -> 50 ms, 100 ms -> 66 ms. The latter two keep the receiver's
-         * requested delay honest: the sender never holds a full 66 ms of media against a 60 ms
-         * or 40 ms playout window. For larger targets the historical two-RTT rule is preserved,
-         * still capped at `max(budget, targetDelay / 3)`. Targets below 40 ms are below two
-         * 60 fps frames and clamp to the 33 ms floor, so they are not supported offers.
-         *
-         * Pure so the mapping can be pinned by unit tests (`SenderLatencyStatsTest`).
+         * Low-latency offers get a target-aware budget independent of LAN RTT (40->33 ms,
+         * 60->50 ms, 100->66 ms); larger targets keep the two-RTT rule capped at
+         * `max(budget, targetDelay / 3)`. Targets below 40 ms clamp to the two-60 fps-frame floor.
+         * Pure so `SenderLatencyStatsTest` can pin the mapping.
          */
         fun inFlightBudgetMs(targetPlayoutDelayMs: Int, roundTripTimeMs: Long): Long {
             val floor = (targetPlayoutDelayMs - IN_FLIGHT_PLAYOUT_MARGIN_MS)
@@ -669,9 +591,8 @@ class Sender(
         /**
          * The asymmetric RTT smoother: "fast attack, slow decay".
          *
-         * React quickly to congestion onset (half weight to a rising measurement), de-noise
-         * recovery (one-eighth weight to a falling one), because downward measurements are
-         * usually the network settling rather than a sustained improvement.
+         * Rising measurements get half weight (react to congestion), falling ones one-eighth
+         * (downward movement is usually the network settling, not a sustained improvement).
          */
         fun smoothRoundTripTime(estimate: Long, measurement: Long): Long = when {
             estimate == 0L -> measurement

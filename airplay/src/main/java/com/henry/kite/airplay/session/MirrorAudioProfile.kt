@@ -18,13 +18,10 @@ private const val SCREEN_FORMAT_AAC_LC = 1L shl 22
 private const val SCREEN_FORMAT_AAC_ELD = 1L shl 24
 
 /**
- * Screen-audio format mask. Receivers that publish `supportedFormats.screenStream`
- * (Apple's modern receivers) are authoritative; Samsung/LG-class TVs omit it and
- * only advertise feature bits 18..21, which doubletake/Schwupp translate into the
- * same screenStream mask (see [screenAudioFormatMaskFromFeatures]).
- *
- * The ALAC bit is decoded only to report the receiver's capabilities — LGPower
- * never selects or encodes ALAC.
+ * Screen-audio format mask. Receivers publishing `supportedFormats.screenStream` (Apple's modern
+ * ones) are authoritative; Samsung/LG-class TVs advertise only feature bits 18..21, which
+ * doubletake/Schwupp translate into the same mask ([screenAudioFormatMaskFromFeatures]). The ALAC
+ * bit is decoded only for capabilities; LGPower never selects or encodes ALAC.
  */
 internal fun screenAudioFormatMask(info: PlistValue.Dict?, features: FeatureFlags): Long {
     val advertised = info?.get("supportedFormats").asDict()?.get("screenStream").asLong() ?: 0L
@@ -42,10 +39,8 @@ internal fun screenAudioFormatMaskFromFeatures(features: FeatureFlags): Long {
 }
 
 /**
- * True when the receiver advertises AirPlay mirroring AAC-ELD (`screenStream`
- * bit 24 or feature bit 21). LGPower still negotiates AAC-ELD only: there is no
- * ALAC fallback if this is false, and an unknown/empty mask is not treated as
- * AAC-ELD support.
+ * True when the receiver advertises mirroring AAC-ELD (`screenStream` bit 24 or feature bit 21).
+ * LGPower still negotiates AAC-ELD only; no ALAC fallback, and an empty mask is not ELD support.
  */
 internal fun receiverSupportsAacEld(info: PlistValue.Dict?, features: FeatureFlags): Boolean {
     val mask = screenAudioFormatMask(info, features)

@@ -11,27 +11,21 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * The original binary AirPlay pairing (doubletake `rawPairSetup` /
- * `rawPairVerify`) — no SRP, no TLV8, and afterwards the control channel stays
- * plaintext. Receivers classified as non-modern are probed with this first.
+ * The original binary AirPlay pairing (doubletake `rawPairSetup` / `rawPairVerify`) — no SRP, no
+ * TLV8; afterwards the control channel stays plaintext. Receivers classified as non-modern are
+ * probed with this first.
  *
- * pair-setup: POST our 32-byte Ed25519 public key, expect the receiver's
- * 32-byte Ed25519 public key back.
+ * pair-setup: POST our 32-byte Ed25519 public key, receive the receiver's 32-byte key.
+ * pair-verify:
+ *   V1 (68): flags(4)=0x01 + X25519_pub(32) + Ed25519_pub(32)
+ *   V2 (96): server_X25519_pub(32) + AES-CTR(server_sig, offset 0)(64)
+ *   V3 (68): flags(4)=0x00 + AES-CTR(client_sig, offset 64)(64)
+ *   V4: empty 200 OK
  *
- * pair-verify (raw binary, NOT TLV8):
- *
- *   V1 (68):  flags(4)=0x01 + X25519_pub(32) + Ed25519_pub(32)
- *   V2 (96):  server_X25519_pub(32) + AES-CTR(server_sig, offset 0)(64)
- *   V3 (68):  flags(4)=0x00 + AES-CTR(client_sig, offset 64)(64)
- *   V4:       empty 200 OK
- *
- * AES-CTR key derivation is plain SHA-512, not HKDF:
- *
- *   key = SHA-512("Pair-Verify-AES-Key" || x25519_secret)[:16]
- *   iv  = SHA-512("Pair-Verify-AES-IV"  || x25519_secret)[:16]
- *
- * The server signature covers `server_X25519 || client_X25519` and is checked
- * against the receiver's saved long-term key on reconnect; ours covers the reverse.
+ * Keys are SHA-512, not HKDF: `key = SHA-512("Pair-Verify-AES-Key" || x25519_secret)[:16]`,
+ * `iv = SHA-512("Pair-Verify-AES-IV" || x25519_secret)[:16]`. The server signature covers
+ * `server_X25519 || client_X25519` (ours the reverse) and is checked against the saved long-term
+ * key on reconnect.
  */
 class RawPairing(
     private val client: RtspClient,

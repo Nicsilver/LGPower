@@ -4,28 +4,19 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * The 128-byte header in front of every buffer on the mirroring data connection.
+ * The 128-byte header in front of every buffer on the mirroring data connection (UxPlay
+ * `raop_rtp_mirror.c`). All fields little-endian:
  *
- * Layout read straight off the receiver (UxPlay `raop_rtp_mirror.c`):
+ * ```
+ * 0:4   payload length after encryption (int)    4:6   payload type (0 video, 1 config, 2 heartbeat)
+ * 6:8   payload option / sub-flag                8:16  NTP-style timestamp (long)
+ * 16:20 width_0 (float, encoded width)           20:24 height_0 (float)
+ * 40:44 source width (float)                     44:48 source height (float)
+ * 48:52 unknown width (float)                    52:56 unknown height (float)
+ * 56:60 display width (float)                    60:64 display height (float)
+ * ```
  *
- * | offset | size | field                                                |
- * |--------|------|------------------------------------------------------|
- * | 0      | 4    | payload length, after encryption (LE int)            |
- * | 4      | 2    | payload type (0 video, 1 codec config, 2 heartbeat)  |
- * | 6      | 2    | payload option / sub-flag                            |
- * | 8      | 8    | NTP-style timestamp (LE long)                        |
- * | 16     | 4    | width_0  (float, = encoded width)                    |
- * | 20     | 4    | height_0 (float)                                     |
- * | 40     | 4    | source width (float)                                 |
- * | 44     | 4    | source height (float)                                |
- * | 48     | 4    | unknown width (float, set to encoded width)          |
- * | 52     | 4    | unknown height (float)                               |
- * | 56     | 4    | display width (float)                                |
- * | 60     | 4    | display height (float)                               |
- *
- * All floats are little-endian. Offsets 16/20/40/44/56/60 are read by
- * `byteutils_get_float` in the receiver's codec-config branch; 48/52 are read
- * and logged but unused for decoding.
+ * Offsets 16/20/40/44/56/60 are read by the receiver's codec-config branch; 48/52 are logged only.
  */
 object MirrorPacket {
     const val HEADER_SIZE = 128
@@ -40,22 +31,16 @@ object MirrorPacket {
     const val TYPE_HEARTBEAT = 2
 
     /**
-     * Header for a video access unit.
-     *
-     * @param payloadSize encrypted payload length; the receiver reads that many
-     *   bytes off the socket before decrypting.
-     * @param timestampNtp monotonic clock encoded as (seconds << 32) | fraction.
+     * Header for a video access unit. [payloadSize] is the encrypted length the receiver reads off
+     * the socket; [timestampNtp] is `(seconds << 32) | fraction`.
      */
     fun videoHeader(payloadSize: Int, timestampNtp: Long): ByteArray = header(payloadSize, TYPE_VIDEO) { buffer ->
         buffer.putLong(8, timestampNtp)
     }
 
     /**
-     * Header for the codec config packet.
-     *
-     * The receiver requires this packet's timestamp to equal the following IDR
-     * frame's timestamp, or it discards the SPS/PPS and never decodes anything.
-     * [MirrorStream] enforces that pairing.
+     * Header for the codec config packet. Its timestamp must equal the following IDR's timestamp
+     * or the receiver discards the SPS/PPS ([MirrorStream] enforces that pairing).
      */
     fun codecConfigHeader(
         payloadSize: Int,
@@ -77,9 +62,8 @@ object MirrorPacket {
     }
 
     /**
-     * Modern (CoreUtils) codec-config frame (doubletake sendCodecFrame):
-     * unencrypted avcC, payload option 0x16 selects the H.264 generic format
-     * description, and the width/height floats describe the encoded raster.
+     * Modern (CoreUtils) codec-config frame (doubletake `sendCodecFrame`): unencrypted avcC,
+     * payload option 0x16 selects H.264 format description; width/height floats describe the raster.
      */
     fun modernCodecConfigHeader(
         payloadSize: Int,
@@ -104,13 +88,9 @@ object MirrorPacket {
         buffer.put(6, 0x1e)
     }
 
-    fun heartbeatHeader(): ByteArray = header(0, TYPE_HEARTBEAT) {}
-
     /**
-     * Header for one encrypted video access unit on the modern data channel
-     * (doubletake sendFrame): [5] flags the IDR so the receiver knows a decode
-     * point is present, and [40:48] carries the receiver's PTP timeline so the
-     * frame lands on the clock the session was anchored to.
+     * Header for one encrypted video access unit on the modern data channel (doubletake
+     * `sendFrame`): `[5]` flags the IDR; `[40:48]` carries the receiver's PTP timeline.
      */
     fun modernVideoHeader(payloadSize: Int, timestampNtp: Long, keyframe: Boolean, timelineId: Long): ByteArray =
         header(payloadSize, TYPE_VIDEO) { buffer ->
@@ -131,14 +111,10 @@ object MirrorPacket {
 }
 
 /**
- * Produces the mirroring-header timestamp.
- *
- * The receiver (`raop_ntp_timestamp_to_nano_seconds`, with epoch adjustment
- * disabled) treats the high 32 bits as whole seconds and the low 32 bits as a
- * binary fraction. It then computes a constant offset from the first packet and
- * applies it to every later one, so only monotonicity matters here — the epoch
- * does not. Using the monotonic clock keeps the value small and avoids the
- * unsigned underflow that a 1900-based epoch would cause.
+ * Produces the mirroring-header timestamp. The receiver treats the high 32 bits as seconds and
+ * the low 32 as a binary fraction, then applies a constant offset from the first packet, so only
+ * monotonicity matters — the epoch does not. The monotonic clock keeps the value small and avoids
+ * underflow from a 1900-based epoch.
  */
 class MirrorClock {
 
@@ -152,9 +128,8 @@ class MirrorClock {
     private val ptpReady = kotlinx.coroutines.CompletableDeferred<Unit>()
 
     /**
-     * Anchors the receiver's PTP timeline: [anchorTimestamp] (compact NTP, the
-     * receiver's clock at the moment the request finished processing) observed
-     * locally at [anchorMonoNanos] (System.nanoTime scale).
+     * Anchors the receiver's PTP timeline: [anchorTimestamp] (compact NTP at the moment the
+     * request finished) observed locally at [anchorMonoNanos] (`System.nanoTime` scale).
      */
     fun configurePtpAnchor(anchorTimestamp: Long, timelineId: Long, anchorMonoNanos: Long) {
         synchronized(ptpLock) {
@@ -170,9 +145,8 @@ class MirrorClock {
     fun ptpTimelineId(): Long = synchronized(ptpLock) { if (ptpActive) ptpTimelineId else 0 }
 
     /**
-     * Re-anchors the timeline to a new ClockID (doubletake
-     * updateTimingPeerInfo): the accumulated receiver-time since the last
-     * anchor carries over, so the clock never jumps.
+     * Re-anchors to a new ClockID (doubletake `updateTimingPeerInfo`), carrying over accumulated
+     * receiver time so the clock never jumps.
      */
     internal fun reanchorTimeline(timelineId: Long, allowInitialAnchor: Boolean = false) {
         synchronized(ptpLock) {
@@ -202,10 +176,7 @@ class MirrorClock {
         fromMonotonicNanos(monotonicNanos) to ptpTimelineId
     }
 
-    /**
-     * MediaCodec presentation timestamps are on the same monotonic clock as
-     * [System.nanoTime], just in microseconds.
-     */
+    /** MediaCodec PTS is on the same monotonic clock as `System.nanoTime`, in microseconds. */
     fun fromPresentationTimeUs(presentationTimeUs: Long): Long = fromMonotonicNanos(presentationTimeUs * 1_000L)
 
     private fun compact(monoNanos: Long): Long {
@@ -216,9 +187,8 @@ class MirrorClock {
     }
 
     private fun fromMonotonicNanos(monoNanos: Long): Long {
-        // The anchor is already compact 32.32; only the ELAPSED nanos since the
-        // anchor get compacted. Re-compacting the whole sum would multiply the
-        // timestamp by 2^32/1e9 (frames land hours in the receiver's future).
+        // The anchor is already compact 32.32; only elapsed nanos get compacted. Re-compacting the
+        // whole sum would multiply it by 2^32/1e9 (frames hours in the receiver's future).
         val (active, base, baseNanos) = synchronized(ptpLock) {
             Triple(ptpActive, ptpAnchorTimestamp, ptpAnchorMonoNanos)
         }

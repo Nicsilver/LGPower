@@ -10,38 +10,19 @@ import android.os.IBinder
 import android.os.Looper
 import com.nic.lgpower.cast.DiagLog
 import rikka.shizuku.Shizuku
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Optional system-wide log capture through Shizuku ("System logs (Shizuku)" toggle, default off).
- *
- * Own-process capture in [Diagnostics] is unchanged and always runs. When the toggle is on and
- * the user has granted Shizuku permission, [capture] binds a short-lived Shizuku UserService
- * ([ShizukuShellService]) that runs read-only commands as the ADB shell user:
- *
- *  - `logs/system-logcat.txt`: system-wide `logcat -d -v threadtime -b main,system,crash -t 30000`
- *    (all PIDs: codec/audio daemons, Wi-Fi, other apps), capped like the own-process file.
- *  - `logs/system-diagnostics.txt`: bounded `dumpsys media.codec`, `dumpsys media.audio_flinger`,
- *    `dumpsys media.audio_policy`, `dumpsys audio`, `ip -s link` and filtered `getprop`, each with
- *    a hard timeout and byte cap. Wi-Fi link/ping diagnostics live in `logs/network.txt`
- *    ([NetworkDiagnostics]) and do not use Shizuku.
- *
- * Everything degrades: if Shizuku isn't running, permission was revoked, binding fails or a
- * command times out, the export continues with own-process logs and explanatory notes/warnings.
- * Every captured line passes through [DiagText.redact].
- *
- * The capture helper is blocking and serialized by [captureLock]; it must run on a background
- * thread because Shizuku delivers `ServiceConnection` callbacks on the main thread.
+ * Optional system-wide log capture through Shizuku ("System logs (Shizuku)", default off).
+ * When enabled and permitted, [capture] binds a short-lived UserService ([ShizukuShellService])
+ * that runs read-only logcat/dumpsys/getprop/ip commands as the ADB shell user and adds
+ * `logs/system-logcat.txt` + `logs/system-diagnostics.txt`; own-process capture in [Diagnostics]
+ * is never replaced. Every captured line is redacted, and any Shizuku failure degrades to
+ * explanatory notes/warnings. Blocking; must run off the main thread.
  */
 object ShizukuLogs {
-
-    // ── Preference keys ───────────────────────────────────────────────────────
 
     const val PREFS_NAME = "diagnostics"
     const val PREF_ENABLED = "shizuku_logs_enabled"
@@ -59,15 +40,12 @@ object ShizukuLogs {
 
     private val captureLock = Any()
 
-    // ── UI / state helpers ────────────────────────────────────────────────────
-
     enum class State { OFF, ACTIVE, NOT_RUNNING, NO_PERMISSION, UNSUPPORTED }
 
     /** Outcome of one export's system capture; never null for an enabled toggle. */
     data class CaptureResult(
         val enabled: Boolean,
         val active: Boolean,
-        val state: State,
         val logcatText: String?,
         val diagnosticsText: String?,
         val logcatLines: List<String>,
@@ -119,10 +97,7 @@ object ShizukuLogs {
     fun requestPermission(requestCode: Int): Result<Unit> =
         runCatching { Shizuku.requestPermission(requestCode) }
 
-    /**
-     * Launch intent for the Shizuku manager app, or null when it isn't installed (e.g. Sui
-     * or a Shizuku-free device). Never throws.
-     */
+    /** Launch intent for the Shizuku manager app, or null when not installed (e.g. Sui). */
     fun shizukuManagerIntent(context: Context): Intent? {
         val pm = context.packageManager
         for (pkg in MANAGER_PACKAGES) {
@@ -151,18 +126,15 @@ object ShizukuLogs {
         State.UNSUPPORTED -> "System logs via Shizuku is on, but Shizuku 11 or newer is required. Update the Shizuku app; exports fall back to own-process logs."
     }
 
-    // ── Capture entry points ──────────────────────────────────────────────────
-
     /**
-     * Captures system logs for a ZIP export when the toggle is on. Runs on a background thread
-     * (the caller's export path), serialized by [captureLock]. Never throws and always returns
-     * a [CaptureResult]: disabled, fallback (enabled but not captured) or active.
+     * Captures system logs for a ZIP export when the toggle is on. Blocking, serialized by
+     * [captureLock] and never throws: returns disabled, fallback or active.
      */
     fun capture(context: Context, progress: ((String) -> Unit)? = null): CaptureResult {
         val app = context.applicationContext
         if (!isEnabled(app)) return disabledResult()
         val generatedAt = System.currentTimeMillis()
-        val info = appInfo()
+        val info = DiagText.appInfo()
         val current = state(app)
         if (current != State.ACTIVE) {
             DiagLog.event("export", "shizuku_capture_skipped", "state" to current.name)
@@ -186,15 +158,13 @@ object ShizukuLogs {
         }
     }
 
-    /** Defensive fallback for [Diagnostics] if [capture] somehow throws (e.g. OOM). */
+    /** Defensive fallback for [Diagnostics] if [capture] throws unexpectedly (e.g. OOM). */
     fun failureCapture(context: Context, error: Throwable): CaptureResult {
         val app = context.applicationContext
         val current = runCatching { state(app) }.getOrDefault(State.NOT_RUNNING)
         val reason = "system capture failed (${error.javaClass.simpleName}: ${error.message ?: "no detail"})"
-        return unavailableResult(app, System.currentTimeMillis(), current, appInfo(), extraReason = reason)
+        return unavailableResult(app, System.currentTimeMillis(), current, DiagText.appInfo(), extraReason = reason)
     }
-
-    // ── Session implementation ────────────────────────────────────────────────
 
     private fun runCapture(
         app: Context,
@@ -270,7 +240,7 @@ object ShizukuLogs {
                 error = logcat.error,
             )
             val logcatText = ShizukuLogsText.buildLogcatText(
-                generatedAt = stamp(generatedAt),
+                generatedAt = DiagText.timestamp(generatedAt),
                 appInfo = appInfo,
                 shizukuInfo = shizukuInfo,
                 exec = logcatInfo,
@@ -323,7 +293,6 @@ object ShizukuLogs {
                 outcomes.add(
                     ShizukuLogsText.DiagnosticOutcome(
                         title = spec.title,
-                        primaryCommand = spec.command,
                         usedCommand = used.command,
                         exitCode = used.exitCode,
                         timedOut = used.timedOut,
@@ -360,9 +329,8 @@ object ShizukuLogs {
             val okCommands = outcomes.count {
                 it.skippedReason == null && it.error == null && !it.timedOut && (it.exitCode ?: -1) == 0
             }
-            // If neither system logcat nor any diagnostic command produced output, treat the
-            // session as a clean fallback (NOT-CAPTURED notes + README warning) rather than an
-            // active capture with empty files — e.g. the Shizuku binder died mid-export.
+            // No logcat and no working command (e.g. binder died mid-export): treat the session
+            // as a clean fallback instead of an active capture with empty files.
             if (logcat.error != null && okCommands == 0) {
                 val diagReason = outcomes.firstNotNullOfOrNull { outcome ->
                     when {
@@ -382,7 +350,7 @@ object ShizukuLogs {
                 return unavailableResult(app, generatedAt, State.ACTIVE, appInfo, shizukuInfo, reason)
             }
             val diagnosticsText = ShizukuLogsText.buildDiagnosticsText(
-                generatedAt = stamp(generatedAt),
+                generatedAt = DiagText.timestamp(generatedAt),
                 appInfo = appInfo,
                 shizukuInfo = shizukuInfo,
                 outcomes = outcomes,
@@ -405,12 +373,11 @@ object ShizukuLogs {
             return CaptureResult(
                 enabled = true,
                 active = true,
-                state = State.ACTIVE,
                 logcatText = logcatText,
                 diagnosticsText = diagnosticsText,
                 logcatLines = prepared.lines,
                 logcatLineCount = prepared.lines.size,
-                diagnosticsLineCount = ShizukuLogsText.countLines(diagnosticsText),
+                diagnosticsLineCount = DiagText.countLines(diagnosticsText),
                 warnings = warnings,
                 note = note,
                 shizukuInfo = shizukuInfo,
@@ -549,7 +516,6 @@ object ShizukuLogs {
     private fun skippedOutcome(spec: ShizukuLogsText.CommandSpec, reason: String): ShizukuLogsText.DiagnosticOutcome =
         ShizukuLogsText.DiagnosticOutcome(
             title = spec.title,
-            primaryCommand = spec.command,
             usedCommand = spec.command,
             exitCode = null,
             timedOut = false,
@@ -581,23 +547,19 @@ object ShizukuLogs {
             .version(BuildConfig.VERSION_CODE)
             .debuggable(BuildConfig.DEBUG)
             .daemon(false)
-            // Required: UserServiceArgs.forAdd() throws if the process-name suffix is null.
+            // Required: forAdd() throws if the process-name suffix is null.
             .processNameSuffix(USER_SERVICE_PROCESS_SUFFIX)
 
     private fun unbind(args: Shizuku.UserServiceArgs, conn: ServiceConnection) {
-        // Release the app-side connection first (this clears Shizuku's connection cache on
-        // recent servers), then ask Shizuku to remove and destroy the user service so its
+        // Release the app-side connection first, then remove + destroy the user service so its
         // app_process exits via ShizukuShellService.destroy().
         runCatching { Shizuku.unbindUserService(args, conn, false) }
         runCatching { Shizuku.unbindUserService(args, null, true) }
     }
 
-    // ── Fallback / disabled results ───────────────────────────────────────────
-
     private fun disabledResult(): CaptureResult = CaptureResult(
         enabled = false,
         active = false,
-        state = State.OFF,
         logcatText = null,
         diagnosticsText = null,
         logcatLines = emptyList(),
@@ -628,11 +590,10 @@ object ShizukuLogs {
             append(reason)
             if (!info.isNullOrBlank()) append("\nShizuku: $info")
         }
-        val stampText = stamp(generatedAt)
+        val stampText = DiagText.timestamp(generatedAt)
         return CaptureResult(
             enabled = true,
             active = false,
-            state = state,
             logcatText = ShizukuLogsText.buildNotCapturedText(
                 "system logcat (all processes via Shizuku)",
                 stampText,
@@ -656,8 +617,6 @@ object ShizukuLogs {
         )
     }
 
-    // ── Small helpers ─────────────────────────────────────────────────────────
-
     private fun buildShizukuInfo(context: Context): String {
         val apiVersion = runCatching { Shizuku.getVersion() }.getOrDefault(-1)
         val uid = runCatching { Shizuku.getUid() }.getOrDefault(-1)
@@ -680,17 +639,4 @@ object ShizukuLogs {
         }
     }
 
-    private fun appInfo(): String =
-        "LG Power ${BuildConfig.VERSION_NAME} (versionCode ${BuildConfig.VERSION_CODE})"
-
-    private fun stamp(timeMs: Long): String {
-        val format = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-        val zone = TimeZone.getDefault()
-        format.timeZone = zone
-        val offsetMin = zone.getOffset(timeMs) / 60_000
-        val sign = if (offsetMin >= 0) "+" else "-"
-        val abs = kotlin.math.abs(offsetMin)
-        val offset = String.format(Locale.US, "UTC%s%02d:%02d", sign, abs / 60, abs % 60)
-        return "${format.format(Date(timeMs))} ($offset)"
-    }
 }

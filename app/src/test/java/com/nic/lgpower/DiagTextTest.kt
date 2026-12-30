@@ -37,9 +37,7 @@ class DiagTextTest {
     fun parsesAppDiagnosticLines() {
         val line = "2026-12-30 05:25:04.123 [cast] start_requested method=airplay tv=\"LG TV\""
         assertTrue(DiagText.isDiagEventLine(line))
-        assertEquals("cast", DiagText.diagEventCategory(line))
         assertFalse(DiagText.isDiagEventLine("12-30 05:25:04.123  1234  1234 I CastService: hi"))
-        assertNull(DiagText.diagEventCategory("hello"))
     }
 
     // ── Category filtering ────────────────────────────────────────────────────
@@ -224,18 +222,18 @@ class DiagTextTest {
     // ── Formatting ────────────────────────────────────────────────────────────
 
     @Test
-    fun formatsBitratesAndSizes() {
-        assertEquals("30 Mbps", DiagText.bitrateText(30_000_000))
-        assertEquals("16 Mbps", DiagText.bitrateText(16_000_000))
-        assertEquals("8 Mbps", DiagText.bitrateText(8_000_000))
-        assertEquals("24 Mbps", DiagText.bitrateText(24_000_000))
-        assertEquals("16.5 Mbps", DiagText.bitrateText(16_500_000))
-        assertEquals("500 kbps", DiagText.bitrateText(500_000))
-        assertEquals("auto", DiagText.bitrateText(null))
-        assertEquals("auto", DiagText.bitrateText(0))
-
+    fun formatsByteSizes() {
         assertEquals("950 B", DiagText.bytesText(950))
         assertEquals("1.0 KB", DiagText.bytesText(1024))
         assertEquals("4.5 MB", DiagText.bytesText(4_718_592))
+    }
+
+    @Test
+    fun countsLinesWithoutCountingTrailingNewlineTwice() {
+        assertEquals(0, DiagText.countLines(""))
+        assertEquals(1, DiagText.countLines("a"))
+        assertEquals(1, DiagText.countLines("a\n"))
+        assertEquals(2, DiagText.countLines("a\nb"))
+        assertEquals(2, DiagText.countLines("a\nb\n"))
     }
 }

@@ -26,72 +26,32 @@ import kotlin.math.floor
 /**
  * A GLES2 compositor that sits between the mirrored display and the video encoder.
  *
- * ### Why it exists
- *
  * Cast negotiates the video resolution once, in the OFFER, and offers no way to change it
- * mid-session. The encoder's input surface and its frame size are therefore **fixed for the whole
- * session** — chosen landscape, `encodeWidth >= encodeHeight`. But the phone rotates, and its
- * captured content changes aspect ratio when it does. Feeding a portrait screen straight into a
- * fixed landscape encoder either stretches it or, if the virtual display is left at the encoder's
- * size, ends up as a tiny rotated image in a sea of black.
+ * mid-session, so the encoder surface is fixed at landscape `encodeWidth x encodeHeight` while the
+ * phone can rotate. Capture renders into [inputSurface] (a [SurfaceTexture] at the phone's current
+ * real resolution); each frame is drawn as an aspect-preserved, centred quad into the encode
+ * surface with black bars filling the rest.
  *
- * This class breaks that coupling. The [MediaProjection][android.media.projection.MediaProjection]
- * renders into [inputSurface] — a [SurfaceTexture] sized to the phone's *current* real resolution,
- * so the capture is always the natural shape of the screen. Every captured frame is then drawn as
- * an aspect-preserved, centred quad into the fixed landscape encoder surface, with black bars
- * filling the rest. A portrait phone appears centred with pillar bars; a landscape phone fills the
- * frame; rotating live re-letterboxes smoothly, with no distortion and no tiny-screen-in-void.
+ * All EGL/GL calls run on one dedicated thread ([glThread]); the constructor blocks until the
+ * context and [SurfaceTexture] exist, so [inputSurface] is valid on return. The external-OES
+ * texture receives the captured screen; its transform matrix (flip/crop) is applied to texture
+ * coordinates and a computed scale fits the source into the encode frame. `eglPresentationTimeANDROID`
+ * stamps each frame with the [SurfaceTexture]'s `CLOCK_MONOTONIC` timestamp, matching the encoder's
+ * `presentationTimeUs` and RTP derivation so lip-sync is unaffected.
  *
- * ### How it works
+ * [setSourceSize] resizes the [SurfaceTexture] and recomputes the fit; callers pair it with
+ * `VirtualDisplay.resize` and a key-frame request so the new aspect re-encodes cleanly.
  *
- * All EGL and GL calls happen on one dedicated thread ([glThread]); GL contexts are not
- * thread-safe and this keeps every touch of the context on the same thread. The constructor blocks
- * until that thread has built the context and the [SurfaceTexture], so [inputSurface] is valid the
- * moment it returns.
+ * Optional repeat ticker (LG Cast): Chromecast defaults to drawing once per captured frame
+ * ([repeatFps] = 0). LG Cast expects a steady 60 fps, while `VirtualDisplay` only emits on screen
+ * changes (~36-46 fps while scrolling) and MTK encoders ignore `KEY_REPEAT_PREVIOUS_FRAME_AFTER`.
+ * A positive [repeatFps] runs a drift-corrected ticker on the GL thread that redraws the latest
+ * texture at that rate, coalescing extra captures and skipping missed slots. Repeated frames get a
+ * fresh, strictly increasing timestamp so the encoder emits a real access unit. [Stats] exposes
+ * captures, renders, duplicates and GL failures. Device-only verifiable (no GL context in tests).
  *
- * - EGL is initialised with the encoder surface as the window surface, using a recordable config
- *   so `eglSwapBuffers` queues each composited frame straight to the encoder's input.
- * - A single external-OES texture receives the captured screen; its [SurfaceTexture] fires
- *   [onFrameAvailable][SurfaceTexture.OnFrameAvailableListener] on the GL thread, which draws one
- *   frame.
- * - The [SurfaceTexture]'s transform matrix is applied to the texture coordinates (it carries the
- *   vertical flip and any crop), and a separately computed scale is applied to the vertex
- *   positions to fit the source rectangle into the encode frame.
- * - `eglPresentationTimeANDROID` stamps each frame with the [SurfaceTexture]'s timestamp, which is
- *   `CLOCK_MONOTONIC` — the same base the encoder's `presentationTimeUs` and the RTP timestamp
- *   derivation assume, so lip-sync accounting is unaffected by the extra hop.
- *
- * ### Rotation
- *
- * [setSourceSize] updates the [SurfaceTexture]'s default buffer size and recomputes the letterbox
- * fit. The caller pairs it with `VirtualDisplay.resize` to the same dimensions and a key-frame
- * request, so the whole picture re-encodes cleanly at the new aspect.
- *
- * **Device-only verifiable.** There is no GL context in the build sandbox, so this class compiles
- * there but cannot run there; its behaviour can only be confirmed on a real device.
- *
- * ### Optional repeat ticker (LG Cast)
- *
- * Chromecast wants the lowest possible latency, so by default the compositor draws once per
- * captured frame, exactly as before ([repeatFps] = 0). LG Cast's TV appcasting sink is different:
- * it expects a steady 60 fps stream, while a `VirtualDisplay` only produces frames when the screen
- * changes (variable rate, often ~36-46 fps while scrolling) and the MTK encoder ignores
- * `KEY_REPEAT_PREVIOUS_FRAME_AFTER`. Passing a positive [repeatFps] turns on a drift-corrected
- * [Handler] ticker on this class's GL thread: the ticker draws the latest captured texture into the
- * encoder surface at [repeatFps], re-rendering the same texture when no new frame has arrived
- * (duplicate frames). Captured frames are consumed as they arrive so a 120 Hz display never blocks
- * the display pipeline; extra captures between ticks are coalesced, and the ticker skips missed
- * slots rather than bursting after a stall. Each repeated frame gets a fresh, strictly increasing
- * monotonic presentation timestamp, so the encoder emits a real access unit (new PTS, valid P-frame
- * chain) at the target cadence. [Stats] exposes captures, renders, duplicates and GL failures.
- *
- * @param outputSurface the encoder's input surface. Owned by the caller; not released here.
- * @param encodeWidth the fixed encode width in pixels.
- * @param encodeHeight the fixed encode height in pixels.
- * @param initialSourceWidth the phone's current display width in pixels.
- * @param initialSourceHeight the phone's current display height in pixels.
- * @param repeatFps 0 (default) = draw only when a captured frame arrives; &gt; 0 = redraw the
- *   latest texture at this rate from a GL-thread ticker (duplicate frames when capture is slow).
+ * @param outputSurface the encoder's input surface; owned by the caller, not released here.
+ * @param repeatFps 0 = draw only on captured frames; > 0 = redraw latest texture at this rate.
  */
 class LetterboxCompositor(
     private val outputSurface: Surface,
@@ -102,10 +62,7 @@ class LetterboxCompositor(
     repeatFps: Int = 0,
 ) {
 
-    /**
-     * Ticker rate for repeat mode. 0 preserves the original draw-on-arrival behaviour (Chromecast);
-     * positive values are clamped to [MAX_REPEAT_FPS] so a bad caller cannot spin the GL thread.
-     */
+    /** Repeat ticker rate; clamped to [MAX_REPEAT_FPS] so a bad caller cannot spin the GL thread. */
     private val repeatFps: Int = repeatFps.coerceIn(0, MAX_REPEAT_FPS)
     private val tickPeriodMs: Double =
         if (this.repeatFps > 0) RepeatTickerSchedule.periodMs(this.repeatFps) else 0.0
@@ -192,12 +149,7 @@ class LetterboxCompositor(
     @Volatile
     private var lastError: String? = null
 
-    /**
-     * The surface the virtual display must render the screen into.
-     *
-     * Sized to the phone's real resolution, not the encoder's, so the captured content keeps its
-     * natural aspect ratio before letterboxing.
-     */
+    /** Surface the virtual display renders into; sized to the phone's real resolution. */
     lateinit var inputSurface: Surface
         private set
 
@@ -242,10 +194,7 @@ class LetterboxCompositor(
     }
 
     /**
-     * Updates the captured source resolution after a rotation.
-     *
-     * Runs on the GL thread. The [SurfaceTexture]'s buffer is resized so the next captured frame
-     * arrives at the new aspect ratio, and the letterbox fit is recomputed for it.
+     * Resizes the [SurfaceTexture] after rotation and recomputes the letterbox fit (GL thread).
      */
     fun setSourceSize(width: Int, height: Int) {
         val w = width.coerceAtLeast(2)
@@ -264,10 +213,7 @@ class LetterboxCompositor(
         AppLog.i("compositor: source resized to ${w}x$h")
     }
 
-    /**
-     * Delivery diagnostics snapshot; safe from any thread. Counters are cumulative for this
-     * compositor instance (callers diff consecutive snapshots for interval rates).
-     */
+    /** Delivery diagnostics snapshot, safe from any thread; counters are cumulative. */
     fun snapshot(): Stats = Stats(
         renderedFrames = renderedFrames,
         capturedFrames = capturedFrames,
@@ -299,8 +245,8 @@ class LetterboxCompositor(
             }
         }.getOrDefault(false)
         if (posted) {
-            // Bounded: if eglSwapBuffers is blocked on a stalled encoder, the caller must still be
-            // able to release the codec (which unblocks the swap) instead of hanging in teardown.
+            // Bounded wait: a blocked eglSwapBuffers must not hang teardown; releasing the codec
+            // unblocks the swap.
             val finished = runCatching { done.await(RELEASE_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
                 .getOrDefault(false)
             if (!finished) {
@@ -324,8 +270,7 @@ class LetterboxCompositor(
 
     /**
      * Called on the GL thread for every captured frame. In repeat mode the frame is consumed
-     * immediately (releasing the producer's buffer) and the ticker decides when to draw it; in the
-     * default Chromecast mode the frame is drawn straight away as before.
+     * immediately and the ticker decides when to draw; otherwise it is drawn straight away.
      */
     private fun onFrameAvailable() {
         if (released) return
@@ -424,10 +369,8 @@ class LetterboxCompositor(
     }
 
     /**
-     * One ticker frame: redraws the latest captured texture into the encoder surface. When no new
-     * capture arrived since the previous tick this is a duplicate frame with a fresh presentation
-     * timestamp. A blocked swap or slow encoder delays the tick; the schedule then skips the missed
-     * slots instead of bursting (handled by [RepeatTickerSchedule.advanceAfterTick]).
+     * One ticker frame: redraw the latest captured texture with a fresh presentation timestamp.
+     * Missed slots after a delayed tick are skipped, not burst.
      */
     private fun drawRepeatFrame() {
         val duplicate = !frameDirty
@@ -476,11 +419,8 @@ class LetterboxCompositor(
     }
 
     /**
-     * Recomputes the vertex scale that fits the source rectangle into the encode frame.
-     *
-     * The quad spans the whole clip volume; multiplying its x/y by these factors shrinks it to the
-     * largest centred rectangle with the source's aspect ratio. Whichever axis is not scaled to 1
-     * leaves black bars on the two opposite edges.
+     * Vertex scale fitting the source rectangle into the encode frame. The quad spans the clip
+     * volume; scaling x/y shrinks it to the largest centred rectangle with the source's aspect.
      */
     private fun recomputeScale() {
         val sourceAspect = sourceWidth.toFloat() / sourceHeight.toFloat()
@@ -622,10 +562,9 @@ class LetterboxCompositor(
         const val STRIDE = 4 * 4
 
         /**
-         * Full clip-volume quad as a triangle strip: `(x, y, u, v)` per vertex.
-         *
-         * Positions span `[-1, 1]`; the vertex shader multiplies them by the fit scale. Texture
-         * coordinates span `[0, 1]` and are transformed by the SurfaceTexture matrix.
+         * Full clip-volume quad as a triangle strip, `(x, y, u, v)` per vertex. Positions span
+         * `[-1, 1]` and are multiplied by the fit scale; UVs span `[0, 1]` and are transformed by
+         * the SurfaceTexture matrix.
          */
         val QUAD_VERTICES = floatArrayOf(
             -1f, -1f, 0f, 0f,
@@ -663,11 +602,8 @@ class LetterboxCompositor(
  *
  * Android's [Handler] wakes on millisecond boundaries while a 60 Hz period is 16.666… ms. Keeping
  * the next target as a [Double] and rounding the delay up keeps the average rate at the requested
- * fps instead of drifting to 62.5 Hz (16 ms) or 58.8 Hz (17 ms). If a tick arrives more than one
- * period late (a blocked `eglSwapBuffers` or a slow encoder frame), the missed slots are skipped
- * and the target resynchronises to `now + period` instead of firing a catch-up burst.
- *
- * Exposed so the scheduling rules can be unit-tested on the JVM without a GL context.
+ * fps instead of drifting to 62.5 Hz (16 ms) or 58.8 Hz (17 ms). A tick more than one period late
+ * skips missed slots and resynchronises to `now + period` instead of bursting. Exposed for JVM tests.
  */
 object RepeatTickerSchedule {
     /** Period of [fps] in milliseconds (fractional: 60 Hz → 16.666… ms). */

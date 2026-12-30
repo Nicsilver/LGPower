@@ -13,26 +13,19 @@ import app.castmirror.core.cast.streaming.RtpTime
 import app.castmirror.util.AppLog
 import java.nio.ByteBuffer
 
-/** Why a key frame was asked for, for diagnostics. */
+/** Why a key frame was asked for. */
 enum class KeyFrameReason {
-    /** The stream has produced no key frame yet; this is the first one. */
+    /** No key frame emitted yet; this is the first one. */
     INITIAL,
 
     /** The receiver asked for one — a PLI arrived, or the core's checkpoint has not advanced. */
     RECEIVER,
 
-    /** The screen rotated, so the whole frame is changing and a fresh IDR is cheaper than deltas. */
+    /** Screen rotated; a fresh IDR is cheaper than deltas. */
     ROTATION,
 }
 
-/**
- * A point-in-time reading of the encoder's cumulative counters, for the diagnostics STATS line.
- *
- * @property framesEmitted encoded frames handed on as [EncodedFrame]s.
- * @property keyFramesEmitted how many of those were key frames.
- * @property bytesEmitted total encoded payload bytes, for a measured-bitrate estimate.
- * @property keyFrameRequestsIssued `request-sync` calls actually made (after rate limiting).
- */
+/** Point-in-time reading of the encoder's cumulative counters, for diagnostics. */
 data class EncodeSnapshot(
     val framesEmitted: Long,
     val keyFramesEmitted: Long,
@@ -43,34 +36,16 @@ data class EncodeSnapshot(
 /**
  * A [FrameSource] backed by a surface-input [MediaCodec] video encoder.
  *
- * The encoder's input surface is handed to a
- * [VirtualDisplay][android.hardware.display.VirtualDisplay] by
- * [ScreenCapture][app.castmirror.capture.ScreenCapture], so no pixels ever pass through this
- * process: the display server composites straight into the encoder.
+ * Its input surface is handed to a `VirtualDisplay` by `ScreenCapture`, so the display server
+ * composites straight into the encoder. [nextFrame] runs on the core's `cast-pump-video` thread
+ * and drains the encoder output inline: one thread for the whole video path, no queue or extra
+ * copy, no frame overtaking, and the frame-id contract is simply the id passed in.
  *
- * ### Driving model
- *
- * [nextFrame] is called from the core's `cast-pump-video` thread and drains the encoder's output
- * queue inline. That keeps the whole video path on one thread — no intermediate queue, no extra
- * copy, and no chance of a frame overtaking another — and it makes the frame-id contract trivial
- * to honour: the sender passes the id it wants, and the frame produced by this call carries it.
- *
- * ### Format
- *
- * The `MediaFormat` reproduces GMS's `VideoSource`, which is the configuration real Chromecast
- * firmware sees from every Android phone: CBR, no B-frames, a 60-second I-frame interval (Cast
- * re-syncs on PLI rather than on a cadence), `repeat-previous-frame-after` so a static screen
- * keeps the stream alive, and in-band SPS/PPS on every IDR. Two things GMS does not set are added
- * because they measurably help a low-latency mirror and are harmless when unsupported: `priority`
- * (realtime) and, on API 30+, `latency`.
+ * The `MediaFormat` reproduces GMS's `VideoSource` (CBR, no B-frames, 60 s I-frame interval since
+ * Cast re-syncs on PLI, `repeat-previous-frame-after` to keep a static screen alive, in-band
+ * SPS/PPS on IDRs), plus `priority` (realtime) and API 30+ `latency` for low-latency mirroring.
  *
  * @param codecName the codec as named in the OFFER: `h264`, `vp8` or `vp9`.
- * @param width encode width in pixels; must be even.
- * @param height encode height in pixels; must be even.
- * @param initialBitRate target bitrate in bits per second.
- * @param frameRate target frame rate in frames per second.
- * @param keyFrameIntervalSeconds `i-frame-interval`.
- * @param rtpTimebase the negotiated stream's RTP timebase, 90000 for video.
  * @param errorRecoveryMode the OFFER's `errorRecoveryMode`, forwarded to the encoder as GMS does.
  */
 class VideoEncoderFrameSource(
@@ -106,12 +81,7 @@ class VideoEncoderFrameSource(
     private var currentBitRate = initialBitRate
     private var basePresentationUs = Long.MIN_VALUE
     private var lastRtpTimestamp = -1L
-    /**
-     * The id of the most recent key frame, or [FrameIds.LEADER] when none has been emitted yet.
-     *
-     * The sentinel must not be a usable frame id: the first frame of a stream is
-     * [FrameIds.FIRST] == 0, so 0 cannot double as "no key frame yet".
-     */
+    /** Most recent key frame id, or [FrameIds.LEADER] (not 0, which is a valid first frame id). */
     private var lastKeyFrameId = FrameIds.LEADER
     private var lastKeyFrameRequestMs = 0L
 
@@ -150,11 +120,9 @@ class VideoEncoderFrameSource(
     /**
      * Drains the encoder until a sendable frame appears or [timeoutMs] elapses.
      *
-     * Buffers that must never reach the wire are consumed here rather than returned:
-     * `BUFFER_FLAG_CODEC_CONFIG` (cached as CSD, then dropped — Cast has no config channel), any
-     * delta frame before the first key frame (GMS drops these too, and a receiver cannot decode
-     * them), and any frame whose RTP timestamp would not be strictly greater than its
-     * predecessor's, which `MediaCodec` can produce on a completely static screen.
+     * Drops buffers that must never reach the wire: `BUFFER_FLAG_CODEC_CONFIG` (cached as CSD;
+     * Cast has no config channel), deltas before the first key frame, and non-increasing RTP
+     * timestamps (MediaCodec emits those on a static screen).
      */
     override fun nextFrame(timeoutMs: Long, nextFrameId: Int): EncodedFrame? {
         val deadlineNs = System.nanoTime() + timeoutMs * 1_000_000L
@@ -163,8 +131,7 @@ class VideoEncoderFrameSource(
             val index = try {
                 codec.dequeueOutputBuffer(bufferInfo, remainingUs)
             } catch (e: MediaCodec.CodecException) {
-                // CodecException extends IllegalStateException, so it has to be caught first to
-                // get at diagnosticInfo, which is the only useful part of a codec failure.
+                // Catch before IllegalStateException to reach diagnosticInfo, the useful part.
                 if (closed) return null
                 throw IllegalStateException("video encoder failed: ${e.diagnosticInfo}", e)
             } catch (e: IllegalStateException) {
@@ -195,21 +162,19 @@ class VideoEncoderFrameSource(
     /**
      * The core's key-frame request, from the pump thread.
      *
-     * The core calls this on every pump iteration for as long as the sender needs a key frame,
-     * which is either the very first frame or a PLI/checkpoint-stall recovery, so it is reported
-     * as [KeyFrameReason.RECEIVER] (or [KeyFrameReason.INITIAL] before the first key frame).
+     * Called every pump iteration while a key frame is needed (first frame, PLI or checkpoint
+     * stall); reported as [KeyFrameReason.RECEIVER] unless no key frame has been emitted yet.
      */
     override fun requestKeyFrame() = requestKeyFrame(KeyFrameReason.RECEIVER)
 
     /**
      * Asks the encoder for an IDR, at most once per second, recording why.
      *
-     * Rate limiting is not optional — the pump calls the receiver path ~10 times a second while a
-     * key frame is outstanding, and without the limit the encoder would emit nothing but key
-     * frames. GMS uses the same one-per-second limit. A request that is actually issued is logged
-     * and counted; a rate-limited one is dropped silently.
+     * The pump calls the receiver path ~10 times a second while a key frame is outstanding, so
+     * without the limit the encoder would emit only key frames (GMS uses the same 1/s limit).
+     * Issued requests are logged and counted; rate-limited ones are dropped silently.
      *
-     * @param reason the trigger, for the diagnostics log. [KeyFrameReason.RECEIVER] is reported as
+     * @param reason the trigger, for diagnostics; [KeyFrameReason.RECEIVER] is reported as
      *   [KeyFrameReason.INITIAL] until the first key frame has been emitted.
      */
     fun requestKeyFrame(reason: KeyFrameReason) {
@@ -236,11 +201,8 @@ class VideoEncoderFrameSource(
         EncodeSnapshot(framesEmitted, keyFramesEmitted, bytesEmitted, keyFrameRequestsIssued)
 
     /**
-     * Retargets the encoder's bitrate.
-     *
-     * The core never calls this itself — it exposes congestion through `SenderStats` instead — so
-     * the cast session service drives it from a GMS-style
-     * [BitrateSuggestor][app.castmirror.core.cast.streaming.BitrateSuggestor].
+     * Retargets the encoder's bitrate. The session service drives this from a GMS-style bitrate
+     * controller; the core only exposes congestion through `SenderStats`.
      */
     override fun requestBitrate(bitsPerSecond: Int) {
         val clamped = bitsPerSecond.coerceAtLeast(MIN_BITRATE_BPS)
@@ -252,9 +214,8 @@ class VideoEncoderFrameSource(
     /**
      * Stops and releases the encoder. Idempotent.
      *
-     * The core closes frame sources from its teardown path while the pump thread may still be
-     * blocked inside [nextFrame], so [closed] is set first: the pump either sees it at the top of
-     * its loop or catches the `IllegalStateException` the release provokes and returns `null`.
+     * Teardown may run while the pump is blocked in [nextFrame], so [closed] is set first: the
+     * pump either sees it or catches the `IllegalStateException` the release provokes.
      */
     override fun close() {
         if (closed) return
@@ -269,12 +230,7 @@ class VideoEncoderFrameSource(
 
     // ---- output handling --------------------------------------------------------------------
 
-    /**
-     * Turns one dequeued output buffer into a frame, or consumes it and returns `null`.
-     *
-     * @param index the buffer index from `dequeueOutputBuffer`.
-     * @param nextFrameId the id the sender requires on the frame produced.
-     */
+    /** Turns one dequeued output buffer into a frame, or consumes it and returns `null`. */
     private fun consumeOutputBuffer(index: Int, nextFrameId: Int): EncodedFrame? {
         val flags = bufferInfo.flags
         val size = bufferInfo.size
@@ -297,7 +253,7 @@ class VideoEncoderFrameSource(
 
         val isKeyFrame = (flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
         if (!isKeyFrame && lastKeyFrameId == FrameIds.LEADER) {
-            // A receiver has nothing to decode against yet. GMS logs "Dropping non-keyframes."
+            // Receiver has nothing to decode against yet (GMS drops these too).
             releaseOutputBuffer(index)
             return null
         }
@@ -311,11 +267,8 @@ class VideoEncoderFrameSource(
         if (basePresentationUs == Long.MIN_VALUE) basePresentationUs = presentationUs
         var rtpTimestamp = RtpTime.ticksFromMicros(presentationUs - basePresentationUs, rtpTimebase)
         if (rtpTimestamp <= lastRtpTimestamp) {
-            // libcast CHECKs strict monotonicity. A dropped-because-equal timestamp used to be the
-            // rule here, but discarding an already-encoded frame breaks the H.264 reference chain
-            // (the next P-frame would reference content the receiver never got). This is a real
-            // encoded frame, so nudge its timestamp one tick past the last instead of dropping it —
-            // ~11 µs at 90 kHz, imperceptible — and keep the chain intact.
+            // libcast CHECKs strict monotonicity, but dropping an already-encoded frame breaks the
+            // H.264 reference chain. Nudge one tick (~11 µs at 90 kHz) instead.
             rtpTimestamp = lastRtpTimestamp + 1
         }
         lastRtpTimestamp = rtpTimestamp
@@ -329,14 +282,9 @@ class VideoEncoderFrameSource(
         return EncodedFrame(
             frameId = nextFrameId,
             isKeyFrame = isKeyFrame,
-            // A delta frame references its IMMEDIATE predecessor (frameId - 1), a key frame itself.
-            // This is openscreen's own default and the truthful dependency for the linear, no-B-frame
-            // P-frame chain this encoder produces. It also makes any missing frame VISIBLE to the
-            // receiver's dependency tracking — so a real gap triggers a heal — rather than GMS's
-            // "reference the last key frame", which only stays correct because GMS never drops a
-            // frame and hides gaps behind renumbering (the datamosh mechanism seen on device). Since
-            // this sender now transmits every encoded frame in order, the predecessor is always
-            // present and decode is exact.
+            // Delta references its immediate predecessor (frameId - 1), key references itself:
+            // openscreen's default for this linear no-B-frame chain. Unlike GMS's "last key frame"
+            // reference, this makes a missing frame visible to dependency tracking.
             referencedFrameId = if (isKeyFrame) nextFrameId else nextFrameId - 1,
             rtpTimestamp = rtpTimestamp,
             data = payload,
@@ -347,10 +295,8 @@ class VideoEncoderFrameSource(
     /**
      * Ensures an H.264 access unit is Annex-B and that an IDR carries its SPS/PPS in band.
      *
-     * The first key frame is inspected explicitly: if `prepend-sps-pps-to-idr-frames` was accepted
-     * at configure time but the encoder ignored it — which some vendor encoders do silently — the
-     * absence of an SPS NAL is detected here and manual prepending is switched on for the rest of
-     * the session.
+     * Inspects the first key frame: if `prepend-sps-pps-to-idr-frames` was accepted but the vendor
+     * encoder ignored it (no SPS NAL), manual prepending is enabled for the rest of the session.
      */
     private fun prepareH264(payload: ByteArray, isKeyFrame: Boolean): ByteArray {
         val annexB = AnnexB.toAnnexB(payload)
@@ -429,17 +375,11 @@ class VideoEncoderFrameSource(
     /**
      * Configures the encoder, degrading the format until one is accepted.
      *
-     * The tiers are ordered by how much is being asked for, and each drops the keys most likely to
-     * be the cause:
-     *
-     *  1. everything — GMS's vendor keys, `profile`/`level` matching what the OFFER advertises,
-     *     low-latency hints and the prepend flag;
-     *  2. no vendor keys and no `profile`/`level`, which is exactly GMS's own format, the one
-     *     known to work on every Android encoder Google ships against;
-     *  3. additionally without `prepend-sps-pps-to-idr-frames`, the fallback GMS itself
-     *     implements with a `try`/`catch` — CSD is then prepended by hand in [prepareH264].
-     *
-     * A failed `configure` leaves a `MediaCodec` unusable, so each tier gets a fresh instance.
+     * Tiers drop the keys most likely to be rejected: 1. everything (vendor keys, profile/level,
+     * low-latency hints, prepend flag); 2. GMS's own format without vendor keys or profile/level;
+     * 3. without `prepend-sps-pps-to-idr-frames` too (CSD is then prepended manually in
+     * [prepareH264]). A failed `configure` leaves a `MediaCodec` unusable, so each tier gets a
+     * fresh instance.
      */
     private fun configureWithFallbacks(): Pair<MediaCodec, Configuration> {
         val tiers = listOf(
@@ -473,11 +413,10 @@ class VideoEncoderFrameSource(
         format.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
         format.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, keyFrameIntervalSeconds)
-        // Cast's frame model is a linear chain of referencedFrameId; out-of-order decode is not
-        // representable, so B-frames are not merely undesirable but unsendable.
+        // Cast's frame model is a linear chain; B-frames are unsendable.
         format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-        // A static screen produces no new frames at all. Repeating the last one keeps RTP flowing
-        // so the receiver's 15-second media timeout never fires.
+        // Static screens produce no frames; repeating the last keeps RTP flowing and avoids the
+        // receiver's 15 s media timeout.
         format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, REPEAT_PREVIOUS_FRAME_AFTER_US)
         format.setInteger(KEY_MAX_PTS_GAP_TO_ENCODER, MAX_PTS_GAP_US)
         format.setFloat(KEY_MAX_FPS_TO_ENCODER, frameRate.toFloat())
@@ -492,15 +431,14 @@ class VideoEncoderFrameSource(
             errorRecoveryMode?.takeIf { it.isNotEmpty() }
                 ?.let { format.setString(KEY_ERROR_RECOVERY_MODE, it) }
             format.setInteger(KEY_USE_INTRA_MACROBLOCK_CYCLIC_MODE, 0)
-            // Cast receivers expect limited-range BT.709 SDR. Tagging it
-            // explicitly keeps the color conversion and SPS VUI consistent;
-            // the "gms"/"minimal" fallback tiers omit these optional keys.
+            // Cast receivers expect limited-range BT.709 SDR; explicit tags keep conversion and
+            // SPS VUI consistent. Fallback tiers omit these optional keys.
             format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
             format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
             format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
             if (isH264) {
-                // Advertised in the OFFER as profile "main" / level "4" like
-                // GMS; the stream is Main/CABAC. Level 4.2 covers 1080p60.
+                // Advertised in the OFFER as profile "main" / level "4" like GMS; Main/CABAC,
+                // level 4.2 covers 1080p60.
                 format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileMain)
                 format.setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel42)
             }
@@ -509,11 +447,7 @@ class VideoEncoderFrameSource(
     }
 
     companion object {
-        /**
-         * Maps an OFFER codec name to an Android MIME type, following GMS's `goxg.a`.
-         *
-         * @throws IllegalArgumentException for a codec this app cannot encode.
-         */
+        /** Maps an OFFER codec name to an Android MIME type (GMS's `goxg.a`); throws if unsupported. */
         fun mimeFor(codecName: String): String = when (codecName.lowercase()) {
             "h264" -> MediaFormat.MIMETYPE_VIDEO_AVC
             "vp8" -> MediaFormat.MIMETYPE_VIDEO_VP8
@@ -534,10 +468,7 @@ class VideoEncoderFrameSource(
         /** `MediaFormat` key GMS sets alongside the frame rate; no public constant exists. */
         const val KEY_MAX_FPS_TO_ENCODER = "max-fps-to-encoder"
 
-        /**
-         * `MediaFormat` key bounding how far apart two input timestamps may be before the encoder
-         * treats the gap as a discontinuity. GMS sets it; there is no public constant.
-         */
+        /** `MediaFormat` key bounding input timestamp gaps before the encoder sees a discontinuity. */
         const val KEY_MAX_PTS_GAP_TO_ENCODER = "max-pts-gap-to-encoder"
 
         /** Vendor key GMS forwards from the OFFER's `errorRecoveryMode`. */

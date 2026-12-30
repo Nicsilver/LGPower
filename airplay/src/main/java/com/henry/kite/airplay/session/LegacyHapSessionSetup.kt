@@ -18,15 +18,10 @@ import java.util.UUID
 import kotlin.random.Random
 
 /**
- * SETUP sequence for encrypted HAP receivers that omit FairPlay and speak the
- * legacy media-first dialect (doubletake's Samsung/LG profile).
- *
- * Pair-verify supplies the media encryption key, so there is no `/fp-setup`.
- * The audio SETUP creates the session (session fields plus the type-96
- * descriptor), the video SETUP attaches the ChaCha video stream, and RECORD
- * starts the session. This is the FairPlay-free analogue of
- * [ModernSessionSetup]; macOS-class receivers still use that class because
- * they accept the control-first descriptor-only dialect.
+ * SETUP sequence for encrypted HAP receivers that omit FairPlay and use the legacy media-first
+ * dialect (doubletake's Samsung/LG profile). Pair-verify supplies the media key (no `/fp-setup`):
+ * audio SETUP creates the session with the type-96 descriptor, video SETUP attaches the ChaCha
+ * stream, RECORD starts it. macOS-class receivers use [ModernSessionSetup] instead.
  */
 internal class LegacyHapSessionSetup(
     private val client: RtspClient,
@@ -48,8 +43,7 @@ internal class LegacyHapSessionSetup(
         val volume: ReceiverVolumeControl?,
     )
 
-    // Sequential SETUP handshake; splitting it would scatter the socket and
-    // stream ownership it threads through.
+    // Sequential SETUP handshake; splitting would scatter the socket and stream ownership.
     @Suppress("LongMethod", "ThrowsCount")
     suspend fun setup(
         pairing: PairingCredentials,
@@ -70,10 +64,8 @@ internal class LegacyHapSessionSetup(
         var eventChannel: EventChannel? = null
 
         try {
-            // Doubletake starts with a control-first probe and switches to the
-            // legacy media-first dialect on a 400-class rejection. Samsung/LG
-            // implementations differ by firmware, so negotiate instead of
-            // assuming the setup order from the feature mask.
+            // Doubletake probes control-first and switches to media-first on a 400-class
+            // rejection; Samsung/LG firmwares differ, so negotiate rather than assume.
             val controlResponse = client.send(
                 ModernSetupRequests.modernSessionSetup(
                     deviceId = senderId,
@@ -180,8 +172,7 @@ internal class LegacyHapSessionSetup(
                     .requireSuccess("RECORD")
             }
 
-            // Real senders set the receiver volume after RECORD; a refusal here
-            // must not tear down an accepted media session.
+            // Real senders set receiver volume after RECORD; refusal must not tear down media.
             val volume = setupVolume(audioUri)
 
             val sender = ModernAudioStream(

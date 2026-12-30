@@ -6,24 +6,14 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Encrypts one audio RTP payload with AES-128-CBC.
- *
- * The rules differ from the video stream's CTR in three ways, all read off
- * UxPlay's `raop_buffer_decrypt`:
- *
- *  - Only whole 16-byte blocks are encrypted; the trailing remainder of the
- *    payload travels in the clear.
- *  - The IV resets for every packet, so packets stay independent and a lost one
- *    costs nothing but itself.
- *  - The 12-byte RTP header is never encrypted.
- *
- * Key and IV are the FairPlay `aeskey` and the `eiv` sent in the first SETUP.
+ * Encrypts one audio RTP payload with AES-128-CBC. Unlike video's CTR (UxPlay
+ * `raop_buffer_decrypt`): only whole 16-byte blocks are encrypted (a trailing remainder travels in
+ * the clear), the IV resets per packet so lost packets are independent, and the 12-byte RTP header
+ * is never encrypted. Key and IV are FairPlay `aeskey` and the SETUP `eiv`.
  */
 class AudioCipher(key: ByteArray, iv: ByteArray) {
 
-    // Frozen copies taken at construction. The field reads in [encrypt] should
-    // be exactly what this constructor validated — a device stack once showed
-    // a null IV here, so the copies also rule out any mutated-field weirdness.
+    // Frozen copies: exactly what the constructor validated, ruling out mutated-field weirdness.
     private val keyCopy: ByteArray = key.copyOf()
     private val ivCopy: ByteArray = iv.copyOf()
 
@@ -34,10 +24,8 @@ class AudioCipher(key: ByteArray, iv: ByteArray) {
     }
 
     /**
-     * Returns the payload with its block-aligned prefix encrypted.
-     *
-     * A fresh Cipher per packet is what makes the per-packet IV reset explicit;
-     * at one packet per ELD frame the allocation is not worth optimising away.
+     * Returns the payload with its block-aligned prefix encrypted. A fresh Cipher per packet makes
+     * the IV reset explicit; once per ELD frame, allocation is not worth optimising away.
      */
     fun encrypt(payload: ByteArray): ByteArray {
         val alignedLength = payload.size / AES_BLOCK_BYTES * AES_BLOCK_BYTES

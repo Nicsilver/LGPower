@@ -6,19 +6,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 
 /**
- * Ordered AAC-ELD encoder pipeline for one AirPlay cast.
- *
- * Candidates are tried in selection order (verified hardware MediaCodec ELD,
- * then the bundled software FDK encoder, then a verified software MediaCodec
- * ELD if FDK is unavailable). A candidate that throws while opening or before
- * producing its first non-config audio frame — for example a vendor encoder
- * that fails `configure`/`start` at runtime, or one whose runtime CSD is not
- * AirPlay's 480-sample config — is abandoned and the next candidate starts.
- *
- * Once a candidate has emitted a real audio frame it is the active path: later
- * failures propagate to the caller instead of switching encoders mid-stream.
- * If every candidate fails the last error is rethrown so the cast can continue
- * video-only. ALAC is never a fallback.
+ * Ordered AAC-ELD encoder pipeline for one AirPlay cast. Candidates are tried in order (verified
+ * hardware MediaCodec ELD, bundled FDK, verified software MediaCodec ELD). One that throws while
+ * opening or before producing its first real frame (failed start, wrong 480-sample CSD) is
+ * abandoned for the next. Once a candidate emits a frame it is the active path; later failures
+ * propagate rather than switching encoders mid-stream. If all fail, the last error is rethrown so
+ * the cast continues video-only. ALAC is never a fallback.
  */
 class AirPlayEldAudioSource(
     private val candidates: List<Candidate>,

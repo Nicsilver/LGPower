@@ -26,24 +26,23 @@ While casting, the phone's volume keys control the TV and the phone's media stre
 
 ## Which connection should I use?
 
-- **AirPlay** — default, lowest latency, sharpest picture, full-range BT.709 colour. Best for everyday mirroring and video. Needs a one-time TV code.
-- **LG Cast** — almost as fast as AirPlay and needs no AirPlay code. LG-only; no 4K/HDR; the 6 Mbps default is the safest on Wi-Fi because appcasting does not retransmit lost UDP packets.
-- **Chromecast** — no pairing prompt, but the TV's built-in receiver adds about half a second of video delay and tops out at 1080p60. Fine for slides, photos and casual viewing.
+- **AirPlay**: default, lowest latency, sharpest picture, full-range BT.709 colour. Best for everyday mirroring and video. Needs a one-time TV code.
+- **LG Cast**: almost as fast as AirPlay and needs no AirPlay code. LG-only; no 4K/HDR; the 6 Mbps default is the safest on Wi-Fi because appcasting does not retransmit lost UDP packets.
+- **Chromecast**: no pairing prompt, but the TV's built-in receiver adds about half a second of video delay and tops out at 1080p60. Fine for slides, photos and casual viewing.
 
 If the TV asks for an AirPlay code on every cast, check the TV's AirPlay **Require code** setting (it may be set to *every time*) or re-pair.
 
 ## Network and VPN tips
 
-- **Same network**: phone and TV on the same Wi-Fi/LAN. A TV on the phone's hotspot works. Guest networks and AP/client isolation block phone-to-TV traffic.
 - **Secure VPN**: Android blocks apps from binding casting sockets to Wi-Fi behind a non-bypassable VPN. Exempt LG Power in your VPN app's bypass/split-tunnelling list (or use a bypassable VPN). This also helps automatic TV discovery and LG Cast stability.
-- **Across VLANs**: casting uses unicast connections to the TV's saved IP — AirPlay TCP 7000, Chromecast TCP 8009, LG Cast/SSAP TCP 3001, plus the media ports negotiated with the TV. The router must allow phone-to-TV traffic and the TV's replies. Discovery (mDNS/SSDP) is only needed to find the TV; if it can't, add the TV with **Enter IP address manually**.
+- **VLANs and routing**: phone and TV do not need to be on the same Wi-Fi/LAN. Casting uses unicast connections to the TV's saved IP: AirPlay TCP 7000, Chromecast TCP 8009, LG Cast/SSAP TCP 3001, plus the media ports negotiated with the TV. The router must allow phone-to-TV traffic and the TV's replies. Discovery (mDNS/SSDP) is only needed to find the TV; if it can't, add the TV with **Enter IP address manually**. Guest networks and AP/client isolation block phone-to-TV traffic.
 - **System screen mirroring** (the row below Start casting) opens your phone's own Cast/Miracast screen. That session is run by the phone. Miracast is Wi-Fi Direct and usually cannot cross VLANs.
 
 ## Audio, mute and fallbacks
 
 - **Playback capture limits**: Android's `AudioPlaybackCapture` only receives media/game audio from apps that allow it. Apps can opt out, and DRM-protected audio and calls are not captured; video continues while the status says `audio: silent`. The phone's microphone is never recorded.
 - **If an app blocks capture**: use the app's own Cast button (for example YouTube, which gives native 4K TV playback and full audio), turn off **Mute phone media** to hear it on the phone, or use **System screen mirroring**.
-- **Phone still plays sound?** Android is blocking the mute/volume write on that phone (seen on some Vivo/OriginOS builds). Disconnect Bluetooth/A2DP headsets and grant the Shizuku fallback: open **Logs & diagnostics**, turn on **System logs (Shizuku)** once, and allow the Shizuku app. If the fallback is unavailable, the Cast screen says `phone sound on — mute blocked`.
+- **Phone still plays sound?** Android is blocking the mute/volume write on that phone (seen on some Vivo/OriginOS builds). Disconnect Bluetooth/A2DP headsets and grant the Shizuku fallback: open **Logs & diagnostics**, turn on **System logs (Shizuku)** once, and allow the Shizuku app. If the fallback is unavailable, the Cast screen says `phone sound on (mute blocked)`.
 - **Live audio indicator**: `audio: live` means app audio is reaching the encoder; `audio: silent` means the source app blocked capture; `audio: unavailable` means capture failed or permission was denied.
 
 ## Known limits
@@ -58,7 +57,7 @@ If the TV asks for an AirPlay code on every cast, check the TV's AirPlay **Requi
 
 | Symptom | Try |
 |---|---|
-| TV not listed | Same Wi-Fi/LAN, disable AP isolation, exempt LG Power from VPN, or enter the TV's IP manually. |
+| TV not listed | Check VLAN routing and AP/client isolation, exempt LG Power from VPN, or enter the TV's IP manually. |
 | AirPlay stays on "Connecting" | Check the TV's AirPlay receiver is enabled and the phone can reach the TV on TCP 7000. |
 | LG Cast has no picture or artifacts | Accept the TV prompt, lower the LG Cast quality tier, move closer to the router, or use AirPlay. |
 | Sound comes from the phone, not the TV | Check `audio:` in the status line; turn off *Mute phone media* to confirm the app can be heard; grant Shizuku fallback for mute; disconnect Bluetooth headsets. |

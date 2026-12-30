@@ -32,11 +32,8 @@ data class Resolution(
     val height: Int,
 ) {
     /**
-     * Serializes to `{"width":W,"height":H}`, or `{"height":H,"width":W}` when [heightFirst].
-     *
-     * Key order is cosmetic — receivers parse by name — but GMS's Kotlin `Resolution` declares
-     * `height` first and Gson follows declaration order, so height-first reproduces the observed
-     * template exactly.
+     * Serializes to `{"width":W,"height":H}`, or height-first when [heightFirst] (GMS's Kotlin
+     * `Resolution` declares `height` first and Gson follows declaration order; cosmetic only).
      */
     fun toJson(heightFirst: Boolean = false): Json.Obj = jsonObj {
         if (heightFirst) { put("height", height); put("width", width) }
@@ -61,32 +58,18 @@ data class Resolution(
 /**
  * The fields every OFFER stream carries, audio or video.
  *
- * @property index identifier; must start at 0 and increase by exactly 1 across the offer.
- *   The ANSWER's `sendIndexes` refers to these.
- * @property type audio or video.
- * @property codecName `opus`/`aac` or `h264`/`vp8`/`vp9`/`hevc`/`av1`. An unknown codec causes
- *   the receiver to drop *that stream only*, which is why offering several codecs is free.
- * @property codecParameter RFC 6381 codec string. Prefix-validated against [codecName]; a
- *   mismatch is a hard error for the *whole* offer, so the default is the always-safe `""`.
- *   Omitted entirely by the GMS profile.
- * @property rtpPayloadType see [RtpPayloadTypes].
- * @property ssrc this stream's sender SSRC; must be unique across the offer.
- * @property targetDelayMs end-to-end playout delay. Out-of-range values are silently replaced
- *   with 400 by the receiver rather than rejected.
- * @property storeTimeMs GMS emits this alongside `targetDelay` and always equal to it. It does
- *   not exist in openscreen at all. `null` omits the key.
- * @property channels 2 for audio, 1 for video by convention. GMS omits it on video streams.
- * @property aesKey exactly 16 bytes, emitted as 32 lower-case hex digits.
- * @property aesIvMask exactly 16 bytes, emitted as 32 lower-case hex digits.
- * @property rtpTimebase denominator of `timeBase`; 90000 for video, the sample rate for audio.
- * @property errorRecoveryMode `""` leaves the receiver on its `castv2` default; GMS states
- *   `"castv2"` explicitly. `castv2` means the receiver may not drop a video packet and there is
- *   no intra-refresh after the first key frame.
- * @property receiverRtcpEventLog ask the receiver to send RTCP event logs.
- * @property receiverRtcpDscp DSCP the receiver should mark its RTCP with. Must be in `[0,63]`
- *   and **identical across every stream in the offer** or the offer is rejected. GMS omits it
- *   entirely, which sidesteps that hazard.
- * @property rtpExtensions sender-supported RTP extensions. Emitted only when non-empty.
+ * @property index 0-based, increasing by exactly 1; the ANSWER's `sendIndexes` refers to these.
+ * @property codecName unknown codecs drop only that stream, so offering several codecs is free.
+ * @property codecParameter RFC 6381 string prefix-checked against [codecName]; a mismatch is a
+ *   hard error for the whole offer, so the default is the safe `""`. Omitted by GMS.
+ * @property ssrc must be unique across the offer.
+ * @property targetDelayMs out-of-range values are silently replaced with 400 receiver-side.
+ * @property storeTimeMs GMS emits this equal to `targetDelay`; absent from openscreen.
+ * @property aesKey / @property aesIvMask 16 bytes each, as 32 lower-case hex digits.
+ * @property errorRecoveryMode `""` leaves `castv2` default; GMS states `"castv2"` explicitly
+ *   (receiver may not drop a video packet; no intra-refresh after the first key frame).
+ * @property receiverRtcpDscp in `[0,63]` and **identical across every stream** or the offer is
+ *   rejected; GMS omits the key entirely.
  */
 data class StreamCommon(
     val index: Int,
@@ -220,10 +203,8 @@ sealed class OfferStream {
 /**
  * An `audio_source` stream.
  *
- * @property bitRate average bits/second. Required by the receiver's parser; a missing or
- *   non-integer value is a hard error. Both dialects send 128000.
- * @property sampleRate emitted by GMS as an explicit key (48000); openscreen conveys it only
- *   through `timeBase`. `null` omits the key.
+ * @property bitRate average bits/s; required integer (both dialects send 128000).
+ * @property sampleRate GMS emits it explicitly (48000); openscreen conveys it via `timeBase`.
  */
 data class AudioOfferStream(
     override val common: StreamCommon,
@@ -251,16 +232,12 @@ data class AudioOfferStream(
 /**
  * A `video_source` stream.
  *
- * @property maxFrameRate rational frame rate as text: `"30"` or `"60000/1001"`.
- * @property maxBitRate maximum bits/second. Absent on the wire defaults to `4 << 20` receiver-side.
- * @property resolutions sender-supported resolutions; libcast's own sender requires at least one,
- *   each at least 320x240.
- * @property profile `""` for openscreen, `"main"` for GMS (which sends it even for VP9, where it
- *   is nominally meaningless).
- * @property level `""` for openscreen, `"4"` for GMS.
- * @property protection emitted as `""` by openscreen; omitted by GMS.
- * @property intraRefreshEnable GMS-only boolean, `!("castv2" == errorRecoveryMode)`, so false in
- *   practice. `null` omits the key.
+ * @property maxFrameRate rational text: `"30"` or `"60000/1001"`.
+ * @property maxBitRate absent on the wire defaults to `4 << 20` receiver-side.
+ * @property resolutions at least one, each >= 320x240.
+ * @property profile `""` openscreen, `"main"` GMS; @property level `""` openscreen, `"4"` GMS.
+ * @property protection `""` openscreen, omitted by GMS.
+ * @property intraRefreshEnable GMS-only, `!("castv2" == errorRecoveryMode)`; `null` omits it.
  */
 data class VideoOfferStream(
     override val common: StreamCommon,
@@ -304,11 +281,9 @@ data class VideoOfferStream(
 /**
  * The body of an `OFFER` message.
  *
- * @property streams every offered stream, audio first then video, with `index` starting at 0 and
- *   increasing by exactly 1.
- * @property profile which dialect to serialize in.
- * @property castMode always `"mirroring"` for a screen-mirroring sender. (`"remoting"` requires
- *   exactly one audio *and* one video stream and is a different feature entirely.)
+ * @property streams audio first then video, `index` starting at 0 and increasing by 1.
+ * @property castMode `"mirroring"` for screen mirroring (`"remoting"` needs one audio and one
+ *   video stream and is a different feature).
  */
 data class Offer(
     val streams: List<OfferStream>,
@@ -345,9 +320,6 @@ data class Offer(
     /** The stream at OFFER `index` [i], or `null`. */
     fun streamAtIndex(i: Int): OfferStream? = streams.firstOrNull { it.common.index == i }
 
-    /** The first video stream, or `null` for an audio-only offer. */
-    fun firstVideoStream(): VideoOfferStream? = streams.filterIsInstance<VideoOfferStream>().firstOrNull()
-
     companion object {
         /** The only `castMode` a mirroring sender ever sends. */
         const val CAST_MODE_MIRRORING = "mirroring"
@@ -361,13 +333,8 @@ data class Offer(
         fun randomKeyBytes(): ByteArray = ByteArray(16).also { random.nextBytes(it) }
 
         /**
-         * Generates an SSRC in the priority range appropriate for the stream kind.
-         *
-         * Audio uses the "higher priority" range `[1, 50000]` and video the "normal priority"
-         * range `[50001, 100000]`; the packet router sorts senders by SSRC so audio packets go
-         * out before video within a burst.
-         *
-         * @param exclude already-allocated SSRCs to avoid.
+         * Generates an SSRC in the priority range for the stream kind: audio `[1, 50000]`,
+         * video `[50001, 100000]`. The packet router sorts by SSRC so audio goes first in a burst.
          */
         fun generateSsrc(audio: Boolean, exclude: Set<Long> = emptySet()): Long {
             val range = if (audio) StreamingConstants.AUDIO_SSRC_RANGE else StreamingConstants.VIDEO_SSRC_RANGE
@@ -387,33 +354,22 @@ data class Offer(
 }
 
 /**
- * Builds the OFFER for a given [OfferProfile].
- *
- * Audio streams come first and indexes are assigned automatically, so a video-only offer is
- * byte-identical to the audio+video one minus the index-0 stream, with video shifted down to
- * index 0. That matters on GrapheneOS: system audio cannot be captured the way GMS captures it
- * (`REMOTE_SUBMIX` needs `CAPTURE_AUDIO_OUTPUT`, the `AudioPolicy` route needs
- * `MODIFY_AUDIO_ROUTING`, both signature|privileged), so video-only is the realistic default even
- * though GMS always offers audio.
+ * Builds the OFFER for a given [OfferProfile]. Audio streams come first and indexes are assigned
+ * automatically, so a video-only offer is the audio+video one minus index-0, video shifted down.
+ * Video-only is the realistic default because system-audio capture needs privileged routes
+ * (`REMOTE_SUBMIX`/`CAPTURE_AUDIO_OUTPUT`, `AudioPolicy`/`MODIFY_AUDIO_ROUTING`).
  */
 object OfferBuilder {
 
     /**
      * Builds a mirroring offer.
      *
-     * @param profile which dialect to build. Every other parameter defaults from it.
-     * @param videoCodecs video codecs to offer, most-preferred first.
-     * @param audioCodecs audio codecs to offer; empty for a video-only offer.
-     * @param resolutions offered capture resolutions.
-     * @param maxFrameRate rational frame rate string.
-     * @param maxBitRate video bitrate ceiling.
-     * @param audioBitRate audio bitrate.
-     * @param targetDelayMs end-to-end playout delay.
-     * @param androidTvPayloadTypeHack force the Android-TV quirk payload types. Ignored by the
-     *   GMS profile, which always uses them; this is the openscreen profile's runtime fallback.
-     * @param receiverRtcpDscp DSCP to request, or `null` to omit the key entirely.
-     * @param receiverRtcpEventLog whether to request RTCP event logs.
-     * @param aesKey/@param aesIvMask override the generated key material (tests, reproducibility).
+     * @param profile dialect to build; other parameters default from it.
+     * @param audioCodecs empty for a video-only offer.
+     * @param androidTvPayloadTypeHack force the Android-TV quirk payload types (openscreen
+     *   profile's runtime fallback; GMS always uses them).
+     * @param receiverRtcpDscp DSCP to request, or `null` to omit the key.
+     * @param aesKey/@param aesIvMask override generated key material (tests, reproducibility).
      */
     fun build(
         profile: OfferProfile = OfferProfile.DEFAULT,

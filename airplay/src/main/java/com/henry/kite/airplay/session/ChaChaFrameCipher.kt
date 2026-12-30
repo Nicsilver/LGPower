@@ -41,7 +41,5 @@ class ChaChaFrameCipher(sharedSecret: ByteArray, streamConnectionId: Long) {
     companion object {
         private const val INFO = "DataStream-Output-Encryption-Key"
 
-        /** PTP timeline for the header's [40:48] field: the receiver's ClockID. */
-        fun dataStreamSaltPreview(streamConnectionId: Long): String = "DataStream-Salt$streamConnectionId"
     }
 }

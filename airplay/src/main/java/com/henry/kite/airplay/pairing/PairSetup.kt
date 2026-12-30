@@ -9,26 +9,17 @@ import com.henry.kite.airplay.crypto.Srp6aClient
 import java.util.UUID
 
 /**
- * HAP pair-setup, the one-time exchange that trades the PIN on the receiver's
- * screen for a permanent Ed25519 key pair.
+ * HAP pair-setup, the one-time exchange that trades the receiver's PIN for a permanent Ed25519
+ * key pair. Six messages, three round trips:
  *
- * Six messages, three round trips:
+ *   M1 -> method=PairSetup, state=1        M2 <- salt, server public key B
+ *   M3 -> client public key A, SRP M1      M4 <- SRP proof M2   (PIN goes in M3)
+ *   M5 -> encrypted { our id, Ed25519 key, signature }
+ *   M6 <- encrypted { receiver id, public key, signature }
  *
- *   M1 -> method=PairSetup, state=1
- *   M2 <- salt, server public key B
- *   M3 -> client public key A, SRP proof M1        (PIN goes in here)
- *   M4 <- SRP proof M2
- *   M5 -> encrypted { our id, our Ed25519 public key, our signature }
- *   M6 <- encrypted { receiver id, receiver public key, receiver signature }
- *
- * Usage is two-step because the PIN is not known until the receiver displays it:
- * call [begin], show the PIN prompt, then call [complete].
- *
- * [hkpVersion] selects the X-Apple-HKP generation: type 3 for legacy receivers
- * whose configured password doubles as the SRP secret, type 5 for receivers
- * that display a code — those also require the screen-capture ACL inside M5,
- * which declares our identity is used for screen capture (doubletake:
- * "current receivers reject a screen-capture identity that omits it").
+ * Two-step because the PIN is unknown until displayed: call [begin], prompt, then [complete].
+ * [hkpVersion] selects X-Apple-HKP: type 3 for legacy password receivers, type 5 for receivers
+ * showing a code, which also require the screen-capture ACL inside M5.
  */
 class PairSetup(
     private val transport: PairingTransport,
@@ -42,17 +33,16 @@ class PairSetup(
     private var salt: ByteArray? = null
     private var serverPublicKey: ByteArray? = null
 
-    // The receiver keys its pairing session on this identifier; the same value
-    // must appear in the wire header, the M5 identity TLV, and later
-    // pair-verify (doubletake keeps one PairingID everywhere).
+    // The receiver keys its pairing session on this identifier; it must appear in the wire
+    // header, the M5 identity TLV and later pair-verify (doubletake keeps one PairingID).
     private val pairingHeaders = mapOf(
         "X-Apple-HKP" to hkpVersion,
         "X-Apple-Client-ID" to clientId,
     )
 
     /**
-     * Sends M1 and consumes M2. On most receivers this is what makes the PIN
-     * appear on screen, so it must run before prompting the user.
+     * Sends M1 and consumes M2. On most receivers this makes the PIN appear, so it must run
+     * before prompting the user.
      */
     suspend fun begin() {
         val m1 = Tlv8.builder()
@@ -171,10 +161,8 @@ class PairSetup(
             transport.postTlv(PairingTransport.PAIR_SETUP, request.encode(), pairingHeaders),
         )
         response.error?.let { error ->
-            // M1 carries no credentials, so an Authentication error there can
-            // only mean the receiver is still throttling earlier failures —
-            // macOS runs that clock for about half an hour. Fail fast with
-            // the actionable message instead of a misleading code.
+            // M1 carries no credentials, so Authentication there means the receiver is still
+            // throttling earlier failures (macOS ~30 min); fail fast with the actionable message.
             val throttled = error == TlvError.BACKOFF ||
                 (error == TlvError.AUTHENTICATION && expectedState == STATE_M2)
             throw PairingException(
@@ -220,9 +208,8 @@ class PairSetup(
         const val NONCE_M6 = "PS-Msg06"
 
         /**
-         * OPACK encoding of `{"com.apple.ScreenCapture": true}` — the ACL TLV
-         * value for X-Apple-HKP type 5 pairings. doubletake: "current receivers
-         * reject a screen-capture identity that omits it".
+         * OPACK encoding of `{"com.apple.ScreenCapture": true}` — the ACL TLV value for
+         * X-Apple-HKP type 5; receivers reject a screen-capture identity that omits it.
          */
         val SCREEN_CAPTURE_ACL = byteArrayOf(
             0xe1.toByte(), 0x57,

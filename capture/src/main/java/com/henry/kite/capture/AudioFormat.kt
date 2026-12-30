@@ -4,11 +4,8 @@ import kotlinx.coroutines.flow.Flow
 import java.io.Closeable
 
 /**
- * Encoder settings for the mirrored audio stream.
- *
- * Every AirPlay audio format seen so far runs at 44.1 kHz stereo, and AAC-ELD
- * frames are always 480 samples — the receiver is told as much in the SETUP
- * `spf` field, so these are fixed rather than negotiable.
+ * Encoder settings for mirrored audio. AirPlay audio is 44.1 kHz stereo and AAC-ELD is always 480
+ * samples, fixed by SETUP's `spf` field rather than negotiated.
  */
 data class AudioFormat(
     val sampleRate: Int = SAMPLE_RATE,
@@ -50,14 +47,10 @@ class EncodedAudioFrame(
 )
 
 /**
- * Anything that turns playback capture into [EncodedAudioFrame]s — the
- * MediaCodec AAC-ELD path and the bundled software FDK AAC-ELD path both fit
- * this shape, so the service can hold either behind one field.
+ * Turns playback capture into [EncodedAudioFrame]s (MediaCodec AAC-ELD or bundled FDK), so the
+ * service can hold either behind one field.
  */
 interface AudioFrameSource : Closeable {
-    /**
-     * Emits encoded audio frames. [activity] (when supplied) receives the raw
-     * PCM so the caller can report capture level and silence diagnostics.
-     */
+    /** Emits encoded frames; [activity] receives raw PCM for level/silence diagnostics. */
     fun frames(activity: PlaybackActivity? = null): Flow<EncodedAudioFrame>
 }

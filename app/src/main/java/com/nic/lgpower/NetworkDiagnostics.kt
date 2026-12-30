@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
+import java.io.File
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.text.SimpleDateFormat
@@ -13,13 +14,8 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * Best-effort network context for the logs ZIP.
- *
- * Appcasting (LG Cast) is plain SRTP/UDP with no retransmission, and Chromecast recovers loss
- * with NACK/retransmission. The phone's Wi-Fi link quality and the loss/RTT to the TV are the
- * first things to look at when either shows blocky frames or latency spikes, so the diagnostics
- * ZIP records them next to the cast logs. Nothing here is required for casting and every step
- * degrades to an explanatory line, never an exception.
+ * Best-effort Wi-Fi/ping context for the logs ZIP. Nothing here is required for casting and
+ * every step degrades to an explanatory line, never an exception.
  */
 internal object NetworkDiagnostics {
 
@@ -42,7 +38,7 @@ internal object NetworkDiagnostics {
 
     /** Phone Wi-Fi link details; SSID may be redacted by Android without location permission. */
     @Suppress("DEPRECATION")
-    fun wifiSummary(context: Context): String {
+    private fun wifiSummary(context: Context): String {
         val lines = ArrayList<String>()
         runCatching {
             val wm = context.applicationContext.getSystemService(WifiManager::class.java)
@@ -94,13 +90,11 @@ internal object NetworkDiagnostics {
     }
 
     /**
-     * Runs the platform ping for a few packets. Apps normally can execute /system/bin/ping;
-     * if SELinux denies it (or ping is absent), the failure is reported as data, not thrown.
+     * Runs the platform ping for a few packets. A missing binary or SELinux denial is reported
+     * as data, not thrown.
      */
-    fun pingSummary(tvIp: String, count: Int = 6, timeoutMs: Long = 8_000L): String {
-        val exe = listOf("/system/bin/ping", "/vendor/bin/ping", "ping").firstOrNull { path ->
-            path == "ping" || java.io.File(path).canExecute()
-        } ?: "ping"
+    private fun pingSummary(tvIp: String, count: Int = 6, timeoutMs: Long = 8_000L): String {
+        val exe = listOf("/system/bin/ping", "/vendor/bin/ping").firstOrNull { File(it).canExecute() } ?: "ping"
         val args = listOf(exe, "-c", count.coerceIn(1, 20).toString(), "-W", "1", tvIp)
         var process: Process? = null
         return try {

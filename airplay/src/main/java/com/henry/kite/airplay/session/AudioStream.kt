@@ -11,12 +11,11 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * The UDP socket that carries mirrored audio.
  *
- * Unlike the video channel this is datagram-based and unreliable by design: a
- * lost audio packet is skipped rather than recovered, which is why every frame
- * goes out three times.
+ * Datagram-based and unreliable by design: lost packets are skipped, which is why every frame goes
+ * out three times.
  *
- * Not thread-safe. One sender keeps the sequence numbers and timestamps
- * monotonic, so all sends go through the session's single audio loop.
+ * Not thread-safe: one sender keeps sequence numbers and timestamps monotonic, so all sends go
+ * through the session's single audio loop.
  */
 class AudioStream(
     private val address: InetAddress,
@@ -25,9 +24,8 @@ class AudioStream(
     /** RTP timestamp step — the codec's samples per frame (ALAC: 352). */
     private val samplesPerFrame: Long = SAMPLES_PER_FRAME,
     /**
-     * The receiver's audio control port; clock-sync packets (0xd4) go there.
-     * Without them UxPlay-style receivers cannot map our RTP timestamps onto
-     * wall-clock time and drop every frame as "invalid ntp_time".
+     * Receiver's audio control port for clock-sync packets (0xd4). Without them UxPlay-style
+     * receivers cannot map RTP timestamps onto wall-clock time and drop every frame.
      */
     private val remoteControlPort: Int = 0,
     private val clock: MirrorClock = MirrorClock(),
@@ -44,11 +42,9 @@ class AudioStream(
     private var syncThread: Thread? = null
 
     /**
-     * The two frames sent alongside the newest one.
-     *
-     * AAC-ELD expects each frame three times, in the pattern
-     * `0 / 0 1 / 0 1 2 / 1 2 3 / …` — decoding ELD to PCM triples the sound
-     * frame, and the receiver counts on the repeats to fill it.
+     * The two frames sent alongside the newest one. AAC-ELD expects each frame three times
+     * (`0 / 0 1 / 0 1 2 / 1 2 3 / ...`): decoding ELD to PCM triples the sound frame and the
+     * receiver counts on the repeats.
      */
     private val recentFrames = ArrayDeque<TimedFrame>(FRAME_REPEATS)
 
@@ -67,19 +63,16 @@ class AudioStream(
 
     fun connect() {
         check(socket == null) { "Already connected" }
-        // Unconnected: the receiver may answer from a different source port, and
-        // a connected socket would make those replies unreadable.
+        // Unconnected: the receiver may answer from a different source port.
         socket = DatagramSocket()
         Log.i(TAG, "Audio channel ready, sending to ${address.hostAddress}:$port")
         if (remoteControlPort > 0) startSyncLoop()
     }
 
     /**
-     * One 0xd4 clock-sync per second on the control port, like every real
-     * AirPlay audio sender: `[4:8)` pairs an RTP timestamp with the NTP time
-     * in `[8:16)`, and `[16:20)` is where the stream will be shortly after
-     * (UxPlay: sync_rtp + 77175 for ALAC). Receivers derive audio playout
-     * times entirely from this mapping.
+     * One 0xd4 clock-sync per second on the control port: `[4:8)` pairs an RTP timestamp with the
+     * NTP time in `[8:16)`, and `[16:20)` is where the stream will be shortly after. Receivers
+     * derive audio playout times entirely from this mapping.
      */
     private fun startSyncLoop() {
         syncThread = kotlin.concurrent.thread(name = "kite-audio-sync", isDaemon = true) {
@@ -122,11 +115,8 @@ class AudioStream(
     }
 
     /**
-     * Primes the stream before any audio is encoded.
-     *
-     * The receiver expects a run of 16-byte marker packets while the timeline
-     * settles; they advance the sequence number and timestamp exactly as real
-     * frames do.
+     * Primes the stream before any audio is encoded: the receiver expects a run of 16-byte marker
+     * packets while the timeline settles, advancing sequence number and timestamp like real frames.
      */
     fun sendPrimingPackets(count: Int = PRIMING_PACKETS) {
         repeat(count) {
@@ -183,10 +173,9 @@ class AudioStream(
     }
 
     /**
-     * Collects the cached wire packets for [count] sequence numbers starting at
-     * [startSeq], answering the receiver's control-channel resend request. The
-     * caller (the control server) wraps them in the retransmit header and sends
-     * them back to the request's source address. Runs on the control thread.
+     * Collects cached wire packets for [count] sequence numbers from [startSeq], answering the
+     * receiver's resend request. The control server wraps them in the retransmit header and sends
+     * them to the request's source address. Runs on the control thread.
      */
     fun resend(startSeq: Int, count: Int): List<ByteArray> {
         val found = mutableListOf<ByteArray>()

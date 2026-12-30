@@ -1,32 +1,18 @@
 package com.henry.kite.airplay.session
 
 /**
- * Builds the 12-byte RTP header the audio stream uses.
- *
- * Layout, read off UxPlay's `raop_rtp.c`:
- *
- * ```
- * [0]      0x80
- * [1]      0x60  (payload type 96)
- * [2:3]    sequence number,  big-endian u16
- * [4:7]    RTP timestamp,    big-endian u32
- * [8:11]   zero
- * [12:]    payload, AES-CBC encrypted in whole blocks
- * ```
- *
- * The header itself is never encrypted — the receiver reads the sequence number
- * and timestamp before it decrypts anything.
+ * Builds the 12-byte RTP header the audio stream uses (UxPlay `raop_rtp.c`): `0x80`, `0x60`
+ * (payload type 96), big-endian sequence number and RTP timestamp, SSRC zero, then payload
+ * (AES-CBC encrypted in whole blocks). The header itself is never encrypted — the receiver reads
+ * sequence number and timestamp before decrypting.
  */
 object AudioPacket {
 
     const val HEADER_BYTES = 12
 
     /**
-     * Payload that stands in for audio before the timeline is running.
-     *
-     * UxPlay treats a 16-byte packet whose payload is exactly this marker as
-     * "no data yet" and drops it without decrypting, while still taking the
-     * sequence number and timestamp from the header.
+     * Payload standing in for audio before the timeline runs: a 16-byte packet carrying this marker
+     * is dropped by UxPlay without decrypting, while its sequence number and timestamp still count.
      */
     val NO_DATA_MARKER = byteArrayOf(0x00, 0x68, 0x34, 0x00)
 

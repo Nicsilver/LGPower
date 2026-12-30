@@ -24,34 +24,18 @@ internal data class ShizukuCommandResult(
     val output: String,
     val error: String?,
     val durationMs: Long,
-) {
-    /** True only when the command ran, exited 0, did not time out and printed no known error. */
-    val succeeded: Boolean get() = invoked && !timedOut && exitCode == 0 && error == null
-}
+)
 
 /**
- * Optional Shizuku-backed media-volume control, used only as a fallback by
- * [CastVolumeBridge] when Android/vendor policy ignores our background `AudioManager`
- * calls.
+ * Optional Shizuku-backed media-volume fallback for [CastVolumeBridge]. On some Vivo/OriginOS
+ * builds, background `ADJUST_MUTE`/`setStreamVolume(0)` are no-ops; with Shizuku running and
+ * permitted, the ADB-shell user can still set STREAM_MUSIC (`cmd media_session volume`, then
+ * `input keyevent`). Binds its own [ShizukuShellService] UserService under a distinct tag/process
+ * suffix so it runs alongside the logs exporter. Without Shizuku every call degrades to a clear
+ * `false`/error result.
  *
- * AudioService evidence on some Vivo/OriginOS builds shows that `ADJUST_MUTE` and
- * `setStreamVolume(STREAM_MUSIC, 0)` from our casting service are logged as no-ops while the
- * app is behind another app. LG's own `MirroringVolume` uses the same call, which is why
- * LG Cast mute can fail too. When the user already runs Shizuku and has granted our app its
- * permission (the optional System logs feature asks for it), the ADB-shell user can still
- * set the phone's own media stream: `cmd media_session volume --stream 3 --set N`, with
- * `input keyevent 24/25` as a second fallback.
- *
- * This helper binds its own [ShizukuShellService] UserService under a distinct tag/process
- * suffix (`lgpower-volume` / `volume`) so it can run alongside the logs exporter
- * (`lgpower-shell` / `shell`). It only sends local phone-volume commands; no data leaves the
- * phone. When Shizuku is not running, permission is missing, or the bind fails, every method
- * degrades to a clear `false`/error result and the caller keeps its direct Android fallbacks.
- *
- * Threading: [prepare] and [close] may be called from any thread and never block on the bind.
- * Shizuku delivers [ServiceConnection] callbacks on the main thread. [awaitReady] blocks the
- * calling thread up to its timeout; call it from a background thread (or, for the short
- * restore path, accept a bounded wait).
+ * Threading: [prepare]/[close] are non-blocking and any-thread; Shizuku callbacks arrive on the
+ * main thread; [awaitReady] blocks up to its timeout, so call it off the main thread.
  */
 internal class ShizukuVolume(context: Context) {
 
@@ -67,25 +51,19 @@ internal class ShizukuVolume(context: Context) {
     private var connection: ServiceConnection? = null
     private var connectLatch: CountDownLatch? = null
 
-    /** True when Shizuku is running on a supported version and our app has its permission. */
     fun isAvailable(): Boolean = !closed && runCatching {
         ShizukuLogs.isShizukuRunning() && !ShizukuLogs.isUnsupported() && ShizukuLogs.hasPermission()
     }.getOrDefault(false)
 
-    /**
-     * Starts binding the UserService in the background (non-blocking). Idempotent; safe from
-     * the main thread. The actual Shizuku callbacks arrive on the main looper.
-     */
+    /** Starts binding the UserService in the background. Idempotent and main-thread safe. */
     fun prepare() {
         if (closed || !isAvailable()) return
         startBind()
     }
 
     /**
-     * Waits up to [timeoutMs] for the UserService to connect. Returns true immediately when
-     * already connected, false when Shizuku is unavailable or the bind timed out. Never call
-     * from the main thread unless the bind was already started well in advance: the callback
-     * needs the main looper.
+     * Waits up to [timeoutMs] for the UserService to connect; false when unavailable or timed
+     * out. On the main thread only an already-connected service can be used.
      */
     fun awaitReady(timeoutMs: Long): Boolean {
         if (closed) return false
@@ -93,9 +71,7 @@ internal class ShizukuVolume(context: Context) {
         if (!isAvailable()) return false
         startBind()
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            // Shizuku delivers ServiceConnection callbacks on the main thread. Blocking main
-            // here would prevent the bind from ever completing; a restore running on main can
-            // only use an already-connected service.
+            // Blocking main would prevent the bind callback from ever running.
             lastBindError = "Shizuku shell not connected yet (not waiting on the main thread)"
             return false
         }
@@ -109,11 +85,7 @@ internal class ShizukuVolume(context: Context) {
         }
     }
 
-    /**
-     * Runs [command] as the ADB-shell user through the UserService. Bounded by [timeoutMs];
-     * never throws. Output is capped at [MAX_OUTPUT_BYTES] and returned trimmed (the caller
-     * logs a short excerpt).
-     */
+    /** Runs [command] as the ADB-shell user; bounded by [timeoutMs], never throws, output capped. */
     fun run(command: String, timeoutMs: Int = 2500): ShizukuCommandResult {
         val startedAt = SystemClock.elapsedRealtime()
         fun failed(error: String) = ShizukuCommandResult(
@@ -138,8 +110,7 @@ internal class ShizukuVolume(context: Context) {
             val expected = meta.bytes.coerceIn(0, MAX_OUTPUT_BYTES)
             val bytes = if (expected > 0) readChunks(svc, expected) else ByteArray(0)
             val output = String(bytes, Charsets.UTF_8).trim()
-            // `cmd media_session volume --set N` exits 0 even when VolumeCtrl rejects N as
-            // out of range (AOSP showError()); detect that Error: line before trusting exit 0.
+            // VolumeCtrl prints an Error: line and still exits 0 on an out-of-range index.
             val shellError = ShizukuVolumeCommands.shellError(output)
             val error = when {
                 !meta.error.isNullOrBlank() -> meta.error
@@ -169,10 +140,7 @@ internal class ShizukuVolume(context: Context) {
         }
     }
 
-    /**
-     * Unbinds and removes the UserService (which exits its app_process). Idempotent and safe
-     * from any thread; never throws.
-     */
+    /** Unbinds and removes the UserService; idempotent, any thread. */
     fun close() {
         val userArgs: Shizuku.UserServiceArgs?
         val conn: ServiceConnection?
@@ -187,8 +155,7 @@ internal class ShizukuVolume(context: Context) {
             connectLatch = null
         }
         // Release the app-side connection first (clears Shizuku's connection cache on recent
-        // servers), then ask Shizuku to remove and destroy the user service, matching
-        // ShizukuLogs. Logs export uses a different tag, so it is unaffected.
+        // servers), then ask Shizuku to remove and destroy the user service, as ShizukuLogs does.
         runCatching { if (userArgs != null) Shizuku.unbindUserService(userArgs, conn, false) }
         runCatching { if (userArgs != null) Shizuku.unbindUserService(userArgs, null, true) }
     }

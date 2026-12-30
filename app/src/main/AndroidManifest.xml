@@ -7,10 +7,7 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- Normal (install-time) permission. AOSP's bindProcessToNetwork() does not enforce it,
-         but it is the permission associated with network selection / NetworkRequest, is
-         harmless at install time, and covers vendor builds that gate the path on it. Used
-         to keep casting sockets on the LAN Wi-Fi. -->
+    <!-- Used to keep casting sockets on the LAN network. -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -19,8 +16,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <!-- Optional "System logs (Shizuku)" feature (off by default). Shizuku exposes a
-         read-only ADB-shell command channel to apps the user explicitly authorizes. -->
+    <!-- Optional "System logs (Shizuku)" feature (off by default). -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
     <uses-feature android:name="android.hardware.consumerir" android:required="false" />
@@ -79,11 +75,7 @@
             android:exported="false"
             android:label="Cast screen" />
 
-        <!-- In-app logs & diagnostics: live own-process logs, Copy logs, Share ZIP.
-             Own-process capture needs no root/ADB/storage permission; the ZIP is shared from
-             app-private storage through the FileProvider below. The optional, default-off
-             "System logs (Shizuku)" toggle uses ShizukuProvider for system-wide read-only
-             logcat/dumpsys diagnostics. -->
+        <!-- In-app logs & diagnostics; the ZIP is shared through the FileProvider below. -->
         <activity
             android:screenOrientation="portrait"
             android:name=".LogsActivity"

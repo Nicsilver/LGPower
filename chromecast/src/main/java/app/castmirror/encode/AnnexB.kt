@@ -3,17 +3,11 @@ package app.castmirror.encode
 /**
  * H.264 Annex-B byte-stream helpers.
  *
- * Cast has no out-of-band codec-configuration channel: the receiver's decoder is fed the RTP
- * payload bytes and nothing else. That makes two properties mandatory for every H.264 frame put
- * on the wire, and this object is where both are checked.
- *
- *  1. **Start codes.** Frames must be Annex-B (`00 00 00 01` / `00 00 01` delimited), not the
- *     AVCC length-prefixed form. Android's `video/avc` encoders emit Annex-B, but the conversion
- *     is cheap and the failure mode of getting it wrong is a black screen with no error, so the
- *     form is verified rather than assumed.
- *  2. **In-band SPS/PPS on every IDR.** Verified with [containsNalType]; see
- *     [VideoEncoderFrameSource] for the fallback that prepends the cached codec-specific data
- *     when the encoder ignored `prepend-sps-pps-to-idr-frames`.
+ * Cast has no out-of-band codec config: the receiver's decoder sees only RTP payload bytes, so
+ * every H.264 frame must be Annex-B (`00 00 00 01`/`00 00 01` start codes, not AVCC lengths) and
+ * every IDR must carry SPS/PPS in band. Android's `video/avc` encoders emit Annex-B, but the form
+ * is verified rather than assumed because getting it wrong is a silent black screen. The
+ * SPS/PPS fallback lives in [VideoEncoderFrameSource].
  */
 object AnnexB {
 
@@ -39,10 +33,8 @@ object AnnexB {
     }
 
     /**
-     * True when [data] contains at least one NAL unit of type [nalType].
-     *
-     * Scans start codes rather than parsing the stream: enough to answer "did the encoder really
-     * prepend an SPS to this IDR", which is the only question asked of it.
+     * True when [data] contains a NAL unit of type [nalType]; scans start codes, enough to answer
+     * "did the encoder prepend an SPS to this IDR".
      */
     fun containsNalType(data: ByteArray, nalType: Int): Boolean {
         var i = 0
@@ -66,11 +58,9 @@ object AnnexB {
     }
 
     /**
-     * Returns [data] as an Annex-B byte stream, converting from AVCC if necessary.
-     *
-     * A buffer is treated as AVCC only when it parses cleanly as a sequence of four-byte
-     * big-endian lengths that exactly covers it; anything else is returned untouched, because a
-     * false positive here would corrupt every frame of the session.
+     * Returns [data] as Annex-B, converting from AVCC if necessary. Treated as AVCC only when it
+     * parses cleanly as four-byte lengths covering the buffer exactly; a false positive would
+     * corrupt every frame.
      */
     fun toAnnexB(data: ByteArray): ByteArray {
         if (hasStartCode(data)) return data
@@ -89,9 +79,7 @@ object AnnexB {
     }
 
     /**
-     * Splits a four-byte-length-prefixed buffer into NAL units.
-     *
-     * @return the units, or `null` when [data] is not a well-formed AVCC buffer.
+     * Splits a four-byte-length-prefixed buffer into NAL units, or `null` if malformed.
      */
     private fun parseLengthPrefixed(data: ByteArray): List<ByteArray>? {
         val units = ArrayList<ByteArray>(4)

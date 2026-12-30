@@ -2,7 +2,6 @@ package com.nic.lgpower
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -267,7 +266,6 @@ class ShizukuLogsTextTest {
         val outcomes = listOf(
             ShizukuLogsText.DiagnosticOutcome(
                 title = "dumpsys media.codec",
-                primaryCommand = "dumpsys media.codec",
                 usedCommand = "dumpsys media.codec",
                 exitCode = 0,
                 timedOut = false,
@@ -284,7 +282,6 @@ class ShizukuLogsTextTest {
             ),
             ShizukuLogsText.DiagnosticOutcome(
                 title = "dumpsys audio",
-                primaryCommand = "dumpsys audio",
                 usedCommand = "dumpsys audio",
                 exitCode = null,
                 timedOut = true,
@@ -301,7 +298,6 @@ class ShizukuLogsTextTest {
             ),
             ShizukuLogsText.DiagnosticOutcome(
                 title = "getprop (ro.build*, ro.product*, ro.debuggable, …)",
-                primaryCommand = "getprop | grep ...",
                 usedCommand = "getprop ro.build.fingerprint; getprop ro.product.model",
                 exitCode = 0,
                 timedOut = false,
@@ -318,7 +314,6 @@ class ShizukuLogsTextTest {
             ),
             ShizukuLogsText.DiagnosticOutcome(
                 title = "ip -s link",
-                primaryCommand = "ip -s link",
                 usedCommand = "ip -s link",
                 exitCode = null,
                 timedOut = false,
@@ -367,7 +362,6 @@ class ShizukuLogsTextTest {
         val outcomes = (1..5).map { i ->
             ShizukuLogsText.DiagnosticOutcome(
                 title = "command-$i",
-                primaryCommand = "cmd-$i",
                 usedCommand = "cmd-$i",
                 exitCode = 0,
                 timedOut = false,
@@ -427,13 +421,8 @@ class ShizukuLogsTextTest {
     }
 
     @Test
-    fun countLinesMatchesTextShape() {
-        assertEquals(0, ShizukuLogsText.countLines(""))
-        assertEquals(1, ShizukuLogsText.countLines("a"))
-        assertEquals(1, ShizukuLogsText.countLines("a\n"))
-        assertEquals(2, ShizukuLogsText.countLines("a\nb"))
-        assertEquals(2, ShizukuLogsText.countLines("a\nb\n"))
-        assertNotNull(ShizukuLogsText.fmtSeconds(1_500L))
+    fun formatsSeconds() {
         assertEquals("1.50s", ShizukuLogsText.fmtSeconds(1_500L))
+        assertEquals("0.00s", ShizukuLogsText.fmtSeconds(0L))
     }
 }

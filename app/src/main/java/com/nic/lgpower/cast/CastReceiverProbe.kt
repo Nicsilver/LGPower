@@ -14,10 +14,8 @@ import java.net.InetAddress
 /**
  * Builds an AirPlay receiver for the TV LGPower already knows.
  *
- * LGPower stores the webOS TV's IP, not an mDNS service record. The TV's
- * AirPlay receiver answers `GET /info` on port 7000 with the feature bits,
- * device id and model the session needs, so we do not depend on multicast
- * discovery or on a VLAN allowing mDNS.
+ * LGPower stores the TV's IP, not an mDNS record; the TV's AirPlay receiver answers `GET /info`
+ * on port 7000 with the feature bits, device id and model the session needs.
  */
 object CastReceiverProbe {
 

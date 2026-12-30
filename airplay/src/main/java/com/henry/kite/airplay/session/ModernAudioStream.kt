@@ -8,21 +8,16 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.random.Random
 
 /**
- * RTP sender for AAC-ELD (doubletake audio.go). Mirror
- * streams use RFC 2198 when feature 61 is present, otherwise they replay
- * their recent PT 0x60 datagrams byte for byte. Direct audio sends each
- * primary packet once. The retransmission cache holds PT 0x60 datagrams.
+ * RTP sender for AAC-ELD (doubletake audio.go). Mirror streams use RFC 2198 when feature 61 is
+ * present, otherwise they replay recent PT 0x60 datagrams byte for byte. The retransmit cache
+ * holds PT 0x60 datagrams.
  *
- * Every packet appends its 8-byte nonce (little-endian packet counter) after
- * the tag; the AAD is the RTP timestamp + SSRC (header[4:12]), and the seal
- * itself runs under that same counter nonce. The first RTP packet advances the
- * RECORD origin by one AAC-ELD frame and later packets follow the capture clock.
- * TimeAnnounce sync packets (PT 0xd7) map the RTP position onto the receiver's
- * PTP timeline. A history ring answers the receiver's 0xd5 retransmit requests
- * with 0xd6 responses on the control socket.
+ * Each packet appends an 8-byte nonce (little-endian packet counter) after the tag; AAD is the RTP
+ * timestamp + SSRC (`header[4:12]`). The first packet advances the RECORD origin by one AAC-ELD
+ * frame, later ones follow the capture clock. TimeAnnounce (PT 0xd7) maps RTP position onto the
+ * receiver's PTP timeline; a history ring answers 0xd5 requests with 0xd6 responses.
  */
 class ModernAudioStream internal constructor(
     private val remoteAddress: InetAddress,
@@ -34,24 +29,19 @@ class ModernAudioStream internal constructor(
     private val clock: MirrorClock,
     /** PTP uses the 28-byte TimeAnnounce; NTP uses the legacy 20-byte form. */
     private val timingProtocol: String = "PTP",
-    private val direct: DirectAudioTiming? = null,
     private val codec: MirrorAudioCodec = MirrorAudioCodec.AAC_ELD,
     private val useRed: Boolean = false,
     private val playout: MirrorPlayout = MirrorPlayout.NORMAL,
 ) {
 
-    // Mirroring audio RTP uses SSRC=0 (doubletake); the receiver does not
-    // correlate audio by SSRC and working captures carry all-zero here.
-    private val ssrc = direct?.takeIf { it.ptp == null }?.sessionId ?: 0
-    private val rtpClock = MirrorAudioRtpClock(
-        direct?.let { Random.nextInt() } ?: codec.samplesPerFrame,
-        codec.samplesPerFrame,
-    )
-    private val seq = AtomicLong(if (direct == null) 1L else Random.nextLong(0x10000))
+    // Mirroring audio RTP uses SSRC=0 (doubletake); receivers do not correlate audio by SSRC.
+    private val ssrc = 0
+    private val rtpClock = MirrorAudioRtpClock(codec.samplesPerFrame, codec.samplesPerFrame)
+    private val seq = AtomicLong(1L)
     private val nonceCounter = AtomicLong(0)
 
     @Volatile
-    private var latencySamples = direct?.let { DIRECT_AUDIO_LEAD_SAMPLES } ?: playout.audioSamples
+    private var latencySamples = playout.audioSamples
     private var feedback: AudioLatencyFeedback? = null
     internal var trace: (String) -> Unit = { Log.i(TAG, it) }
 
@@ -79,8 +69,7 @@ class ModernAudioStream internal constructor(
     private var lastReportFrames = 0L
     private var lastReportBytes = 0L
 
-    // Send-cadence diagnostics. A phone under heavy video load can starve the audio
-    // sender; logging the gaps and late frames makes that visible in the next ZIP.
+    // Send-cadence diagnostics: heavy video load can starve the audio sender.
     private var lastFrameSentAtNanos = 0L
     private var minSendGapNanos = Long.MAX_VALUE
     private var maxSendGapNanos = 0L
@@ -91,13 +80,9 @@ class ModernAudioStream internal constructor(
     private var lastLateLogAt = 0L
 
     fun start() {
-        // No TimeAnnounce here: announcing at SETUP time puts the playhead
-        // hundreds of milliseconds ahead of the first real frame (encoder and
-        // AudioRecord startup), and the receiver then reads the entire stream
-        // as already stale and plays nothing. The initial announce goes out
-        // with the first frame in [sendDataFrame].
-        // The receiver reports missing audio on the control socket; answer
-        // 0xd5 requests with 0xd6-wrapped originals from the history ring.
+        // No TimeAnnounce at SETUP time: that puts the playhead hundreds of ms ahead of the first
+        // real frame and the receiver reads everything as stale. The first announce goes with the
+        // first frame in [sendDataFrame]. Answer 0xd5 retransmit requests with 0xd6 from history.
         Thread {
             val buf = ByteArray(1024)
             while (!controlSocket.isClosed) {
@@ -112,10 +97,8 @@ class ModernAudioStream internal constructor(
             name = "kite-audio-ctrl"
         }.start()
 
-        // Refresh the RTP↔timeline mapping once per second (doubletake's
-        // TimeAnnounce ticker). The single announce at the first frame only
-        // seeds the mapping; without the periodic refresh the receiver's
-        // playout approximation drifts until it stops rendering.
+        // Refresh the RTP↔timeline mapping once per second (doubletake TimeAnnounce ticker);
+        // the single first-frame announce only seeds it, and the receiver's playout would drift.
         Thread {
             while (!controlSocket.isClosed) {
                 try {
@@ -136,17 +119,11 @@ class ModernAudioStream internal constructor(
     }
 
     /**
-     * TimeAnnounce (doubletake sendSyncPacketAt, PTP variant): maps the audio
-     * playhead RTP position onto the receiver's PTP timeline. Bytes 8–16 carry
-     * the clock value as PTP NANOSECONDS (doubletake ptpNanoseconds), not the
-     * wire's usual 32.32 compact form.
+     * PTP TimeAnnounce (doubletake `sendSyncPacketAt`): maps the audio playhead RTP position onto
+     * the receiver's PTP timeline. Bytes 8–16 carry PTP nanoseconds, not the usual 32.32 compact form.
      */
     private fun sendSyncPacket(anchor: AudioSyncClock.Anchor, isFirst: Boolean) {
-        when {
-            direct != null -> sendDirectAudioSync(direct, anchor, isFirst)
-            timingProtocol == "NTP" -> sendNtpSyncPacket(isFirst, anchor)
-            else -> sendPtpSyncPacket(anchor, isFirst)
-        }
+        if (timingProtocol == "NTP") sendNtpSyncPacket(isFirst, anchor) else sendPtpSyncPacket(anchor, isFirst)
     }
 
     private fun sendPtpSyncPacket(anchor: AudioSyncClock.Anchor, isFirst: Boolean) {
@@ -166,13 +143,6 @@ class ModernAudioStream internal constructor(
         for (i in 0 until 4) packet[16 + i] = (playheadRtp shr (24 - 8 * i)).toByte()
         for (i in 0 until 8) packet[20 + i] = (timelineId ushr (56 - 8 * i)).toByte()
         controlSocket.send(DatagramPacket(packet, packet.size, remoteAddress, remoteControlPort))
-    }
-
-    private fun sendDirectAudioSync(timing: DirectAudioTiming, anchor: AudioSyncClock.Anchor, first: Boolean) {
-        val ptp = timing.ptp
-        val networkTime = ptp?.nanosAt(anchor.capturedAtNanos) ?: timing.ntpAt(anchor.capturedAtNanos)
-        val data = directAudioTimeAnnounce(first, anchor.rtp - latencySamples, networkTime, ptp?.clockId)
-        controlSocket.send(DatagramPacket(data, data.size, remoteAddress, remoteControlPort))
     }
 
     internal fun startFeedback(setup: MirrorAudioSetup, sharedSecret: ByteArray) {
@@ -195,10 +165,9 @@ class ModernAudioStream internal constructor(
     }
 
     /**
-     * NTP TimeAnnounce (doubletake `sendSyncPacketAt` with timingProtocolNTP):
-     * the 20-byte 0xd4 packet carries the playhead RTP position, the current
-     * NTP timestamp and the next RTP position. Media-first TV receivers
-     * (Samsung/LG) use this rather than PTP nanoseconds.
+     * NTP TimeAnnounce (doubletake `sendSyncPacketAt` with NTP): the 20-byte 0xd4 packet carries
+     * playhead RTP position, current NTP timestamp and next RTP position; used by media-first TV
+     * receivers (Samsung/LG) instead of PTP nanoseconds.
      */
     private fun sendNtpSyncPacket(isFirst: Boolean, anchor: AudioSyncClock.Anchor) {
         val packet = ByteArray(20)
@@ -223,23 +192,17 @@ class ModernAudioStream internal constructor(
         val seqNum = seq.getAndIncrement().toInt()
         val first = syncClock.latest == null
         val nowNanos = System.nanoTime()
-        // Map the RTP clock to the sender's monotonic clock at the moment the
-        // frame actually goes out. Do NOT anchor to AudioRecord.getTimestamp():
-        // on phones it can lag or jitter by tens to hundreds of milliseconds, and
-        // the receiver turns every announced playhead change into a skip or an
-        // underrun. The capture timestamp is still used below to detect and log
-        // genuinely late frames.
+        // Map RTP to monotonic time when the frame goes out. Do NOT anchor to
+        // AudioRecord.getTimestamp(): it can lag/jitter by tens to hundreds of ms and the receiver
+        // turns each announced jump into a skip/underrun. Capture time is only for late-frame logs.
         val anchorTime = nowNanos
-        val payloadType = if (first && direct != null) 0xe0.toByte() else 0x60
-        val primary = sealAudio(rtpHeader(rtp, seqNum, payloadType), frame)
+        val primary = sealAudio(rtpHeader(rtp, seqNum, 0x60), frame)
         synchronized(historyLock) {
             history[seqNum and 0xFFFF] = primary
             if (history.size > RETRANSMIT_HISTORY) history.remove(history.keys.first())
         }
 
-        // First real frame: anchor the RTP↔timeline mapping right now, so the
-        // announced playhead is ~one latency window ahead of actual arrival
-        // (doubletake announces at the first frame's PTS, never before).
+        // First real frame: anchor RTP↔timeline now, ~one latency window ahead of arrival.
         if (syncClock.update(rtp, anchorTime)) {
             if (syncClock.resetCount > 0 && framesSent.get() > 0) {
                 trace(
@@ -301,7 +264,7 @@ class ModernAudioStream internal constructor(
     }
 
     private fun restoreLatencyIfLate(capturedAtNanos: Long) {
-        if (direct != null || latencySamples >= playout.audioSamples) return
+        if (latencySamples >= playout.audioSamples) return
         val playoutDelayNanos = latencySamples * 1_000_000_000L / 44_100
         if (System.nanoTime() - capturedAtNanos >= playoutDelayNanos) feedback?.onSenderDeadlineMiss()
     }
@@ -310,8 +273,7 @@ class ModernAudioStream internal constructor(
         if (seqNum % 100 == 1) {
             trace("audio frame seq=$seqNum bytes=$frameSize rtp=$rtp")
         }
-        // doubletake-style periodic sender report: proves frames keep moving
-        // and shows the send rate next to the playout lead.
+        // Periodic sender report: proves frames keep moving and shows send rate vs playout lead.
         val now = System.nanoTime() / 1_000_000L
         val totalFrames = framesSent.incrementAndGet()
         val totalBytes = bytesSent.addAndGet(sentBytes.toLong())
@@ -353,10 +315,6 @@ class ModernAudioStream internal constructor(
     }
 
     private fun sendPrimary(primary: ByteArray): Int {
-        if (direct != null) {
-            send(primary, remoteDataPort)
-            return primary.size
-        }
         synchronized(redundancyLock) {
             redundancyWindow.addLast(primary)
             if (redundancyWindow.size > REDUNDANCY_DEPTH) redundancyWindow.removeFirst()
@@ -379,9 +337,8 @@ class ModernAudioStream internal constructor(
                 byteArrayOf(0x80.toByte(), 0xD6.toByte()) +
                     ((requestSeq shr 8) and 0xFF).toByte() + (requestSeq and 0xFF).toByte() + original
             } else {
-                // History expired: the 8-byte "futile" reply for this sequence
-                // tells the receiver that retrying is pointless, and the batch
-                // is abandoned — later sequences cannot be served either.
+                // History expired: the 8-byte "futile" reply tells the receiver retrying is
+                // pointless; abandon the batch since later sequences cannot be served either.
                 val futile = ByteArray(8)
                 futile[0] = 0x80.toByte()
                 futile[1] = 0xD6.toByte()
@@ -389,8 +346,7 @@ class ModernAudioStream internal constructor(
                 futile[3] = (requestSeq and 0xFF).toByte()
                 futile[4] = ((seqNum shr 8) and 0xFF).toByte()
                 futile[5] = (seqNum and 0xFF).toByte()
-                // The listener thread exits when the socket closes; a request
-                // that raced the close must not throw out of that thread.
+                // Listener exits when socket closes; a request racing the close must not throw.
                 runCatching {
                     controlSocket.send(DatagramPacket(futile, futile.size, from, port))
                 }
@@ -443,7 +399,6 @@ class ModernAudioStream internal constructor(
 
         /** AAC-ELD frame length; the RTP timestamp step. */
         const val SAMPLES_PER_FRAME = 480L
-        internal const val DIRECT_AUDIO_LEAD_SAMPLES = 88_200
 
         private const val SAMPLE_RATE = 44_100L
         private const val NANOS_PER_SECOND = 1_000_000_000L
@@ -475,23 +430,3 @@ internal class MirrorAudioRtpClock(
         return rtp
     }
 }
-
-/** doubletake wallAudioClock and sharedPTPClock map the same monotonic sample timestamps. */
-internal class DirectAudioTiming(val sessionId: Int, val ptp: DirectPtpClock?) {
-    private val baseWallNanos = System.currentTimeMillis() * 1_000_000L
-    private val baseMonotonicNanos = System.nanoTime()
-
-    fun ntpAt(capturedAtNanos: Long): Long = airPlayNtpTimestamp(baseWallNanos + capturedAtNanos - baseMonotonicNanos)
-}
-
-/** doubletake sendSyncPacketAt uses matching RTP fields for direct playout. */
-internal fun directAudioTimeAnnounce(first: Boolean, rtp: Int, networkTime: Long, clockId: Long?): ByteArray =
-    ByteBuffer.allocate(if (clockId == null) 20 else 28).apply {
-        put(if (first) 0x90.toByte() else 0x80.toByte())
-        put(if (clockId == null) 0xd4.toByte() else 0xd7.toByte())
-        putShort(if (clockId == null) 7 else 6)
-        putInt(rtp)
-        putLong(networkTime)
-        putInt(rtp)
-        if (clockId != null) putLong(clockId)
-    }.array()

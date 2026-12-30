@@ -5,26 +5,14 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 
 /**
- * SRP-6a client for HomeKit Accessory Protocol pair-setup.
+ * SRP-6a client for HAP pair-setup (RFC 5054 group 3072 + SHA-512). The receiver plays the SRP
+ * server; the shared password is the 4-digit PIN or configured password.
  *
- * Parameters are RFC 5054 group 3072 with SHA-512, which is what HAP mandates.
- * The receiver (Apple TV) plays the SRP server; the shared password is the
- * 4-digit PIN shown on its screen.
- *
- * Notation follows RFC 5054, with Apple's deviations as proven by doubletake
- * (the Go sender known to work against real Apple receivers) and
- * shairport-sync's pair_ap (which accepts pairings from real iPhones):
- *   N, g  group modulus and generator
- *   k     multiplier = H(N | PAD(g))          — PAD(384) here
- *   x     H(s | H(I | ":" | P))
- *   A     g^a           client public
- *   B                   server public (received)
- *   u     H(PAD(A) | PAD(B))                — PAD(384) here
- *   S     (B - k*g^x)^(a + u*x)
- *   K     H(S)                              — S in minimal big-endian bytes
- *   M1    H(H(N) xor H(g) | H(I) | s | A | B | K)
- *         — H(g) over g's minimal bytes (0x05), and s, A, B, salt all raw/minimal
- *   M2    H(A | M1 | K)
+ * Follows RFC 5054 with Apple's deviations (proven by doubletake and shairport-sync's pair_ap):
+ * `k = H(N | PAD(g))`, `x = H(s | H(I | ":" | P))`, `u = H(PAD(A) | PAD(B))` with PAD(384);
+ * `S = (B - k*g^x)^(a + u*x)`, `K = H(S)` over minimal big-endian bytes;
+ * `M1 = H(H(N) xor H(g) | H(I) | s | A | B | K)` with g hashed in minimal form (0x05) and s/A/B
+ * raw/minimal; `M2 = H(A | M1 | K)`.
  */
 class Srp6aClient(private val random: SecureRandom = SecureRandom()) {
     private val digest: MessageDigest get() = MessageDigest.getInstance("SHA-512")
@@ -53,8 +41,8 @@ class Srp6aClient(private val random: SecureRandom = SecureRandom()) {
     }
 
     /**
-     * Consumes the server's salt and public key, derives the session key, and
-     * returns M1 (kTLVType_Proof) for pair-setup M3.
+     * Consumes the server's salt and public key, derives the session key and returns M1
+     * (kTLVType_Proof) for pair-setup M3.
      */
     fun computeProof(salt: ByteArray, serverPublic: ByteArray, pin: String): ByteArray {
         require(aPub.signum() != 0) { "generatePublicKey() must be called first" }
@@ -74,21 +62,17 @@ class Srp6aClient(private val random: SecureRandom = SecureRandom()) {
         val base = b.subtract(k.multiply(G.modPow(x, N)).mod(N)).mod(N)
         val s = base.modPow(a.add(u.multiply(x)), N)
 
-        // Apple's CoreUtils hashes S, the salt, A and B in their minimal
-        // big-endian form here — RFC 5054's PAD() applies only to k and u
-        // (pair_ap/pair.c, the implementation proven against real devices).
+        // CoreUtils hashes S, salt, A and B in minimal big-endian form; RFC 5054's PAD() applies
+        // only to k and u (pair_ap/pair.c).
         sessionKey = hash(s.toMinimalBytes())
 
-        // doubletake (proven against Apple receivers) hashes the generator in
-        // its minimal byte form — a single 0x05 — not PAD(384). PAD applies
-        // only to k and u; hashing the padded form here makes every proof fail
-        // with AUTHENTICATION regardless of the password.
+        // doubletake hashes the generator minimally (single 0x05), not PAD(384); hashing the
+        // padded form makes every proof fail with AUTHENTICATION regardless of the password.
         val hn = hash(N.toUnsignedBytes(N_BYTE_LEN))
         val hg = hash(G.toMinimalBytes())
         val hxor = ByteArray(hn.size) { (hn[it].toInt() xor hg[it].toInt()).toByte() }
 
-        // The salt enters the proof exactly as received (doubletake joins the
-        // raw bytes); stripping leading zeros would change the digest.
+        // The salt enters the proof exactly as received; stripping leading zeros changes the digest.
         proofM1 = hash(
             hxor,
             hash(identity.toByteArray()),

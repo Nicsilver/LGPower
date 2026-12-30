@@ -7,28 +7,20 @@ import java.net.DatagramSocket
 import kotlin.concurrent.thread
 
 /**
- * The audio control socket.
+ * The audio control socket. SETUP advertises a non-zero `controlPort`; the receiver sends resend
+ * requests there, and [onResend] returns cached wire packets which this class wraps in the
+ * retransmit header and sends back to the request's source address (UxPlay reads resent packets
+ * off its *control* socket). A duplicate is free; a hole glitches the decoder until the next repeat.
  *
- * SETUP has to advertise a non-zero `controlPort`, because that is where the
- * receiver sends resend requests for audio packets it missed. Requests are
- * answered here: [onResend] returns the cached wire packets and this class
- * wraps each one in the retransmit header every receiver expects and sends it
- * back to the address the request came from — UxPlay reads resent packets off
- * its *control* socket, not the audio one. A late duplicate is free for a UDP
- * audio stream; a hole makes the receiver's decoder glitch until the next
- * frame repeat.
- *
- * Request layout (UxPlay `raop_rtp.c`, `raop_rtp_resend_callback`):
- * `[0]=0x80, [1]=0xD5, [2:4]=request seq, [4:6]=first missing seq, [6:8]=count`.
- * Reply layout (UxPlay `raop_rtp.c` retransmit branch, pyatv `stream_client`):
- * `0x80 0xD6 <request seq>` followed by the original packet verbatim.
+ * Request (UxPlay `raop_rtp_resend_callback`): `[0]=0x80, [1]=0xD5, [2:4]=request seq,
+ * [4:6]=first missing seq, [6:8]=count`. Reply: `0x80 0xD6 <request seq>` followed by the original
+ * packet verbatim.
  */
 class AudioControlServer : Closeable {
 
     /**
-     * Called on the control thread for every resend request; returns the
-     * cached wire packets to re-send, wrapped and addressed by this server.
-     * Wired to [AudioStream.resend] by the session; null simply counts requests.
+     * Called on the control thread for every resend request; returns cached wire packets to re-send
+     * (wired to [AudioStream.resend]). Null simply counts requests.
      */
     var onResend: ((startSeq: Int, count: Int) -> List<ByteArray>)? = null
 

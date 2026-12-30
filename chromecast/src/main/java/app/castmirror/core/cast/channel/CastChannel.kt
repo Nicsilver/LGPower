@@ -31,22 +31,16 @@ interface CastChannelListener {
 /**
  * A Cast v2 control channel: framed `CastMessage` protobufs over one TLS socket.
  *
- * Threading model, deliberately minimal:
- *  * one **reader** thread that de-frames messages and dispatches them,
- *  * one **writer** thread draining a queue, so callers never block on the socket,
- *  * an optional **heartbeat** thread sending PING every [heartbeatIntervalMs].
+ * Threading: one reader thread deframes and dispatches messages; one writer thread drains a
+ * queue so callers never block on the socket; an optional heartbeat sends PING every
+ * [heartbeatIntervalMs]. Requests carry a monotonically increasing `requestId`; inbound PINGs
+ * are answered with PONG automatically (receivers ping senders).
  *
- * Requests carry a monotonically increasing `requestId` and are correlated with the reply that
- * echoes it. Inbound PINGs are answered with PONG automatically — receivers do ping senders.
+ * One socket multiplexes virtual connections keyed by `(source_id, destination_id)`. You must
+ * [openVirtualConnection] to an endpoint before messages to it are honoured; forgetting this for
+ * the app's `transportId` is the most common mirroring-sender bug (spec §2.6).
  *
- * A single socket multiplexes many *virtual connections*, keyed by `(source_id, destination_id)`.
- * You must [openVirtualConnection] to an endpoint before any application message to it will be
- * honoured; failing to do so for the app's `transportId` is the single most common bug in a
- * mirroring sender (spec §2.6).
- *
- * @property socket the transport; owned by this channel and closed by [close].
- * @property senderId the platform-level source id, conventionally `sender-0`.
- * @property connectParams the `CONNECT` payload shape; defaults to GMS's.
+ * @property senderId platform-level source id, conventionally `sender-0`.
  */
 class CastChannel(
     private val socket: CastSocket,
@@ -75,13 +69,9 @@ class CastChannel(
         private set
 
     /**
-     * Optional pre-decode hook on every inbound frame, invoked with a copy of the raw protobuf
-     * body *before* it is decoded into a [CastMessage].
-     *
-     * `null` by default and off the normal path entirely. It is the capture tool's window onto the
-     * exact bytes a real receiver sends, which is the only way to see a field the decoder does not
-     * model. Set it before [start] (or at any time — it is read per frame). Runs on the reader
-     * thread; keep it fast and non-throwing.
+     * Optional pre-decode hook for every inbound frame: gets a copy of the raw protobuf body
+     * before decoding. Off the normal path; set before [start] (read per frame). Runs on the
+     * reader thread, so keep it fast and non-throwing.
      */
     @Volatile
     var onRawFrame: ((ByteArray) -> Unit)? = null
@@ -132,10 +122,10 @@ class CastChannel(
     )
 
     /**
-     * Sends a request carrying a fresh `requestId` and blocks for the matching reply.
+     * Sends a request with a fresh `requestId` and blocks for the matching reply.
      *
-     * @param accept predicate selecting which echoing reply completes the request. `LAUNCH`
-     *   needs this because `LAUNCH_STATUS` is an intermediate reply that must not resolve it.
+     * @param accept selects which echoing reply completes the request (`LAUNCH` must ignore the
+     *   intermediate `LAUNCH_STATUS`).
      * @throws IOException on timeout or channel death.
      */
     fun request(
@@ -164,12 +154,10 @@ class CastChannel(
     /**
      * Opens a virtual connection to [destinationId].
      *
-     * The payload shape comes from [connectParams]; the default matches what Google's Android Cast
-     * sender sends, for compatibility with Google's Cast receiver. Note the `sdkType` vs `skdType`
-     * spelling: openscreen's constant `kMessageKeySdkType` has the *value* `"skdType"`, which looks
-     * like a baked-in typo, but Google's own sender writes **`sdkType`** and real receivers accept
-     * it. `senderInfo` is optional telemetry in any case; a CONNECT carrying only
-     * `type`/`origin`/`userAgent` also works.
+     * Payload shape comes from [connectParams]. Note `sdkType` vs `skdType`: openscreen's
+     * `kMessageKeySdkType` has the value `"skdType"` (a baked-in typo), while Google's sender
+     * writes `sdkType` and receivers accept it. `senderInfo` is optional telemetry; a CONNECT
+     * with only `type`/`origin`/`userAgent` also works.
      */
     fun openVirtualConnection(destinationId: String, sourceId: String = senderId) {
         sendJson(Namespaces.CONNECTION, destinationId, connectParams.toJson(), sourceId)
@@ -192,29 +180,6 @@ class CastChannel(
 
     // ---- tp.heartbeat ----------------------------------------------------------------------
 
-    /**
-     * Sends an empty `DeviceAuthMessage{ challenge: AuthChallenge{} }` and ignores the reply.
-     *
-     * **Normally you should never call this.** The *sender* is the party that issues the auth
-     * challenge and the receiver replies with its own certificate chain; the receiver never
-     * challenges the sender, so a non-GMS sender needs no certificate, no private key and
-     * nothing from Google. Skipping `deviceauth` entirely works, and [SSP] lists authentication
-     * as an explicit non-goal of the streaming protocol.
-     *
-     * SPEC-UNVERIFIED: whether *any* firmware revision refuses `LAUNCH` without a prior auth
-     * exchange (spec §2.5, §11 item 4). All available evidence says no. This method exists as the
-     * spec's suggested cheap experiment if you ever meet a receiver that stonewalls: the payload
-     * is the two bytes `0A 00` (field 1, length 0) on the `deviceauth` namespace, sent as BINARY.
-     */
-    fun sendEmptyAuthChallenge() = send(
-        CastMessage(
-            sourceId = Namespaces.PLATFORM_SENDER_ID,
-            destinationId = Namespaces.PLATFORM_RECEIVER_ID,
-            namespace = Namespaces.AUTH,
-            payloadBinary = byteArrayOf(0x0A, 0x00),
-        )
-    )
-
     /** Sends a single `PING` to the platform receiver. */
     fun ping() = sendJson(
         Namespaces.HEARTBEAT,
@@ -236,9 +201,8 @@ class CastChannel(
     }
 
     /**
-     * Sends `GET_APP_AVAILABILITY` for [appIds].
-     *
-     * @return a map of app id to `APP_AVAILABLE` / `APP_UNAVAILABLE`.
+     * Sends `GET_APP_AVAILABILITY` for [appIds]; returns app id -> `APP_AVAILABLE` /
+     * `APP_UNAVAILABLE`.
      */
     fun getAppAvailability(
         appIds: List<String>,
@@ -258,15 +222,11 @@ class CastChannel(
     }
 
     /**
-     * Launches receiver application [appId] and waits for the `RECEIVER_STATUS` that names it.
+     * Launches [appId] and waits for the `RECEIVER_STATUS` that names it.
      *
-     * @param language BCP-47 language tag sent as `language`; `null` omits it, which is what GMS
-     *   does — its LAUNCH payload is exactly `{"type","appId","requestId"}`.
-     * @param supportedAppTypes app-hosting kinds this sender can drive; `null` omits the key.
-     *   GMS omits it. Chrome sends `["WEB","ANDROID_TV"]`, and whether that changes which app an
-     *   Android-TV receiver resolves was an open question in the spec — GMS's silence suggests it
-     *   is not needed for `674A0243`.
-     *
+     * @param language BCP-47 tag or `null` to omit (GMS sends exactly `{"type","appId","requestId"}`).
+     * @param supportedAppTypes app-hosting kinds, or `null` to omit. GMS omits; Chrome sends
+     *   `["WEB","ANDROID_TV"]`; whether this changes app resolution on Android TV is unproven.
      * @throws CastProtocolException on `LAUNCH_ERROR` / `INVALID_REQUEST`.
      */
     fun launch(
@@ -321,8 +281,7 @@ class CastChannel(
 
     private fun shutdown(cause: Throwable?) {
         if (!closed.compareAndSet(false, true)) return
-        // Give already-queued messages (typically STOP and CLOSE) a brief chance to reach the
-        // wire before the socket goes away. If the writer is already dead this just times out.
+        // Give queued messages (typically STOP/CLOSE) a brief chance to reach the wire.
         val deadline = System.currentTimeMillis() + FLUSH_TIMEOUT_MS
         while (writeQueue.isNotEmpty() && System.currentTimeMillis() < deadline) {
             try { Thread.sleep(2) } catch (_: InterruptedException) { break }
@@ -395,10 +354,8 @@ class CastChannel(
                                 Namespaces.HEARTBEAT,
                                 msg.sourceId.ifEmpty { Namespaces.PLATFORM_RECEIVER_ID },
                                 jsonObj { put("type", ReceiverMessageTypes.PONG) },
-                                // Reply as whoever the PING was addressed to, but never as the
-                                // broadcast wildcard: a PING sent to "*" must still be answered
-                                // by a concrete endpoint or the receiver cannot match the PONG
-                                // to a virtual connection and reaps the channel.
+                                // Reply as the PING's addressee, never as "*": a PING to the
+                                // wildcard must get a concrete PONG or the receiver reaps us.
                                 sourceId = msg.destinationId
                                     .takeIf { it.isNotEmpty() && it != Namespaces.BROADCAST_ID }
                                     ?: senderId,
@@ -455,9 +412,6 @@ class CastChannel(
     }
 
     companion object {
-        /** Default user agent for an openscreen-style sender. */
-        const val DEFAULT_USER_AGENT = "castmirror/1.0 (Linux; Android)"
-
         /** Default reply timeout for `receiver`-namespace requests. */
         const val DEFAULT_REQUEST_TIMEOUT_MS = 5_000L
 

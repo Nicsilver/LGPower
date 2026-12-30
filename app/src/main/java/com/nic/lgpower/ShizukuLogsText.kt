@@ -3,21 +3,13 @@ package com.nic.lgpower
 import java.util.Locale
 
 /**
- * Pure, Android-free helpers for the optional "System logs (Shizuku)" feature.
+ * Pure JVM helpers for the optional "System logs (Shizuku)" feature: command plans, output
+ * capping, metadata parsing, section formatting and redaction. The Android/binder side lives
+ * in [ShizukuLogs] and [ShizukuShellService].
  *
- * The Android side (Shizuku binder/permission flow, UserService binding, process spawning
- * in the shell user) lives in [ShizukuLogs] and [ShizukuShellService]. Everything here is
- * plain JVM code so command planning, output capping, metadata parsing, section formatting
- * and redaction are pinned by unit tests in `ShizukuLogsTextTest`.
- *
- * Two bounds keep exports predictable:
- *  - `logs/system-logcat.txt` keeps the last [MAX_SYSTEM_LOG_LINES] lines / [MAX_SYSTEM_LOG_CHARS]
- *    characters of the system-wide logcat dump (same limits as the own-process all-logcat file).
- *  - `logs/system-diagnostics.txt` runs a fixed list of read-only commands, each with a hard
- *    timeout and byte cap, and the whole file is additionally held under [MAX_DIAGNOSTICS_BYTES].
- *
- * Network link quality and ping-to-TV live in `logs/network.txt` (collected app-side by
- * [NetworkDiagnostics], no Shizuku needed), so this command list only contains ADB-only data.
+ * `logs/system-logcat.txt` is capped at [MAX_SYSTEM_LOG_LINES] / [MAX_SYSTEM_LOG_CHARS];
+ * `logs/system-diagnostics.txt` runs a fixed read-only command list under per-command caps and
+ * an overall [MAX_DIAGNOSTICS_BYTES] budget. Wi-Fi/ping live in `logs/network.txt` instead.
  */
 object ShizukuLogsText {
 
@@ -47,9 +39,8 @@ object ShizukuLogsText {
     )
 
     /**
-     * Fixed diagnostics list: codec/audio service dumps plus link and build state that is
-     * only readable with shell privileges. The byte caps sum to ~1.23 MB, leaving room for
-     * headers under [MAX_DIAGNOSTICS_BYTES].
+     * Codec/audio service dumps plus link and build state that needs shell privileges. The
+     * per-command caps sum to ~1.23 MB, leaving room for headers under [MAX_DIAGNOSTICS_BYTES].
      */
     val DIAGNOSTIC_COMMANDS: List<CommandSpec> = listOf(
         CommandSpec(
@@ -91,8 +82,6 @@ object ShizukuLogsText {
         ),
     )
 
-    // ── Shell UserService metadata ────────────────────────────────────────────
-
     data class RunMeta(
         val exitCode: Int,
         val timedOut: Boolean,
@@ -130,79 +119,8 @@ object ShizukuLogsText {
         )
     }
 
-    // ── Bounded output sink (used in the shell UserService) ───────────────────
-
-    /**
-     * Fixed-budget byte sink for command output. With [keepTail] the last [maxBytes] bytes
-     * are retained in a ring buffer; otherwise the first [maxBytes] bytes are kept and the
-     * rest discarded. Not thread-safe; one instance per command.
-     */
-    class BoundedByteSink(private val maxBytes: Int, private val keepTail: Boolean) {
-
-        private val cap = maxBytes.coerceAtLeast(0)
-        private val buffer = ByteArray(cap)
-        private var size = 0
-        private var start = 0
-        private var truncated = false
-
-        var totalBytes: Long = 0L
-            private set
-
-        val isTruncated: Boolean get() = truncated
-
-        fun append(source: ByteArray, offset: Int = 0, length: Int = source.size) {
-            if (length <= 0) return
-            totalBytes += length
-            if (cap == 0) {
-                truncated = true
-                return
-            }
-            var off = offset
-            var remaining = length
-            if (!keepTail) {
-                if (size >= cap) {
-                    truncated = true
-                    return
-                }
-                val n = minOf(remaining, cap - size)
-                System.arraycopy(source, off, buffer, size, n)
-                size += n
-                if (n < remaining) truncated = true
-                return
-            }
-            while (remaining > 0) {
-                if (size < cap) {
-                    val n = minOf(remaining, cap - size)
-                    System.arraycopy(source, off, buffer, size, n)
-                    size += n
-                    off += n
-                    remaining -= n
-                } else {
-                    // Full: overwrite the oldest bytes and advance the ring start.
-                    val n = minOf(remaining, cap)
-                    val first = minOf(n, cap - start)
-                    System.arraycopy(source, off, buffer, start, first)
-                    if (n > first) System.arraycopy(source, off + first, buffer, 0, n - first)
-                    start = (start + n) % cap
-                    off += n
-                    remaining -= n
-                    truncated = true
-                }
-            }
-        }
-
-        fun toByteArray(): ByteArray {
-            if (size == 0) return ByteArray(0)
-            if (!keepTail || start == 0) return buffer.copyOf(size)
-            val out = ByteArray(size)
-            val first = minOf(size, cap - start)
-            System.arraycopy(buffer, start, out, 0, first)
-            if (size > first) System.arraycopy(buffer, 0, out, first, size - first)
-            return out
-        }
-    }
-
-    // ── Logcat preparation ────────────────────────────────────────────────────
+    /** Bounded command-output sink used in the shell UserService; implementation shared in [DiagText]. */
+    class BoundedByteSink(maxBytes: Int, keepTail: Boolean) : DiagText.BoundedBytes(maxBytes, keepTail)
 
     data class LogcatLines(
         val lines: List<String>,
@@ -212,9 +130,7 @@ object ShizukuLogsText {
 
     /**
      * Splits raw `logcat -v threadtime` output into lines, keeps the latest
-     * [MAX_SYSTEM_LOG_LINES] lines / [MAX_SYSTEM_LOG_CHARS] characters and redacts every
-     * line through [DiagText.redact]. The returned lines are the exact lines written to
-     * `logs/system-logcat.txt` and merged into the filtered views.
+     * [MAX_SYSTEM_LOG_LINES] / [MAX_SYSTEM_LOG_CHARS] and redacts every line.
      */
     fun prepareLogcatLines(rawOutput: String): LogcatLines {
         if (rawOutput.isEmpty()) return LogcatLines(emptyList(), 0, 0)
@@ -228,8 +144,6 @@ object ShizukuLogsText {
             droppedLines = cleaned.size - capped.size,
         )
     }
-
-    // ── UTF-8-aware caps and redaction ────────────────────────────────────────
 
     fun utf8Length(text: String): Int = text.toByteArray(Charsets.UTF_8).size
 
@@ -278,9 +192,8 @@ object ShizukuLogsText {
     }
 
     /**
-     * Caps [text] to at most [maxBytes] UTF-8 bytes, keeping the start and the end with a
-     * short omission marker in the middle. Used per command and when the file budget is
-     * tight so tails of dumpsys output (recent tracks/state) are not lost to a head-only cut.
+     * Caps [text] to [maxBytes] UTF-8 bytes, keeping start and end with an omission marker so
+     * recent dumpsys state at the tail is not lost to a head-only cut.
      */
     fun capHeadTailUtf8(
         text: String,
@@ -303,12 +216,7 @@ object ShizukuLogsText {
         return text.split('\n').joinToString("\n") { line -> DiagText.redact(line.trimEnd('\r')) }
     }
 
-    fun countLines(text: String): Int =
-        if (text.isEmpty()) 0 else text.count { it == '\n' } + if (text.endsWith("\n")) 0 else 1
-
     fun fmtSeconds(ms: Long): String = String.format(Locale.US, "%.2fs", ms / 1000.0)
-
-    // ── Command failure detection (used to decide on fallbacks) ────────────────
 
     private val COMMAND_FAILURE = Regex(
         "(?i)(unknown command|unknown option|invalid option|usage:|inaccessible or not found|" +
@@ -322,8 +230,6 @@ object ShizukuLogsText {
         if (trimmed.isEmpty()) return true
         return COMMAND_FAILURE.containsMatchIn(trimmed.take(2_000))
     }
-
-    // ── File builders ─────────────────────────────────────────────────────────
 
     data class LogcatExecInfo(
         val command: String,
@@ -398,7 +304,6 @@ object ShizukuLogsText {
 
     data class DiagnosticOutcome(
         val title: String,
-        val primaryCommand: String,
         val usedCommand: String,
         val exitCode: Int?,
         val timedOut: Boolean,
@@ -433,9 +338,8 @@ object ShizukuLogsText {
     }
 
     /**
-     * Builds `logs/system-diagnostics.txt`: header, one section per command/skipped step
-     * with command echo, exit/timed-out status and redacted output, hard-capped to
-     * [maxBytes] UTF-8 bytes in total.
+     * Builds `logs/system-diagnostics.txt`: one section per command/skipped step with command
+     * echo, status and redacted output, hard-capped to [maxBytes] UTF-8 bytes.
      */
     fun buildDiagnosticsText(
         generatedAt: String,

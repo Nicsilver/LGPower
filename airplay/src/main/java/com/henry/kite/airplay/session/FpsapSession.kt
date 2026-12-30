@@ -6,12 +6,9 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * FairPlay SAP v3 handshake (doubletake fpsap.go): the exchange modern
- * receivers validate structurally — a fixed FPLY m1, the receiver's m2 with a
- * mode and encrypted SAP, our m3 carrying the local SAP plus the white-box
- * exchange tail, and the ekey record that wraps the stream key.
- *
- * All byte values are Int in 0..255 per the project's porting convention.
+ * FairPlay SAP v3 handshake (doubletake fpsap.go): fixed FPLY m1, receiver m2 (mode + encrypted
+ * SAP), our m3 with the local SAP plus white-box exchange tail, and the ekey record wrapping the
+ * stream key. Byte values are Int in 0..255 per the project's porting convention.
  */
 internal class FpsapSession(private val random: SecureRandom = SecureRandom()) {
 
@@ -21,8 +18,7 @@ internal class FpsapSession(private val random: SecureRandom = SecureRandom()) {
     private var hasM3 = false
 
     init {
-        // The local SAP begins with 00 01; entropy fills the remaining 126
-        // bytes (Go: io.ReadFull(entropy, localSap[2:])).
+        // Local SAP starts with 00 01; entropy fills the remaining 126 bytes.
         localSap[1] = 1
         val entropy = ByteArray(126)
         random.nextBytes(entropy)
@@ -105,10 +101,7 @@ internal class FpsapSession(private val random: SecureRandom = SecureRandom()) {
         return ekey
     }
 
-    /**
-     * doubletake deriveFairPlayWrappingKey: the AES key that unwraps the
-     * masked stream key inside the ekey record.
-     */
+    /** doubletake deriveFairPlayWrappingKey: AES key unwrapping the masked stream key in ekey. */
     private fun deriveWrappingKey(receiverSap: IntArray, m3Record: IntArray): ByteArray {
         val decrypted = IntArray(128)
         FairplayMessage.decryptMessage(m3Record, decrypted)
@@ -250,8 +243,7 @@ internal class FpsapSession(private val random: SecureRandom = SecureRandom()) {
         }
         val out = IntArray(16)
         for (output in out.indices) {
-            // Go's final loop indexes state by the position-map INPUT here,
-            // unlike the substitution table which is indexed by output.
+            // Go's final loop indexes state by the position-map INPUT here (unlike the substitution table).
             val input = SECOND_POSITION_MAP[output]
             out[output] = FPSAP_SECOND_TABLES.finalSubstitution[output]
                 .substitute(state[input]) xor FPSAP_SECOND_OUTPUT_MASK[output]
@@ -277,26 +269,6 @@ internal class FpsapSession(private val random: SecureRandom = SecureRandom()) {
     private fun exchangeForSap(m3Sap: IntArray, m2Sap: IntArray): IntArray =
         exchangeSeed(descriptorForSap(m3Sap, m2Sap))
 
-    /** Golden-vector hook: decryptBody + exchangeForSap on raw inputs. */
-    internal fun exchangeVector(localSap: IntArray, receiverPayload: IntArray): IntArray {
-        val decrypted = IntArray(128)
-        val message = IntArray(144)
-        message[12] = 3
-        receiverPayload.copyInto(message, 16)
-        FairplayMessage.decryptMessage(message, decrypted)
-        return exchangeForSap(localSap, decrypted)
-    }
-
-    /** Golden-vector hook: descriptorForSap on raw inputs. */
-    internal fun descriptorVector(localSap: IntArray, receiverPayload: IntArray): IntArray {
-        val decrypted = IntArray(128)
-        val message = IntArray(144)
-        message[12] = 3
-        receiverPayload.copyInto(message, 16)
-        FairplayMessage.decryptMessage(message, decrypted)
-        return descriptorForSap(localSap, decrypted)
-    }
-
     /** doubletake fpsapExchangeSeed. */
     private fun exchangeSeed(seed: IntArray): IntArray {
         val networkMasks = masks(seed)
@@ -309,15 +281,6 @@ internal class FpsapSession(private val random: SecureRandom = SecureRandom()) {
         whiteboxOutput.copyInto(out, 0, 0, 4)
         digest.copyInto(out, 4, 0, 16)
         return out
-    }
-
-    internal fun debugExchangeSeed(seed: IntArray): Array<IntArray> {
-        val networkMasks = masks(seed)
-        val intermediate = firstNetwork(networkMasks)
-        val left = digest32(intermediate, FIXED_BLOCK)
-        val whiteboxOutput = secondNetwork(left, networkMasks)
-        val digest = digest32(left, whiteboxOutput)
-        return networkMasks + arrayOf(intermediate, left, whiteboxOutput, digest)
     }
 
     private fun IntArray.toByteRange(start: Int, end: Int): ByteArray {

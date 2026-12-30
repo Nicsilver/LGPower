@@ -15,24 +15,18 @@ import kotlinx.coroutines.flow.buffer
 import java.io.ByteArrayOutputStream
 
 /**
- * Feeds encoded screen frames into the AirPlay video channel.
- *
- * Kept close to Kite's implementation: the codec-config buffer primes the
- * receiver's decoder, then every subsequent access unit is sent with its
- * presentation timestamp. The adaptive send-rate helper backs off when the
- * Wi-Fi link falls behind.
+ * Feeds encoded screen frames into the AirPlay video channel (Kite's flow: codec config primes
+ * the decoder, access units carry PTS, adaptive send rate backs off when Wi-Fi lags).
  */
 internal suspend fun pumpMirrorVideo(
     encoder: ScreenEncoder,
     stream: MirrorStream,
     format: VideoFormat,
-    automaticRate: Boolean,
 ) {
-    val rate = if (automaticRate) VideoSendRate(format.bitRate, format.frameRate) else null
+    val rate = VideoSendRate(format.bitRate, format.frameRate)
     var configured = false
-    // MediaCodec may deliver HEVC VPS/SPS/PPS as one combined blob or as
-    // separate codec-config buffers. AirPlay's hvc1/hvcC sample description
-    // needs all three in one piece, so accumulate until complete.
+    // MediaCodec may deliver HEVC VPS/SPS/PPS as one blob or separate codec-config buffers;
+    // hvc1/hvcC needs all three together, so accumulate until complete.
     val hevcConfig = ByteArrayOutputStream()
     var pendingHevcConfig: ByteArray? = null
     encoder.frames().buffer(VIDEO_FRAME_BUFFER).collect { frame ->
@@ -42,16 +36,13 @@ internal suspend fun pumpMirrorVideo(
                 val built = buildHevcConfig(hevcConfig.toByteArray())
                 val config = built?.let { if (encoder.fullRangeActive) patchHevcConfigFullRange(it) else it }
                 if (config != null) {
-                    // Hold the hvcC description until the first picture so it
-                    // carries the same PTS as that IDR (doubletake does this;
-                    // some receivers key their decoder timeline off it).
+                    // Hold hvcC until the first picture so it carries that IDR's PTS (like doubletake).
                     pendingHevcConfig = config
                     hevcConfig.reset()
                     configured = false
                     Log.i(TAG, "HEVC config ready (${config.size}B); waiting for first picture")
                 } else {
-                    // Keep configured false so no delta frames are sent before
-                    // the decoder has a valid hvcC description.
+                    // No delta frames before the decoder has a valid hvcC description.
                     configured = false
                     Log.i(TAG, "Waiting for complete HEVC VPS/SPS/PPS (have ${hevcConfig.size()}B)")
                 }
@@ -87,7 +78,7 @@ internal suspend fun pumpMirrorVideo(
             val frameAge = start - frame.presentationTimeUs * 1_000L
             val captureDelay = if (frameAge in 125_000_000L..2_000_000_000L) frameAge - 125_000_000L else 0L
             val delay = maxOf(System.nanoTime() - start, captureDelay)
-            rate?.afterWrite(delay)?.let { encoder.adapt(it, rate.framesPerSecond) }
+            rate.afterWrite(delay)?.let { encoder.adapt(it, rate.framesPerSecond) }
         }
     }
 }
@@ -98,15 +89,7 @@ internal fun selectMirrorVideo(
     requested: VideoFormat,
     receiver: ReceiverVideoCapabilities,
     bitRateOverride: Int?,
-    ignoreReceiverResolutionLimit: Boolean = false,
 ): MirrorVideoCapture {
-    if (ignoreReceiverResolutionLimit) {
-        val requestedSize = VideoCanvas(requested.width, requested.height)
-        val avcSize = receiver.avc?.fit(requested.width, requested.height) ?: requestedSize
-        val useHevc = receiver.hevc != null && avcSize != requestedSize && supportsHevcScreen(requested)
-        return MirrorVideoCapture(requested, hevc = useHevc)
-    }
-
     fun fit(canvas: VideoCanvas?): VideoFormat {
         val size = canvas?.fit(requested.width, requested.height) ?: return requested
         return VideoFormat.forDisplay(
@@ -154,8 +137,7 @@ internal class VideoSendRate(private val nominalRate: Int, frameRate: Int) {
                 (framesPerSecond * 3 / 4).coerceAtLeast(minimumFrameRate)
 
             rate == nominalRate && healthyFrames >= HEALTHY_FRAMES ->
-                // Recover in 10 fps steps at 60 fps (5 at 30 fps) so a brief
-                // Wi-Fi hiccup does not leave the stream at 30 fps for a minute.
+                // Recover in 10 fps steps so a brief Wi-Fi hiccup does not hold 30 fps for a minute.
                 (framesPerSecond + maxOf(5, nominalFrameRate / 6)).coerceAtMost(nominalFrameRate)
 
             else -> framesPerSecond
@@ -178,9 +160,8 @@ private const val VIDEO_FRAME_BUFFER = 8
 private const val TAG = "MirrorPump"
 
 /**
- * Returns a VPS+SPS+PPS Annex-B blob once [data] contains all three HEVC
- * parameter-set NAL types, or null while a fragmented config is still arriving.
- * Handles both Annex-B and length-prefixed codec-config buffers.
+ * Returns a VPS+SPS+PPS Annex-B blob once [data] has all three HEVC parameter-set types, or null
+ * while a fragmented config arrives. Handles Annex-B and length-prefixed codec-config buffers.
  */
 internal fun buildHevcConfig(data: ByteArray): ByteArray? {
     var units = NaluRepacker.splitAnnexB(data)
@@ -200,10 +181,8 @@ internal fun buildHevcConfig(data: ByteArray): ByteArray? {
 }
 
 /**
- * Removes HEVC parameter sets (VPS/SPS/PPS) and AUDs from an access unit before
- * it goes on the wire. AirPlay's hvc1 sample entry carries them out-of-band in
- * hvcC, and doubletake's packetizer strips them for the same reason. Returns
- * null if nothing but non-VCL units remain.
+ * Strips HEVC VPS/SPS/PPS and AUDs from an access unit (hvc1 carries them out-of-band); null if
+ * no VCL unit remains.
  */
 internal fun stripHevcAccessUnit(annexB: ByteArray): ByteArray? {
     val units = NaluRepacker.splitAnnexB(annexB)

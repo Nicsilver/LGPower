@@ -13,7 +13,6 @@ import android.os.HandlerThread
 import android.util.Log
 import android.view.Display
 import android.view.Surface
-import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -24,16 +23,11 @@ import java.nio.ByteBuffer
 /**
  * Captures the screen into an H.264 or HEVC surface encoder and emits access units.
  *
- * MediaProjection renders straight into the encoder's input Surface, so frames
- * never touch the CPU or Java heap on the way in. The async MediaCodec callback
- * keeps the encoder off the caller's thread.
- *
- * Rotation is handled by rebuilding the encoder at the swapped dimensions and
- * resizing the virtual display: a MediaCodec cannot be reconfigured in place,
- * and the new parameter sets re-prime the receiver's decoder.
- *
- * The projection must already be authorised, and on API 34+ a foreground service
- * of type `mediaProjection` has to be running before the capture starts.
+ * MediaProjection renders straight into the encoder's input Surface, so frames never touch the CPU
+ * or Java heap; an async MediaCodec callback keeps encoding off the caller's thread. Rotation
+ * rebuilds the encoder at swapped dimensions and resizes the virtual display, since MediaCodec
+ * cannot be reconfigured in place and the new parameter sets re-prime the receiver's decoder.
+ * On API 34+ a foreground service of type `mediaProjection` must be running first.
  */
 class ScreenEncoder(
     context: Context,
@@ -75,16 +69,15 @@ class ScreenEncoder(
     private var codecCallback: MediaCodec.Callback? = null
 
     /**
-     * HEVC parameter sets collected from MediaFormat's csd-0/1/2. Some vendor
-     * encoders emit only one set in the BUFFER_FLAG_CODEC_CONFIG buffer, so the
-     * sender combines this with the buffer to build a complete hvcC record.
+     * HEVC parameter sets from MediaFormat csd-0/1/2; some vendor encoders emit only one set in
+     * the config buffer, so the sender combines this with the buffer to build a complete hvcC.
      */
     @Volatile
     private var hevcCachedCsd: ByteArray? = null
 
     /**
-     * Invoked on the encoder thread whenever rotation changed the encoded
-     * dimensions, so the sender can put the new geometry in the stream header.
+     * Called on the encoder thread when rotation changes encoded dimensions, so the sender can
+     * update the stream header.
      */
     @Volatile
     var onFormatChanged: ((VideoFormat) -> Unit)? = null
@@ -105,11 +98,8 @@ class ScreenEncoder(
     }
 
     /**
-     * Starts capture and emits every access unit. Cancelling the collector tears
-     * the whole pipeline down.
-     *
-     * Buffered rather than conflated: dropping a frame that a later P-frame
-     * references would corrupt the stream until the next IDR.
+     * Starts capture and emits every access unit; cancelling the collector tears the pipeline down.
+     * Buffered, not conflated: dropping a frame a later P-frame references corrupts until the next IDR.
      */
     fun frames(): Flow<EncodedFrame> = callbackFlow {
         val thread = HandlerThread("kite-encoder").apply { start() }
@@ -223,30 +213,25 @@ class ScreenEncoder(
             setInteger(MediaFormat.KEY_FRAME_RATE, target.frameRate)
             setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, target.frameRate.toFloat())
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, target.keyFrameIntervalSeconds)
-            // VBR: a static screen costs almost nothing and motion bursts up to
-            // the full budget. CBR's flat per-frame allocation is exactly what
-            // smeared fast-moving content — the quantizer spiked the moment
-            // frames got complex because the budget never grows.
+            // VBR: a static screen costs almost nothing and motion bursts up to the budget; CBR's
+            // flat per-frame allocation smeared fast motion when the quantizer spiked.
             setInteger(
                 MediaFormat.KEY_BITRATE_MODE,
                 MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
             )
-            // Not a compile-SDK constant ("max-bitrate" is read by the framework's
-            // C2 mapping and clamped by the codec's own level limit).
+            // Not a compile-SDK constant: read by the framework's C2 mapping and codec level limit.
             setInteger("max-bitrate", target.bitRate)
 
-            // AirPlay receivers treat mirroring video as full-range (like an
-            // iPhone): limited-range output arrives with lifted blacks and muted
-            // colour on LG TVs. Ask the encoder for full-range BT.709 SDR; the
-            // SPS is also patched in MirrorPump for encoders that mislabel it.
+            // AirPlay treats mirroring video as full-range (like an iPhone): limited-range output
+            // arrives with lifted blacks/muted colour on LG TVs. Ask for full-range BT.709 SDR;
+            // MirrorPump patches the SPS too for encoders that mislabel it.
             if (useFullRange) {
                 setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
                 setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
                 setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL)
             }
 
-            // Main (CABAC) compresses better than Baseline at the same bitrate;
-            // Chromecast's OFFER advertises main. Baseline stays the fallback.
+            // Main (CABAC) compresses better than Baseline; Chromecast's OFFER advertises main.
             if (hevc) {
                 setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain)
                 setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
@@ -258,16 +243,13 @@ class ScreenEncoder(
                 setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel52)
             }
 
-            // Repeat the last frame when the screen is static, otherwise the
-            // receiver's decoder stalls and playback looks frozen.
+            // Repeat the last frame on a static screen so the decoder does not stall.
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, STATIC_FRAME_REPEAT_US)
         }
 
     /**
-     * Configures the codec, retrying at AVC Level 4.1 when the device rejects
-     * Level 5.2. Every consumer of this stream (VideoToolbox on macOS, the
-     * d3d12 decoders on Windows, Android's own decoder) handles 5.2; only
-     * some encoders refuse to *produce* it.
+     * Configures the codec, retrying at AVC Level 4.1 when the device rejects Level 5.2. Every
+     * consumer handles 5.2; only some encoders refuse to produce it.
      */
     private fun configureEncoder(encoder: MediaCodec, target: VideoFormat) {
         fun attempt(format: MediaFormat): Boolean = try {
@@ -313,11 +295,8 @@ class ScreenEncoder(
     }
 
     /**
-     * Rebuilds the encoder for the post-rotation dimensions.
-     *
-     * The new encoder is started before the old one is torn down, so a failure
-     * anywhere leaves the old pipeline intact except for the moment its surface
-     * is detached — and that is restored in the failure path.
+     * Rebuilds the encoder for post-rotation dimensions. The new encoder starts before the old one
+     * is torn down, so failure leaves the old pipeline intact (its surface is restored).
      */
     private fun rebuildForRotation() {
         val screen = display
@@ -423,8 +402,7 @@ class ScreenEncoder(
         if (isConfig && hevc) {
             val cached = hevcCachedCsd
             if (cached != null && cached.isNotEmpty()) {
-                // Prepend cached CSD so VPS/SPS/PPS are all present even when
-                // this vendor's config buffer carries only one parameter set.
+                // Prepend cached CSD so VPS/SPS/PPS are all present even if the config buffer has only one.
                 bytes = cached + bytes
             }
         }
@@ -499,6 +477,3 @@ private fun Display.realSize(): Pair<Int, Int> {
     getRealSize(point)
     return point.x to point.y
 }
-
-/** Coroutine channel hint: buffer generously, never conflate encoded video. */
-internal val FRAME_BUFFER_OVERFLOW = BufferOverflow.SUSPEND

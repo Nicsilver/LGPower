@@ -54,9 +54,6 @@ data class RtspResponse(
 ) {
     val isSuccess: Boolean get() = statusCode in 200..299
 
-    /** 401 with a Digest challenge is how password-protected receivers answer. */
-    val isUnauthorized: Boolean get() = statusCode == 401
-
     /**
      * The Digest challenge carried by a 401/470 response, or null. 470
      * Connection Authorization Required is the same gate with a different

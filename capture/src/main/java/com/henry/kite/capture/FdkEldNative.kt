@@ -5,17 +5,11 @@ import android.util.Log
 /**
  * JNI binding to the bundled Fraunhofer FDK-AAC AAC-ELD encoder (libfdkeld.so).
  *
- * Phones without a usable MediaCodec AAC-ELD encoder (e.g. Vivo/MediaTek) use
- * this software encoder so AirPlay can always negotiate AAC-ELD on LG TVs,
- * which accept ALAC but play it silently. It is the software fallback after
- * verified hardware MediaCodec AAC-ELD ([AudioCodecSupport.findAirPlayEldEncoders]);
- * no ALAC encoder is shipped. The library is built from
- * third_party/fdk-aac (AOT 39, 44.1 kHz stereo, 480 samples/frame, 256 kbps,
- * TT_MP4_RAW, SBR off); its AudioSpecificConfig is f8 e8 50 00.
- *
- * On the JVM the library can be loaded explicitly with the system property
- * `lgpower.fdkeld.lib` (used by the host JNI verification test); Android loads
- * `libfdkeld.so` from the APK's jniLibs.
+ * Software fallback after verified hardware MediaCodec AAC-ELD, so AirPlay can always negotiate
+ * AAC-ELD on LG TVs (they accept ALAC but play it silently); no ALAC encoder is shipped. Built
+ * from third_party/fdk-aac (AOT 39, 44.1 kHz stereo, 480 samples/frame, 256 kbps, TT_MP4_RAW, SBR
+ * off); ASC f8 e8 50 00. On the JVM the library can be loaded explicitly via system property
+ * `lgpower.fdkeld.lib` (host JNI test); Android loads `libfdkeld.so` from jniLibs.
  */
 internal object FdkEldNative {
 
@@ -69,8 +63,8 @@ internal object FdkEldNative {
     }
 
     /**
-     * Encodes exactly one 480-sample stereo S16LE frame into [out] (>= [MAX_FRAME_BYTES]).
-     * Returns payload bytes (>0), 0 when no frame was emitted yet, or a negative error.
+     * Encodes one 480-sample stereo S16LE frame into [out] (>= [MAX_FRAME_BYTES]); returns payload
+     * bytes (>0), 0 when no frame was emitted yet, or a negative error.
      */
     fun encode(handle: Long, pcm: ByteArray, pcmBytes: Int, out: ByteArray): Int {
         if (handle == 0L) return -1

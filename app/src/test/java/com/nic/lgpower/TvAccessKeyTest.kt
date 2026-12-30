@@ -265,7 +265,6 @@ class TvAccessKeyTest {
             port = 22,
             auth = TvLogText.KeySource.PER_INSTALL.authLabel,
             uid = 0,
-            idOutput = "uid=0(root)",
             keySource = TvLogText.KeySource.PER_INSTALL,
         )
         val detection = TvLogText.Detection(

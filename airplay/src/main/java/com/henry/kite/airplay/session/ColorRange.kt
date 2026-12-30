@@ -1,18 +1,11 @@
 package com.henry.kite.airplay.session
 
 /**
- * Rewrites H.264/HEVC parameter-set VUI so the bitstream is tagged as
- * full-range BT.709 (0-255), matching what AirPlay receivers expect.
- *
- * LG's AirPlay receiver treats mirroring video as full-range: a limited-range
- * stream (the Android encoder default) arrives with lifted blacks and muted
- * colour. The encoder is also asked for full range through MediaFormat's
- * color-range/color-standard/color-transfer keys; these patchers are the
- * safety net for vendor encoders that encode 0-255 but still write
- * video_full_range_flag = 0 into the SPS (observed on MediaTek encoders).
- *
- * Both functions leave the input untouched when the SPS cannot be parsed, so a
- * future codec profile cannot break the cast.
+ * Rewrites H.264/HEVC parameter-set VUI so the bitstream is tagged full-range BT.709 (0-255), as
+ * AirPlay receivers expect: limited-range output arrives with lifted blacks and muted colour on
+ * LG TVs. The encoder is also asked for full range via MediaFormat keys; these patchers are the
+ * safety net for vendor encoders that encode 0-255 but still write `video_full_range_flag = 0`
+ * (observed on MediaTek). Input is left untouched when the SPS cannot be parsed.
  */
 
 /** H.264: sets video_full_range_flag = 1 in an SPS NAL unit (no start code). */
