@@ -14,7 +14,6 @@ const val BOTTOM_BUTTON = 56f
 const val DIAL_BUTTON = 52f
 const val ROW_GAP = 10f
 const val NAME_SP = 11f
-private val NAME_SIZES = floatArrayOf(NAME_SP, 10f, 9f)
 
 /** How big the name under a button comes out, in px. */
 fun interface NameMeasure {
@@ -27,20 +26,15 @@ data class ButtonName(val text: String, val short: String = text)
 /** A name as it is drawn. An empty [text] keeps its line, so the row stays level. */
 data class NameText(val text: String, val sp: Float)
 
-/**
- * The names of one row, none of them cut off: in full at the largest size that takes each, else the
- * short one, and all of the row in one size. Where even a short name does not fit, the row has none.
- */
+/** [crowdedNames] for one row, where a button may carry no name at all. */
 fun fitNames(names: List<ButtonName?>, width: Int, measure: NameMeasure): List<NameText> {
-    fun sizeFor(text: String) = NAME_SIZES.firstOrNull { measure.size(text, it, Int.MAX_VALUE shr 2).first <= width }
-    val picked = names.map { name ->
-        if (name == null || name.text.isEmpty()) return@map null
-        sizeFor(name.text)?.let { name.text to it } ?: sizeFor(name.short)?.let { name.short to it }
-            ?: return names.map { NameText("", NAME_SP) }
-    }
-    val sp = picked.mapNotNull { it?.second }.minOrNull() ?: NAME_SP
-    return picked.map { NameText(it?.first ?: "", sp) }
+    val pairs = names.map { (it?.text ?: "") to (it?.short ?: "") }
+    val fitted = crowdedNames(pairs, width.toFloat()) { text, sp -> measure.size(text, sp, UNBOUNDED).first.toFloat() }
+        ?: return names.map { NameText("", NAME_SP) }
+    return fitted.names.map { NameText(it, fitted.sp) }
 }
+
+private const val UNBOUNDED = Int.MAX_VALUE shr 2
 
 /** How a row is sized. With no [fit] the cells size themselves, as the XML once did. */
 data class RowPlan(val button: Float, val fit: RowFit?, val asAlways: Boolean)

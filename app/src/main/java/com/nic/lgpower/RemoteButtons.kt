@@ -371,7 +371,7 @@ class RemoteButtons(
             it.text = text
             // Longer words would not fit inside the circle at the size "123" has
             if (text.length > 3) it.textSize = 11f
-            if (action.id.startsWith(ButtonActions.DIGIT_PREFIX)) it.textSize = 22f
+            if (action.group == ActionGroup.NUMBERS) it.textSize = 22f
         }
         val button: View = when (val icon = action.icon) {
             is ActionIcon.Image -> image().apply { setImageResource(icon.res) }
