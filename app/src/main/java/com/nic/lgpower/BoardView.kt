@@ -283,7 +283,6 @@ class BoardView(context: Context, val theme: ThemeConfig, private val host: Boar
             put(ring, width, height, 1)
         }
         describe(ring)
-        ring.isClickable = false
         ring.diameter = diameter
         val springs = moves.getOrPut(ring) {
             Sprung<View>(ring, floatProperty("x", { it.translationX }, { v, s -> v.translationX = s }), 0.5f) to

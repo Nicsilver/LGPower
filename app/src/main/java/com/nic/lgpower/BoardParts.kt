@@ -1,6 +1,6 @@
 package com.nic.lgpower
 
-import android.animation.ValueAnimator
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.DashPathEffect
@@ -14,6 +14,7 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.util.TypedValue
 import android.view.Choreographer
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
@@ -110,6 +111,10 @@ class DashRing(context: Context, color: Int, private val plus: Boolean) : View(c
     /** The circle may be smaller than the view, which is then only tap area. */
     var diameter = 0f
         set(value) { field = value; invalidate() }
+
+    // Fingers are handled by the board; the ring is only clickable for a screen reader
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent) = false
 
     override fun onDraw(canvas: Canvas) {
         val d = if (diameter > 0f) diameter else minOf(width, height).toFloat()

@@ -215,6 +215,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         back.remove()
         header?.let { root.removeView(it) }
         header = null
+        footer?.let { shifts.remove(it) }
         footer = null
         warning = null
         shortcutsPill = null
@@ -297,7 +298,9 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
     }
 
     private fun remember(undo: ButtonLayout, text: String, delay: Long = 120) {
-        bar().show(text, { restore(undo) }, delay)
+        val tv = tvId
+        // Another TV may have been picked while the message was still up
+        bar().show(text, { if (TvStore.activeId(screen.prefs) == tv) restore(undo) }, delay)
     }
 
     private fun restore(layout: ButtonLayout) {
@@ -1114,7 +1117,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
             shortcutsPill?.let { view.take(it); shortcutsPill = null }
             addPill()
             show(slotsFor(layout), layout, BoardChange.NOW)
-            view.wiggle(true)
+            if (!picker.isOpen) view.wiggle(true)
         }
     }
 
