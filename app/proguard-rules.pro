@@ -6,3 +6,7 @@
 -keep class com.jcraft.jsch.** { *; }
 -dontwarn com.jcraft.jsch.**
 -dontwarn org.bouncycastle.**
+
+# ConnectSDK's unused EdDSA helper references a JDK-internal X.509 class that is not on
+# Android; R8 needs this library warning suppressed for release builds.
+-dontwarn sun.security.x509.**
