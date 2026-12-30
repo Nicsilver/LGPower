@@ -403,7 +403,7 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
             onRemote = { current.ids },
             onPick = { id -> chosen = id to picker.nameOf(id); PickResult.Landed },
             onClosing = {
-                root.postScaled(130) {
+                root.postScaled(100) {
                     chosen?.let { (id, name) ->
                         val slot = screen.buttons.slots.firstOrNull { it.pos == pos }
                         if (slot != null) swapFromMenu(slot.key, id, name)
@@ -445,11 +445,12 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
                 if (layout === shown) return@PickRequest
                 val places = slotsFor(layout)
                 bringIntoView(places, layout.positions().filter { layout.keyAt(it) !in shown.positions().map(shown::keyAt) })
-                view.postScaled(130) {
+                // Once the page is more than half gone
+                view.postScaled(100) {
                     if (board !== view || mode != Mode.EDITING) return@postScaled
                     val known = shown.positions().map { shown.keyAt(it) }.toSet()
                     val born = layout.positions().mapNotNull { layout.keyAt(it) }.filter { it !in known }
-                    show(places, layout, BoardChange(popFrom = 0.4f, popDelay = { 60L * min(born.indexOf(it).coerceAtLeast(0), 2) }))
+                    show(places, layout, BoardChange(popFrom = 0.4f, popDelay = { 60L * (1 + min(born.indexOf(it).coerceAtLeast(0), 2)) }))
                 }
             },
             onClosed = { view.postScaled(300) { if (mode == Mode.EDITING && !picker.isOpen) view.wiggle(true) } },
@@ -818,6 +819,9 @@ class RemoteEditor(private val screen: EditorScreen) : BoardHost {
         var done = false
 
         fun start() {
+            // Picked up in mid-flight: it stops where it is and follows from there
+            cell.x.set(cell.translationX)
+            cell.y.set(cell.translationY)
             board!!.getLocationOnScreen(origin)
             val centreX = origin[0] + cell.centreX
             val centreY = origin[1] + cell.centreY
