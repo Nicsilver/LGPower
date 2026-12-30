@@ -37,4 +37,20 @@ interface RemoteActions {
     fun openInputs()
     fun openKeyboard()
     fun openShortcutSettings()
+    /** PLAY or PAUSE by itself, which the Play/Pause button then goes on from. */
+    fun playKey(key: String)
+    /** One volume step, with the feedback a button gives; a slider's ends use [volume]. */
+    fun stepVolume(up: Boolean)
+    fun stepBrightness(up: Boolean)
+    fun liveTv()
+    fun switchInput(inputId: String)
+    fun screenOff()
+    fun openPictureModes()
+    fun openSoundModes()
+    fun openColorKeys()
+    fun openMediaKeys()
+    fun openNumpad()
+    fun openServiceMenu()
+    /** Makes [button] the Touchpad button: drag from it to move the pointer, hold still to lock the pad open. */
+    fun touchpadButton(button: android.view.View)
 }

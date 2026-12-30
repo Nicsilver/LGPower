@@ -1,0 +1,179 @@
+package com.nic.lgpower
+
+/** What has to be there for an action to do anything. */
+enum class Need {
+    IR_BLASTER,
+    /** Some TVs lack the service behind it: webOS 1.x answers 404. */
+    TV_SUPPORT,
+    /** An app on the TV, named by the action's id. */
+    APP,
+    /** An input on the TV, named by the action's id. */
+    INPUT
+}
+
+enum class ActionGroup(val label: String) {
+    TV("TV"), NAVIGATION("Navigation"), WATCH("Watch"), NUMBERS("Numbers"), PLAYBACK("Playback"),
+    SOUND_PICTURE("Sound and picture"), OPENS("Opens more"), COLOR_KEYS("Color keys"), INPUTS("Inputs"), APPS("Apps")
+}
+
+sealed class ActionIcon {
+    /** [tinted] is false for a drawing with colours of its own. */
+    data class Image(val res: Int, val tinted: Boolean = true) : ActionIcon()
+    data class Word(val text: String) : ActionIcon()
+    /** Nothing but the button's own fill, as on the colour keys. */
+    object Blank : ActionIcon()
+    data class App(val appId: String) : ActionIcon()
+}
+
+sealed class ActionHold {
+    /** Something else once the button has been held. */
+    class LongPress(val name: String, val run: RemoteActions.() -> Unit) : ActionHold()
+    /** Sends on touch and goes on while held. */
+    class Repeat(val key: RemoteActions.() -> HoldKey) : ActionHold()
+    /** The button is touched, not clicked: see [RemoteActions.touchpadButton]. */
+    object Touchpad : ActionHold()
+}
+
+/** One thing a button can do. [id] is stored on the phone, so it is never renamed or reused. */
+class RemoteAction(
+    val id: String,
+    val name: String,
+    val group: ActionGroup,
+    val icon: ActionIcon,
+    /** The word under the button, and what a screen reader says for it. */
+    val label: String = name,
+    val description: String = name,
+    /** A fill of its own in place of the theme's button colour. */
+    val fill: Int? = null,
+    val needs: Set<Need> = emptySet(),
+    val hold: ActionHold? = null,
+    val tap: RemoteActions.() -> Unit
+)
+
+/** Every action a button can have. */
+object ButtonActions {
+
+    const val POWER = "power"
+    const val APP_PREFIX = "app:"
+    const val INPUT_PREFIX = "input:"
+
+    private val tv = listOf(
+        RemoteAction(POWER, "Power", ActionGroup.TV, ActionIcon.Image(R.drawable.ic_power, tinted = false),
+            fill = R.drawable.bg_circle_red,
+            hold = ActionHold.LongPress("Power by IR") { powerIr() }) { power() },
+        RemoteAction("power_ir", "Power by IR", ActionGroup.TV, ActionIcon.Image(R.drawable.ic_power, tinted = false),
+            label = "IR Power", fill = R.drawable.bg_circle_red, needs = setOf(Need.IR_BLASTER)) { powerIr() },
+        RemoteAction("screen_off", "Screen Off", ActionGroup.TV, ActionIcon.Image(R.drawable.ic_screen_off),
+            needs = setOf(Need.TV_SUPPORT)) { screenOff() },
+        RemoteAction("input", "Input", ActionGroup.TV, ActionIcon.Image(R.drawable.ic_input),
+            description = "Input Source") { openInputs() },
+        key("home", "Home", ActionGroup.TV, ActionIcon.Image(R.drawable.ic_home), "HOME"),
+        RemoteAction("menu", "Menu", ActionGroup.TV, ActionIcon.Image(R.drawable.ic_settings), description = "Settings",
+            hold = ActionHold.LongPress("Home") { press("HOME") }) { press("MENU") },
+        RemoteAction("back", "Back", ActionGroup.TV, ActionIcon.Image(R.drawable.ic_back),
+            hold = ActionHold.LongPress("Exit") { press("EXIT") }) { press("BACK") },
+        key("exit", "Exit", ActionGroup.TV, ActionIcon.Word("EXIT"), "EXIT"),
+        RemoteAction("service_menu", "Service menu", ActionGroup.TV, ActionIcon.Word("SVC"), label = "Service",
+            needs = setOf(Need.TV_SUPPORT)) { openServiceMenu() }
+    )
+
+    private val navigation = listOf(
+        arrow("up", "Up", R.drawable.ic_arrow_up, Arrow.UP),
+        arrow("down", "Down", R.drawable.ic_arrow_down, Arrow.DOWN),
+        arrow("left", "Left", R.drawable.ic_arrow_left, Arrow.LEFT),
+        arrow("right", "Right", R.drawable.ic_arrow_right, Arrow.RIGHT),
+        RemoteAction("ok", "OK", ActionGroup.NAVIGATION, ActionIcon.Word("OK")) { ok() }
+    )
+
+    private val watch = listOf(
+        key("guide", "Guide", ActionGroup.WATCH, ActionIcon.Word("GUIDE"), "GUIDE"),
+        key("info", "Info", ActionGroup.WATCH, ActionIcon.Word("INFO"), "INFO"),
+        RemoteAction("live_tv", "Live TV", ActionGroup.WATCH, ActionIcon.Word("LIVE")) { liveTv() },
+        key("channel_list", "Channel list", ActionGroup.WATCH, ActionIcon.Word("LIST"), "LIST", label = "Channels"),
+        RemoteAction("channel_up", "Channel up", ActionGroup.WATCH, ActionIcon.Image(R.drawable.ic_channel_up),
+            label = "CH +") { channel(true) },
+        RemoteAction("channel_down", "Channel down", ActionGroup.WATCH, ActionIcon.Image(R.drawable.ic_channel_down),
+            label = "CH −") { channel(false) },
+        key("subtitles", "Subtitles", ActionGroup.WATCH, ActionIcon.Word("CC"), "CC")
+    )
+
+    private val numbers = (0..9).map { key("digit_$it", "$it", ActionGroup.NUMBERS, ActionIcon.Word("$it"), "$it") } +
+        key("dash", "Dash", ActionGroup.NUMBERS, ActionIcon.Word("–"), "DASH")
+
+    private val playback = listOf(
+        RemoteAction("play_pause", "Play/Pause", ActionGroup.PLAYBACK, ActionIcon.Image(R.drawable.ic_play_pause)) { playPause() },
+        RemoteAction("play", "Play", ActionGroup.PLAYBACK, ActionIcon.Image(R.drawable.ic_play)) { playKey("PLAY") },
+        RemoteAction("pause", "Pause", ActionGroup.PLAYBACK, ActionIcon.Image(R.drawable.ic_pause)) { playKey("PAUSE") },
+        key("rewind", "Rewind", ActionGroup.PLAYBACK, ActionIcon.Image(R.drawable.ic_rewind), "REWIND"),
+        key("forward", "Forward", ActionGroup.PLAYBACK, ActionIcon.Image(R.drawable.ic_fast_forward), "FASTFORWARD",
+            description = "Fast forward")
+    )
+
+    private val soundAndPicture = listOf(
+        RemoteAction("mute", "Mute", ActionGroup.SOUND_PICTURE, ActionIcon.Image(R.drawable.ic_mute)) { toggleMute() },
+        RemoteAction("volume_up", "Volume up", ActionGroup.SOUND_PICTURE, ActionIcon.Image(R.drawable.ic_volume_up),
+            label = "Vol +") { stepVolume(true) },
+        RemoteAction("volume_down", "Volume down", ActionGroup.SOUND_PICTURE, ActionIcon.Image(R.drawable.ic_volume_down),
+            label = "Vol −") { stepVolume(false) },
+        RemoteAction("sound", "Sound", ActionGroup.SOUND_PICTURE, ActionIcon.Image(R.drawable.ic_sound),
+            description = "Sound Mode", needs = setOf(Need.TV_SUPPORT)) { openSoundModes() },
+        RemoteAction("picture", "Picture", ActionGroup.SOUND_PICTURE, ActionIcon.Image(R.drawable.ic_picture),
+            description = "Picture Mode", needs = setOf(Need.TV_SUPPORT)) { openPictureModes() },
+        RemoteAction("brightness_up", "Brightness up", ActionGroup.SOUND_PICTURE, ActionIcon.Image(R.drawable.ic_brightness_up),
+            label = "Bright +", needs = setOf(Need.TV_SUPPORT)) { stepBrightness(true) },
+        RemoteAction("brightness_down", "Brightness down", ActionGroup.SOUND_PICTURE, ActionIcon.Image(R.drawable.ic_brightness_down),
+            label = "Bright −", needs = setOf(Need.TV_SUPPORT)) { stepBrightness(false) }
+    )
+
+    private val opens = listOf(
+        // A plain tap does nothing: the button answers to the finger itself
+        RemoteAction("touchpad", "Touchpad", ActionGroup.OPENS, ActionIcon.Image(R.drawable.ic_touchpad),
+            hold = ActionHold.Touchpad) {},
+        RemoteAction("keyboard", "Keyboard", ActionGroup.OPENS, ActionIcon.Image(R.drawable.ic_keyboard)) { openKeyboard() },
+        RemoteAction("numpad", "Numpad", ActionGroup.OPENS, ActionIcon.Word("123")) { openNumpad() },
+        RemoteAction("colors", "Colors", ActionGroup.OPENS, ActionIcon.Image(R.drawable.ic_colors, tinted = false),
+            description = "Color Buttons") { openColorKeys() },
+        RemoteAction("media", "Media", ActionGroup.OPENS, ActionIcon.Image(R.drawable.ic_film),
+            description = "Media keys") { openMediaKeys() }
+    )
+
+    private val colorKeys = listOf(
+        colorKey("red", "Red", R.drawable.bg_circle_red),
+        colorKey("green", "Green", R.drawable.bg_circle_green),
+        colorKey("yellow", "Yellow", R.drawable.bg_circle_yellow),
+        colorKey("blue", "Blue", R.drawable.bg_circle_blue)
+    )
+
+    /** The actions every TV has; apps and inputs come on top, by id. */
+    val fixed: List<RemoteAction> = tv + navigation + watch + numbers + playback + soundAndPicture + opens + colorKeys
+
+    private val byId = fixed.associateBy { it.id }
+
+    fun app(appId: String, title: String) = RemoteAction(APP_PREFIX + appId, title, ActionGroup.APPS,
+        ActionIcon.App(appId), needs = setOf(Need.APP)) { launchApp(appId) }
+
+    fun input(inputId: String, label: String) = RemoteAction(INPUT_PREFIX + inputId, label, ActionGroup.INPUTS,
+        ActionIcon.Image(R.drawable.ic_input), needs = setOf(Need.INPUT)) { switchInput(inputId) }
+
+    /**
+     * The action stored as [id], or null for an empty slot: an id from a newer version, or an app or
+     * input that [appTitle] or [inputLabel] cannot name, which is one the TV no longer has.
+     */
+    fun find(id: String, appTitle: (String) -> String? = { null }, inputLabel: (String) -> String? = { null }): RemoteAction? =
+        when {
+            id.startsWith(APP_PREFIX) -> id.removePrefix(APP_PREFIX).let { app -> appTitle(app)?.let { app(app, it) } }
+            id.startsWith(INPUT_PREFIX) -> id.removePrefix(INPUT_PREFIX).let { input -> inputLabel(input)?.let { input(input, it) } }
+            else -> byId[id]
+        }
+
+    private fun key(id: String, name: String, group: ActionGroup, icon: ActionIcon, key: String,
+                    label: String = name, description: String = name) =
+        RemoteAction(id, name, group, icon, label = label, description = description) { press(key) }
+
+    private fun arrow(id: String, name: String, res: Int, arrow: Arrow) =
+        RemoteAction(id, name, ActionGroup.NAVIGATION, ActionIcon.Image(res),
+            hold = ActionHold.Repeat { arrow(arrow) }) { arrow(arrow).run { down(); up() } }
+
+    private fun colorKey(id: String, name: String, fill: Int) =
+        RemoteAction(id, name, ActionGroup.COLOR_KEYS, ActionIcon.Blank, fill = fill) { press(name.uppercase()) }
+}

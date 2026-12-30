@@ -85,6 +85,19 @@ private object NoActions : RemoteActions {
     override fun openInputs() {}
     override fun openKeyboard() {}
     override fun openShortcutSettings() {}
+    override fun playKey(key: String) {}
+    override fun stepVolume(up: Boolean) {}
+    override fun stepBrightness(up: Boolean) {}
+    override fun liveTv() {}
+    override fun switchInput(inputId: String) {}
+    override fun screenOff() {}
+    override fun openPictureModes() {}
+    override fun openSoundModes() {}
+    override fun openColorKeys() {}
+    override fun openMediaKeys() {}
+    override fun openNumpad() {}
+    override fun openServiceMenu() {}
+    override fun touchpadButton(button: View) {}
 }
 
 private fun dot(context: Context) = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFF4CAF50.toInt()) }

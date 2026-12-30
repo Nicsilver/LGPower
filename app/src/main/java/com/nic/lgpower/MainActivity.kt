@@ -105,6 +105,7 @@ class MainActivity : AppCompatActivity() {
     private val moveThresholdPx = 12f
     private var lockAnimator: ValueAnimator? = null
     private var exitTouchpadFn: (() -> Unit)? = null
+    private var touchpadButtonTouch: View.OnTouchListener? = null
     private var moveAccumulator = 0f
     private val hapticMovePx = 32f
     private var brightnessDragLevel = 0
@@ -186,10 +187,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Screen Off — WiFi
-        findViewById<View>(R.id.btn_screen_off).setOnClickListener {
-            if (!screenOffButton.tap()) return@setOnClickListener
-            runCommand({ client.turnOffScreen() }, screenOffButton::settled) { Thread(it).start() }
-        }
+        findViewById<View>(R.id.btn_screen_off).setOnClickListener { turnScreenOff() }
 
         // D-pad
         val dpadHl = setupDpadHighlight()
@@ -249,32 +247,19 @@ class MainActivity : AppCompatActivity() {
         // only a tap outside it (dispatchTouchEvent) restores the normal row
         findViewById<View>(R.id.btn_colors).setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            if (!colorRowJustDismissed) {
-                slideRowId = R.id.color_buttons_row
-                colorRowOpen = true
-                slideRow().visibility = View.VISIBLE
-                findViewById<View>(R.id.normal_bottom_row).visibility = View.GONE
-            }
+            openSlideRow(R.id.color_buttons_row)
         }
         findViewById<View>(R.id.btn_media).setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            if (!colorRowJustDismissed) {
-                slideRowId = R.id.media_buttons_row
-                colorRowOpen = true
-                slideRow().visibility = View.VISIBLE
-                findViewById<View>(R.id.normal_bottom_row).visibility = View.GONE
-                styleMediaButton()
-            }
+            openSlideRow(R.id.media_buttons_row)
         }
         listOf(R.id.btn_color_red to "RED", R.id.btn_color_green to "GREEN",
                R.id.btn_color_yellow to "YELLOW", R.id.btn_color_blue to "BLUE",
                R.id.btn_media_rew to "REWIND", R.id.btn_media_play to "PLAY",
                R.id.btn_media_pause to "PAUSE", R.id.btn_media_ff to "FASTFORWARD")
             .forEach { (id, key) -> findViewById<View>(id).setOnClickListener {
-                if (key == "PLAY" || key == "PAUSE") {
-                    playToggle.sent(key)
-                    sendPlayKey(key)
-                } else sendKeyCommand { client.pressKey(key) }
+                if (key == "PLAY" || key == "PAUSE") remoteActions.playKey(key)
+                else remoteActions.press(key)
             } }
 
         // Numpad mode — full-screen swap with the normal remote
@@ -378,7 +363,7 @@ class MainActivity : AppCompatActivity() {
         btnExit.setOnClickListener { exitTouchpad() }
 
         // Touchpad button — hold still to lock, drag to use normally
-        findViewById<View>(R.id.btn_touchpad).setOnTouchListener { v, event ->
+        touchpadButtonTouch = View.OnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -456,6 +441,7 @@ class MainActivity : AppCompatActivity() {
                 else -> false
             }
         }
+        findViewById<View>(R.id.btn_touchpad).setOnTouchListener(touchpadButtonTouch)
     }
 
     override fun onResume() {
@@ -981,7 +967,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         closeFullRemoteModes()
-        val ui = LayoutUi(this, ThemeManager.getActiveTheme(this), layoutActions)
+        val ui = LayoutUi(this, ThemeManager.getActiveTheme(this), remoteActions)
         val screen = LayoutScreen(ui, layout, LayoutStore.leftHanded(appPrefs, TvStore.activeId(appPrefs)),
             client.layoutShortcuts())
         setupTitlePicker(screen.title)
@@ -1000,6 +986,21 @@ class MainActivity : AppCompatActivity() {
         if (colorRowOpen) closeSlideRow()
     }
 
+    /** The colour or media keys, sliding in over the bottom row until a tap lands outside them. */
+    private fun openSlideRow(rowId: Int) {
+        if (colorRowJustDismissed) return
+        slideRowId = rowId
+        colorRowOpen = true
+        slideRow().visibility = View.VISIBLE
+        findViewById<View>(R.id.normal_bottom_row).visibility = View.GONE
+        if (rowId == R.id.media_buttons_row) styleMediaButton()
+    }
+
+    private fun turnScreenOff() {
+        if (!screenOffButton.tap()) return
+        runCommand({ client.turnOffScreen() }, screenOffButton::settled) { Thread(it).start() }
+    }
+
     private fun closeSlideRow() {
         colorRowOpen = false
         slideRow().visibility = View.GONE
@@ -1013,7 +1014,7 @@ class MainActivity : AppCompatActivity() {
         screen.render(RemoteState(currentVolume, currentMuted, now))
     }
 
-    private val layoutActions = object : RemoteActions {
+    private val remoteActions: RemoteActions = object : RemoteActions {
         override val volume: LevelActions get() = volumeActions
         override fun arrow(arrow: Arrow) = holdKey {
             when (arrow) {
@@ -1036,6 +1037,28 @@ class MainActivity : AppCompatActivity() {
         override fun openKeyboard() { tick(); showTextInputDialog() }
         override fun openShortcutSettings() = startActivity(android.content.Intent(this@MainActivity, SettingsActivity::class.java)
             .putExtra(SettingsActivity.EXTRA_SHOW_SHORTCUTS, true))
+        override fun playKey(key: String) {
+            playToggle.sent(key)
+            sendPlayKey(key)
+        }
+        override fun stepVolume(up: Boolean) { tick(); volumeActions.step(up) }
+        override fun stepBrightness(up: Boolean) { tick(); this@MainActivity.stepBrightness(if (up) 5 else -5) }
+        override fun liveTv() = sendCommand { client.launchApp(LIVE_TV_APP) }
+        override fun switchInput(inputId: String) {
+            tick()
+            sendCommand { client.switchInput(inputId) }
+        }
+        override fun screenOff() = turnScreenOff()
+        override fun openPictureModes() { tick(); showPicturePicker() }
+        override fun openSoundModes() { tick(); showSoundPicker() }
+        override fun openColorKeys() { tick(); openSlideRow(R.id.color_buttons_row) }
+        override fun openMediaKeys() { tick(); openSlideRow(R.id.media_buttons_row) }
+        override fun openNumpad() { tick(); setNumpadMode(true) }
+        override fun openServiceMenu() {
+            tick()
+            startActivity(android.content.Intent(this@MainActivity, ServiceMenuWifiActivity::class.java))
+        }
+        override fun touchpadButton(button: View) = button.setOnTouchListener(touchpadButtonTouch)
         private fun tick() { window.decorView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
     }
 
