@@ -190,19 +190,84 @@ class EmptyBackspace {
 const val DELETE_FIELD_CHANGED = "Stopped deleting, the field on the TV changed"
 const val DELETE_KEYBOARD_CLOSED = "Stopped deleting, the keyboard was closed"
 
+/** webOS 1.x drops a delete, or keeps a letter, when the next delete or text comes sooner than this after one. */
+const val DELETE_GAP_MS = 70L
+/** How long the TV gets to report the field after a run of deletes. */
+const val LEFTOVER_SETTLE_MS = 300L
+private const val LEFTOVER_POLL_MS = 20L
+
+/** The focused field's text length. [reports] counts the frames that gave one, [rises] those where it grew. */
+data class TextLength(val length: Int, val reports: Int, val rises: Int)
+
 /**
- * [count] letters as that many deletes of one, each sent once the last was answered: webOS 1.x takes one
- * per call whatever count says. [stopReason] is asked before each letter of a run, so the rest never
- * reaches another field.
+ * How many of [count] deletes the TV did not take. 0 whenever that is not certain: one delete too many
+ * eats text that was meant to stay.
  */
-fun deleteOnTv(count: Int, stopReason: () -> String?, send: (Int) -> TypeResult): TypeResult {
-    repeat(count) {
-        // A lone Backspace still goes out when the sheet is closed right after it
-        if (count > 1) stopReason()?.let { return TypeResult.Failed(it) }
-        val result = send(1)
-        if (result !== TypeResult.Typed) return result
+fun missedDeletes(count: Int, before: TextLength, after: TextLength?): Int {
+    // No new report, or something else wrote in the field meanwhile
+    if (after == null || after.reports == before.reports || after.rises != before.rises) return 0
+    // No drop at all: the TV may give only a window of a long text, or not follow the deletes
+    if (after.length >= before.length) return 0
+    val missed = after.length - maxOf(before.length - count, 0)
+    // Dropped calls are a few; more than that says the report is not about these deletes
+    return if (missed in 1..maxOf(2, count / 10)) missed else 0
+}
+
+/**
+ * Keeps edits of the TV's field [DELETE_GAP_MS] behind the last delete. The gap counts from when that was
+ * sent, so a slow network adds nothing. [sleep] blocks.
+ */
+class EditPacer(private val now: () -> Long, private val sleep: (Long) -> Unit) {
+    @Volatile private var deletedAt = Long.MIN_VALUE / 2
+
+    /** Before anything that must not run into a delete. */
+    fun awaitGap() {
+        val wait = deletedAt + DELETE_GAP_MS - now()
+        if (wait > 0) sleep(wait)
     }
-    return TypeResult.Typed
+
+    /**
+     * [count] letters as that many deletes of one, each sent once the last was answered: webOS 1.x takes one
+     * per call whatever count says. [stopReason] is asked before each letter of a run, so the rest never
+     * reaches another field. Deletes the TV still missed are sent once more, unless [followed] says that
+     * more typing waits. [field] is null when the TV's report cannot be trusted.
+     */
+    fun deleteOnTv(
+        count: Int,
+        stopReason: () -> String?,
+        field: () -> TextLength? = { null },
+        followed: () -> Boolean = { false },
+        send: (Int) -> TypeResult,
+    ): TypeResult {
+        val before = if (count > 1) field() else null
+        repeat(count) {
+            awaitGap()
+            // A lone Backspace still goes out when the sheet is closed right after it
+            if (count > 1) stopReason()?.let { return TypeResult.Failed(it) }
+            val result = delete(send)
+            if (result !== TypeResult.Typed) return result
+        }
+        if (before == null) return TypeResult.Typed
+        val skip = { followed() || stopReason() != null }
+        var waited = 0L
+        while (waited < LEFTOVER_SETTLE_MS) {
+            if (skip()) return TypeResult.Typed
+            sleep(LEFTOVER_POLL_MS)
+            waited += LEFTOVER_POLL_MS
+        }
+        repeat(missedDeletes(count, before, field())) {
+            awaitGap()
+            if (skip()) return TypeResult.Typed
+            val result = delete(send)
+            if (result !== TypeResult.Typed) return result
+        }
+        return TypeResult.Typed
+    }
+
+    private fun delete(send: (Int) -> TypeResult): TypeResult {
+        deletedAt = now()
+        return send(1)
+    }
 }
 
 sealed class TypeOp {
@@ -225,6 +290,10 @@ class TypeQueue(
     private val waiting = ArrayDeque<TypeOp>()
     private var current: TypeOp? = null
 
+    /** Something waits behind the call that is out. Read from the thread making that call. */
+    @Volatile var backlog = false
+        private set
+
     /** A delete the TV has not answered yet, sent or still waiting. */
     val deletePending get() = current is TypeOp.Delete || waiting.any { it is TypeOp.Delete }
 
@@ -239,8 +308,9 @@ class TypeQueue(
     }
 
     private fun next() {
-        if (current != null) return
-        val op = waiting.removeFirstOrNull() ?: return
+        val op = if (current == null) waiting.removeFirstOrNull() else null
+        backlog = waiting.isNotEmpty()
+        if (op == null) return
         current = op
         run(op) { result ->
             current = null

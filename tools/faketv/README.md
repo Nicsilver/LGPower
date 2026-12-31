@@ -82,6 +82,9 @@ greeting names webOS 1.4.0 unless `--os-release` is given. `system/turnOff` push
 answering and new ones are refused. Restart the fake to turn that TV back on, or run it with
 `--wake-delays` and wake it from the app.
 
+`--kbd-drop-under <ms>` answers a `deleteCharacters` that comes sooner than that after the last one but
+does not apply it, which the same set does to deletes sent back to back (50 is a fair value).
+
 ### Play state flags
 
 The `com.webos.media/getForegroundAppInfo` subscription, which the Play/Pause button goes by, answers

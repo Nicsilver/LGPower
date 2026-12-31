@@ -120,6 +120,9 @@ class TvState:
         self.kbd_text = ""
         # seconds before insertText / deleteCharacters / sendEnterKey are answered
         self.kbd_delay = 0.0
+        # a deleteCharacters sooner than this many seconds after the last one is answered but not applied
+        self.kbd_drop_under = 0.0
+        self.kbd_deleted_at = 0.0
         # a password field: the frames carry no text length
         self.kbd_hidden = False
         # the focused field's maxlength, 0 for none
@@ -931,6 +934,12 @@ def h_delete_characters(payload, ws):
     _kbd_write_gate()
     count = int(payload.get("count", 1))
     log(f"DELETE CHARACTERS count={count}")
+    now = time.monotonic()
+    early = now - STATE.kbd_deleted_at < STATE.kbd_drop_under
+    STATE.kbd_deleted_at = now
+    if early:
+        log("DELETE dropped, too soon after the last")
+        return {}
     if STATE.kbd_focus:
         text = STATE.kbd_text
         # webOS 1.4 deletes one per call, whatever count says
@@ -1474,6 +1483,9 @@ def main():
                          help="registerRemoteKeyboard state: a text field focused (default), none, or flipping every 5 s")
     parser.add_argument("--kbd-delay", type=float, default=0, metavar="MS",
                         help="answer insertText / deleteCharacters / sendEnterKey this many ms late, like a slow TV")
+    parser.add_argument("--kbd-drop-under", type=float, default=0, metavar="MS",
+                        help="lose a deleteCharacters that comes sooner than this after the last one, as webOS 1.4 "
+                             "does (50 is a fair value)")
     parser.add_argument("--kbd-out", default="", metavar="PATH",
                         help="write the focused field's text to this file after every change")
     parser.add_argument("--kbd-control", default="", metavar="PATH",
@@ -1528,6 +1540,7 @@ def main():
     STATE.factory = args.factory
     STATE.kbd_focus = args.kbd_focus != "none"
     STATE.kbd_delay = args.kbd_delay / 1000.0
+    STATE.kbd_drop_under = args.kbd_drop_under / 1000.0
     STATE.kbd_out = args.kbd_out
     STATE.sound_output = args.sound_output
     STATE.webos1 = args.webos1

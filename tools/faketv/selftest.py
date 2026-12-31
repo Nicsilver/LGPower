@@ -80,6 +80,22 @@ async def run_checks():
         socket_path = ptr_reply["payload"]["socketPath"]
         assert socket_path.startswith("wss://")
 
+        async def ime(mid, name, payload, kind="request"):
+            await ws.send(json.dumps({
+                "id": mid, "type": kind, "uri": f"ssap://com.webos.service.ime/{name}", "payload": payload,
+            }))
+            return json.loads(await ws.recv())["payload"]
+
+        await ime("k1", "insertText", {"text": "abc", "replace": False})
+        await ime("k2", "deleteCharacters", {"count": 1})
+        await ime("k3", "deleteCharacters", {"count": 1})
+        await asyncio.sleep(0.1)
+        await ime("k4", "deleteCharacters", {"count": 1})
+        field = await ime("k5", "registerRemoteKeyboard", {"subscribe": True}, "subscribe")
+        left = field["currentWidget"]["surroundingTextLength"]
+        print(f"--kbd-drop-under -> {left} of 3 letters left after 3 deletes, one of them too soon")
+        assert left == 1
+
     async with websockets.connect(socket_path, ssl=ssl_ctx) as pws:
         await pws.send("type:button\nname:UP\n\n")
         print(f"pointer socket -> sent button UP to {socket_path}")
@@ -95,7 +111,7 @@ async def run_checks():
 def main():
     server_path = os.path.join(SCRIPT_DIR, "faketv.py")
     proc = subprocess.Popen(
-        [sys.executable, server_path, "--host", HOST],
+        [sys.executable, server_path, "--host", HOST, "--kbd-drop-under", "50"],
         cwd=SCRIPT_DIR,
         stdout=sys.stdout, stderr=sys.stderr,
     )

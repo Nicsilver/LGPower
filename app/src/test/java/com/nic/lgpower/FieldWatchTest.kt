@@ -3,6 +3,7 @@ package com.nic.lgpower
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -19,6 +20,28 @@ class FieldWatchTest {
     }
 
     private fun delete() { time += 55; watch.deleting() }
+
+    @Test fun theLengthIsOnlyTrustedOnceOurTextHasShown() {
+        assertNull(watch.textLength())
+        report(6)
+        time += 1_000
+        assertEquals(TextLength(6, 1, 0), watch.textLength())
+        for (edit in listOf(watch::inserting, watch::entering)) {
+            edit()
+            time += LEFTOVER_SETTLE_MS - 1
+            assertNull(watch.textLength())
+            time += 1
+            assertEquals(6, watch.textLength()?.length)
+        }
+        delete()
+        report(5)
+        report(8)
+        assertEquals(TextLength(8, 3, 1), watch.textLength())
+        report(null)
+        assertNull(watch.textLength())
+        report(8, focus = false)
+        assertNull(watch.textLength())
+    }
 
     @Test fun theAddressBarsClaimsAfterOurDeletesAreNoMove() {
         report(26)

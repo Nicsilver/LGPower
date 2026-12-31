@@ -53,6 +53,9 @@ class KeyboardSession(
     private var lastText = ""
     private var draftSentAt = Long.MIN_VALUE / 2
 
+    /** More typing waits behind the call that is out. */
+    val typingWaits get() = queue.backlog
+
     val direct get() = mode == KeyboardMode.DIRECT && !searchOnly
 
     val buttons get() = when {

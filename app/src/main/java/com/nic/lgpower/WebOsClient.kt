@@ -1525,6 +1525,7 @@ class WebOsClient(appContext: Context) {
 
     /** Types into the TV's focused field. A permission refusal is retried through the notification route when its effect can be seen. */
     fun typeText(text: String): TypeResult {
+        pacer.awaitGap()
         fieldWatch.inserting()
         return when (val r = sendText(text).also { fieldWatch.inserting() }) {
             is Result.Success -> TypeResult.Typed
@@ -1538,23 +1539,34 @@ class WebOsClient(appContext: Context) {
         }
     }
 
-    /** [closed]: the keyboard is gone, and with it the reports that would show a move to another field. */
-    fun deleteCharacters(count: Int, closed: () -> Boolean): TypeResult {
+    private val pacer = EditPacer(SystemClock::elapsedRealtime, Thread::sleep)
+
+    /**
+     * [closed]: the keyboard is gone, and with it the reports that would show a move to another field.
+     * [followed]: more typing waits, so nothing is spent on checking what these deletes left.
+     */
+    fun deleteCharacters(count: Int, closed: () -> Boolean, followed: () -> Boolean): TypeResult {
         val changes = fieldWatch.changes
         resumeGate.await(RESUME_GATE_MAX_MS)
         // A run stays on one connection, so that losing it ends the run
         val session = commandSession()
+        // A delete's time has to be when it goes out, not when a connect was still running
+        session.awaitSettled()
         val stopReason = {
             if (closed()) DELETE_KEYBOARD_CLOSED else if (fieldWatch.changes != changes) DELETE_FIELD_CHANGED else null
         }
-        return deleteOnTv(count, stopReason) { n ->
+        val field = { fieldWatch.textLength().takeIf { fieldWatch.changes == changes } }
+        return pacer.deleteOnTv(count, stopReason, field, followed) { n ->
             fieldWatch.deleting()
             editResult(resultOf(session.send("ssap://com.webos.service.ime/deleteCharacters", JSONObject().put("count", n))))
         }
     }
 
-    fun sendEnterKey(): TypeResult =
-        editResult(execute("ssap://com.webos.service.ime/sendEnterKey", JSONObject()))
+    fun sendEnterKey(): TypeResult {
+        pacer.awaitGap()
+        fieldWatch.entering()
+        return editResult(execute("ssap://com.webos.service.ime/sendEnterKey", JSONObject()))
+    }
 
     @Volatile private var typedThroughNotification = false
 

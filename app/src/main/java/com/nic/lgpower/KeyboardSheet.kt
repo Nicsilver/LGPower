@@ -148,7 +148,7 @@ class KeyboardSheet(
                 else -> when (op) {
                     is TypeOp.Insert -> client.typeText(op.text)
                     is TypeOp.SendDraft -> client.typeText(op.text)
-                    is TypeOp.Delete -> client.deleteCharacters(op.count) { closed }
+                    is TypeOp.Delete -> client.deleteCharacters(op.count, { closed }) { session.typingWaits }
                     TypeOp.Enter -> client.sendEnterKey()
                     is TypeOp.Search -> search(op.text)
                 }
