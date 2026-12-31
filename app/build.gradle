@@ -11,8 +11,8 @@ android {
         applicationId "com.nic.lgpower"
         minSdk 26
         targetSdk 36
-        versionCode 60
-        versionName "1.45.0"
+        versionCode 61
+        versionName "1.45.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
