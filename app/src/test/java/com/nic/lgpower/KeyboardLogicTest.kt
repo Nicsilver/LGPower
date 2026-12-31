@@ -128,12 +128,15 @@ class KeyboardLogicTest {
         c.queue.add(TypeOp.Insert("c"))
         c.queue.add(TypeOp.Delete(1))
         c.queue.add(TypeOp.Delete(2))
+        c.queue.add(TypeOp.Delete(1, backspace = true))
+        c.queue.add(TypeOp.Delete(1, backspace = true))
         c.queue.add(TypeOp.Insert("d"))
         c.queue.add(TypeOp.Enter)
         c.queue.add(TypeOp.Enter)
         assertEquals(1, c.sent.size)
         while (c.inFlight) c.answer()
-        assertEquals(listOf(TypeOp.Insert("a"), TypeOp.Insert("bc"), TypeOp.Delete(3), TypeOp.Insert("d"),
+        assertEquals(listOf(TypeOp.Insert("a"), TypeOp.Insert("bc"), TypeOp.Delete(3),
+            TypeOp.Delete(2, backspace = true), TypeOp.Insert("d"),
             TypeOp.Enter, TypeOp.Enter), c.sent)
     }
 

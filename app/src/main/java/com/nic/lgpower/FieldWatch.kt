@@ -23,8 +23,7 @@ class FieldWatch(private val now: () -> Long) {
     private var deletedAt = Long.MIN_VALUE / 2
     private var insertedAt = Long.MIN_VALUE / 2
     private var enteredAt = Long.MIN_VALUE / 2
-    private var reports = 0
-    private var rises = 0
+    private var stalls = 0
     // Deletes sent that no report has shown yet
     private var unseenDeletes = 0
     private var claimed = false
@@ -46,7 +45,7 @@ class FieldWatch(private val now: () -> Long) {
     @Synchronized fun textLength(): TextLength? {
         val length = length ?: return null
         if (focus != KeyboardFocus.FIELD || now() - max(insertedAt, enteredAt) < LEFTOVER_SETTLE_MS) return null
-        return TextLength(length, reports, rises)
+        return TextLength(length, stalls)
     }
 
     /** The reports ended. */
@@ -73,8 +72,7 @@ class FieldWatch(private val now: () -> Long) {
         if (length != null) {
             val gone = max(0, (this.length ?: length) - length)
             unseenDeletes = if (length == 0) 0 else max(0, unseenDeletes - gone)
-            reports++
-            if (length > (this.length ?: length)) rises++
+            if (length >= (this.length ?: 0)) stalls++
             this.length = length
         // A focused field without a length is a hidden one; the last field's length is not its own
         } else if (focus != KeyboardFocus.UNKNOWN) this.length = null

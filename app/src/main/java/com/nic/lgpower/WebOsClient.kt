@@ -1542,10 +1542,10 @@ class WebOsClient(appContext: Context) {
     private val pacer = EditPacer(SystemClock::elapsedRealtime, Thread::sleep)
 
     /**
-     * [closed]: the keyboard is gone, and with it the reports that would show a move to another field.
+     * [backspace]: key presses, not one edit. [closed]: the keyboard is gone, and with it the reports that would show a move to another field.
      * [followed]: more typing waits, so nothing is spent on checking what these deletes left.
      */
-    fun deleteCharacters(count: Int, closed: () -> Boolean, followed: () -> Boolean): TypeResult {
+    fun deleteCharacters(count: Int, backspace: Boolean, closed: () -> Boolean, followed: () -> Boolean): TypeResult {
         val changes = fieldWatch.changes
         resumeGate.await(RESUME_GATE_MAX_MS)
         // A run stays on one connection, so that losing it ends the run
@@ -1556,7 +1556,7 @@ class WebOsClient(appContext: Context) {
             if (closed()) DELETE_KEYBOARD_CLOSED else if (fieldWatch.changes != changes) DELETE_FIELD_CHANGED else null
         }
         val field = { fieldWatch.textLength().takeIf { fieldWatch.changes == changes } }
-        return pacer.deleteOnTv(count, stopReason, field, followed) { n ->
+        return pacer.deleteOnTv(count, stopReason, backspace, field, followed) { n ->
             fieldWatch.deleting()
             editResult(resultOf(session.send("ssap://com.webos.service.ime/deleteCharacters", JSONObject().put("count", n))))
         }

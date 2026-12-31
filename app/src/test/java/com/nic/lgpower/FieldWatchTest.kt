@@ -25,7 +25,7 @@ class FieldWatchTest {
         assertNull(watch.textLength())
         report(6)
         time += 1_000
-        assertEquals(TextLength(6, 1, 0), watch.textLength())
+        assertEquals(TextLength(6, 1), watch.textLength())
         for (edit in listOf(watch::inserting, watch::entering)) {
             edit()
             time += LEFTOVER_SETTLE_MS - 1
@@ -35,8 +35,10 @@ class FieldWatchTest {
         }
         delete()
         report(5)
+        assertEquals(TextLength(5, 1), watch.textLength())
+        report(5)
         report(8)
-        assertEquals(TextLength(8, 3, 1), watch.textLength())
+        assertEquals(TextLength(8, 3), watch.textLength())
         report(null)
         assertNull(watch.textLength())
         report(8, focus = false)

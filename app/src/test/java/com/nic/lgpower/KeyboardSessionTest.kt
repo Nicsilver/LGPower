@@ -80,7 +80,7 @@ class KeyboardSessionTest {
         val s = Sheet(KeyboardMode.DIRECT)
         assertTrue(s.session.emptyBackspace(BackspaceSource.IME))
         s.drain()
-        assertEquals(listOf<TypeOp>(TypeOp.Delete(1)), s.sent)
+        assertEquals(listOf<TypeOp>(TypeOp.Delete(1, backspace = true)), s.sent)
     }
 
     @Test fun directHoldThatStartsRepeatingLateStaysOutOfTheTvsText() {
@@ -246,7 +246,7 @@ class KeyboardSessionTest {
         s.time += 700
         assertTrue(s.session.emptyBackspace(BackspaceSource.IME))
         s.drain()
-        assertEquals(listOf<TypeOp>(TypeOp.Delete(1)), s.sent)
+        assertEquals(listOf<TypeOp>(TypeOp.Delete(1, backspace = true)), s.sent)
     }
 
     @Test fun backspaceWithTextInTheFieldIsLeftToTheField() {
@@ -362,7 +362,7 @@ class KeyboardSessionTest {
         s.type("draft")
         s.session.switchMode(KeyboardMode.DIRECT)
         s.session.emptyBackspace(BackspaceSource.KEY)
-        assertEquals(listOf<TypeOp>(TypeOp.Delete(1)), s.sent)
+        assertEquals(listOf<TypeOp>(TypeOp.Delete(1, backspace = true)), s.sent)
     }
 
     @Test fun liftingTheRefusalBringsTheModesBackWithoutClaimingAnEcho() {
@@ -414,9 +414,43 @@ class KeyboardSessionTest {
         held = false
         s.answer()
         repeat(5) { s.pass(KeyboardSession.REPEAT_MS) }
-        assertEquals(List(4) { TypeOp.Delete(1) }, s.sent.drop(1))
+        assertEquals(List(4) { TypeOp.Delete(1, backspace = true) }, s.sent.drop(1))
         assertEquals("ab", s.field.text)
         assertEquals("ab", s.tv())
+    }
+
+    @Test fun onlyBackspacesOnThePhoneCountAsPresses() {
+        val s = Sheet(KeyboardMode.DIRECT)
+        s.type("one two three four")
+        // Held: letters, then a word per repeat
+        for (t in listOf("one two three fou", "one two three ", "one two ")) { s.time += 60; s.type(t) }
+        s.time += 1_000
+        // Corrected, then cut
+        s.type("one too ")
+        s.time += 1_000
+        s.type("")
+        s.drain()
+        assertEquals(listOf(true, false, false), s.sent.filterIsInstance<TypeOp.Delete>().map { it.backspace })
+        assertEquals(listOf(10, 3, 8), s.sent.filterIsInstance<TypeOp.Delete>().map { it.count })
+    }
+
+    @Test fun aHoldThatWaitsForADeleteCallsOffTheLeftoverCheck() {
+        val s = Sheet(KeyboardMode.DIRECT)
+        s.type("abcdef")
+        s.type("abc")
+        s.answer()
+        assertFalse(s.session.typingWaits)
+        var held = true
+        s.session.holdBackspace { held }
+        assertTrue(s.session.typingWaits)
+        s.answer()
+        s.pass(KeyboardSession.REPEAT_MS)
+        assertFalse(s.session.typingWaits)
+        assertEquals(TypeOp.Delete(1, backspace = true), s.sent.last())
+        s.pass(KeyboardSession.REPEAT_MS)
+        held = false
+        s.pass(KeyboardSession.REPEAT_MS)
+        assertFalse(s.session.typingWaits)
     }
 
     @Test fun aHeldBackspaceSkipsATurnWhileTheLastDeleteIsUnanswered() {

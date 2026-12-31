@@ -46,6 +46,9 @@ class KeyboardSession(
     private val queue = TypeQueue(run, ::finished)
     // Which press of the sheet's Backspace may still repeat
     private var hold = 0
+    // The held Backspace skipped its turn, so a delete is wanted that the queue does not show
+    @Volatile private var holdWaits = false
+    private var shortenedAt = Long.MIN_VALUE / 2
     private val backspace = EmptyBackspace()
     private var draft = ""
     // What the TV has been given of the Direct echo, waiting calls included
@@ -54,7 +57,7 @@ class KeyboardSession(
     private var draftSentAt = Long.MIN_VALUE / 2
 
     /** More typing waits behind the call that is out. */
-    val typingWaits get() = queue.backlog
+    val typingWaits get() = queue.backlog || holdWaits
 
     val direct get() = mode == KeyboardMode.DIRECT && !searchOnly
 
@@ -120,7 +123,7 @@ class KeyboardSession(
         if (searchOnly || field.text.isNotEmpty()) return false
         // Emptied in a keyboard batch that is still open, so textChanged has not run yet
         if (lastText.isNotEmpty()) phoneEmptied()
-        if (backspace.press(source, at)) delete(1)
+        if (backspace.press(source, at)) pressOnTv()
         return true
     }
 
@@ -132,7 +135,7 @@ class KeyboardSession(
             show(text.substring(0, TvBackspace.from(text, text.length)))
             sync(-1, -1)
             field.render()
-        } else delete(1)
+        } else pressOnTv()
     }
 
     /** The sheet's Backspace held: one letter now, then more for as long as [held] says so. */
@@ -140,8 +143,9 @@ class KeyboardSession(
 
     private fun repeatBackspace(press: Int, held: () -> Boolean) {
         // Skipped rather than queued while the TV is behind, so nothing runs on after the release
-        if (!queue.deletePending) backspaceButton()
-        later(REPEAT_MS) { if (press == hold && held()) repeatBackspace(press, held) }
+        holdWaits = queue.deletePending
+        if (!holdWaits) backspaceButton()
+        later(REPEAT_MS) { if (press == hold && held()) repeatBackspace(press, held) else holdWaits = false }
     }
 
     fun switchMode(to: KeyboardMode) {
@@ -213,9 +217,9 @@ class KeyboardSession(
         field.replace(text)
     }
 
-    private fun delete(count: Int) {
+    private fun pressOnTv() {
         error = null
-        queue.add(TypeOp.Delete(count))
+        queue.add(TypeOp.Delete(1, backspace = true))
         field.render()
     }
 
@@ -224,7 +228,11 @@ class KeyboardSession(
         val target = ComposingText.ready(field.text, composingStart, composingEnd, sent).replace(LINE_BREAKS, " ")
         val edit = TextDiff.between(sent, target)
         sent = target
-        if (edit.deletes > 0) queue.add(TypeOp.Delete(edit.deletes))
+        val shortens = edit.deletes > 0 && edit.insert.isEmpty()
+        // A keyboard's held Backspace may go on to take several letters or a word per repeat
+        val press = shortens && (edit.deletes == 1 || now() - shortenedAt < EmptyBackspace.REPEAT_GAP_MS)
+        if (shortens) shortenedAt = now()
+        if (edit.deletes > 0) queue.add(TypeOp.Delete(edit.deletes, press))
         if (edit.insert.isNotEmpty()) queue.add(TypeOp.Insert(edit.insert))
     }
 

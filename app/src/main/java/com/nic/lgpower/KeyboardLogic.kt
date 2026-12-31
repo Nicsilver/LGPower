@@ -196,18 +196,22 @@ const val DELETE_GAP_MS = 70L
 const val LEFTOVER_SETTLE_MS = 300L
 private const val LEFTOVER_POLL_MS = 20L
 
-/** The focused field's text length. [reports] counts the frames that gave one, [rises] those where it grew. */
-data class TextLength(val length: Int, val reports: Int, val rises: Int)
+/** The focused field's text length. [stalls] counts the reports in which it did not drop. */
+data class TextLength(val length: Int, val stalls: Int)
 
 /**
  * How many of [count] deletes the TV did not take. 0 whenever that is not certain: one delete too many
- * eats text that was meant to stay.
+ * eats text that was meant to stay. [first] is the length once the first delete had its gap, [last] the
+ * one right before the last delete.
  */
-fun missedDeletes(count: Int, before: TextLength, after: TextLength?): Int {
-    // No new report, or something else wrote in the field meanwhile
-    if (after == null || after.reports == before.reports || after.rises != before.rises) return 0
-    // No drop at all: the TV may give only a window of a long text, or not follow the deletes
-    if (after.length >= before.length) return 0
+fun missedDeletes(count: Int, before: TextLength, first: TextLength?, last: TextLength?, after: TextLength?): Int {
+    if (first == null || last == null || after == null) return 0
+    // Something else wrote in the field, or the TV put back what a delete took
+    if (after.stalls != before.stalls) return 0
+    // Without a drop for the first delete [before] may be old, or only a window of a longer text
+    if (first.length >= before.length) return 0
+    // Without one for the last delete its report may just be missing
+    if (after.length >= last.length) return 0
     val missed = after.length - maxOf(before.length - count, 0)
     // Dropped calls are a few; more than that says the report is not about these deletes
     return if (missed in 1..maxOf(2, count / 10)) missed else 0
@@ -219,6 +223,7 @@ fun missedDeletes(count: Int, before: TextLength, after: TextLength?): Int {
  */
 class EditPacer(private val now: () -> Long, private val sleep: (Long) -> Unit) {
     @Volatile private var deletedAt = Long.MIN_VALUE / 2
+    @Volatile private var afterBackspace = false
 
     /** Before anything that must not run into a delete. */
     fun awaitGap() {
@@ -229,22 +234,30 @@ class EditPacer(private val now: () -> Long, private val sleep: (Long) -> Unit) 
     /**
      * [count] letters as that many deletes of one, each sent once the last was answered: webOS 1.x takes one
      * per call whatever count says. [stopReason] is asked before each letter of a run, so the rest never
-     * reaches another field. Deletes the TV still missed are sent once more, unless [followed] says that
-     * more typing waits. [field] is null when the TV's report cannot be trusted.
+     * reaches another field. [backspace]: these are key presses, which follow each other without the gap,
+     * because a held key repeats faster than that and would run on after the release. Other deletes the TV
+     * missed are sent once more, unless [followed] says that more typing waits. [field] is null when the
+     * TV's report cannot be trusted.
      */
     fun deleteOnTv(
         count: Int,
         stopReason: () -> String?,
+        backspace: Boolean = false,
         field: () -> TextLength? = { null },
         followed: () -> Boolean = { false },
         send: (Int) -> TypeResult,
     ): TypeResult {
-        val before = if (count > 1) field() else null
-        repeat(count) {
-            awaitGap()
+        // With two there is no delete between the first and the last that could be known as missed
+        val before = if (count > 2 && !backspace) field() else null
+        var first: TextLength? = null
+        var last: TextLength? = null
+        repeat(count) { i ->
+            if (!backspace || !afterBackspace) awaitGap()
             // A lone Backspace still goes out when the sheet is closed right after it
             if (count > 1) stopReason()?.let { return TypeResult.Failed(it) }
-            val result = delete(send)
+            if (before != null && i == 1) first = field()
+            if (before != null && i == count - 1) last = field()
+            val result = delete(backspace, send)
             if (result !== TypeResult.Typed) return result
         }
         if (before == null) return TypeResult.Typed
@@ -255,24 +268,26 @@ class EditPacer(private val now: () -> Long, private val sleep: (Long) -> Unit) 
             sleep(LEFTOVER_POLL_MS)
             waited += LEFTOVER_POLL_MS
         }
-        repeat(missedDeletes(count, before, field())) {
+        repeat(missedDeletes(count, before, first, last, field())) {
             awaitGap()
             if (skip()) return TypeResult.Typed
-            val result = delete(send)
+            val result = delete(false, send)
             if (result !== TypeResult.Typed) return result
         }
         return TypeResult.Typed
     }
 
-    private fun delete(send: (Int) -> TypeResult): TypeResult {
+    private fun delete(backspace: Boolean, send: (Int) -> TypeResult): TypeResult {
         deletedAt = now()
+        afterBackspace = backspace
         return send(1)
     }
 }
 
 sealed class TypeOp {
     data class Insert(val text: String) : TypeOp()
-    data class Delete(val count: Int) : TypeOp()
+    /** [backspace]: presses of Backspace, maybe a held one, not one edit that takes several letters. */
+    data class Delete(val count: Int, val backspace: Boolean = false) : TypeOp()
     object Enter : TypeOp()
     /** The written text of "Type and send", never merged so that its own success clears it. */
     data class SendDraft(val text: String) : TypeOp()
@@ -301,7 +316,8 @@ class TypeQueue(
         val last = waiting.lastOrNull()
         when {
             last is TypeOp.Insert && op is TypeOp.Insert -> waiting[waiting.lastIndex] = TypeOp.Insert(last.text + op.text)
-            last is TypeOp.Delete && op is TypeOp.Delete -> waiting[waiting.lastIndex] = TypeOp.Delete(last.count + op.count)
+            last is TypeOp.Delete && op is TypeOp.Delete && last.backspace == op.backspace ->
+                waiting[waiting.lastIndex] = last.copy(count = last.count + op.count)
             else -> waiting.addLast(op)
         }
         next()
